@@ -1700,7 +1700,13 @@ control logic and the software right away, without hardware. CoSTOS doesn't
 open the VBus UART itself (only one program can): it polls the latest
 values once per second from vbus2influx's JSON endpoint
 (`http://localhost:11110/`) through a `vbus2influx` sensor source, so
-vbus2influx keeps running unchanged. A Pt1000 can't
+vbus2influx keeps running unchanged. For this phase CoSTOS runs as a
+**Docker container** on the Pi that already runs vbus2influx, without a
+HAT: control and simulation only (`costosd` with the simulator backend
+today, the `vbus2influx` source next). The container needs host
+networking, or the vbus2influx container's address instead of
+`localhost`. When the HAT later goes onto that Pi while the BX still
+runs, the VBus level shifter needs a way to pin 10 (HAT-development D11). A Pt1000 can't
 be connected to two measuring devices at once without affecting both
 readings, so CoSTOS's own measurement comes in as extra sensors (the store
 has two free ½" sleeves) once the HAT exists.
