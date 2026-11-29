@@ -11,8 +11,10 @@
 //! }
 //! ```
 //!
-//! Today there is one backend, the [`Simulator`]: the thermal model of
-//! `costos-sim`, run in real time or accelerated. The hardware backend
+//! Two backends exist today: the [`Simulator`] (the thermal model of
+//! `costos-sim`, run in real time or accelerated) and, for shadow mode,
+//! [`crate::vbus::Vbus2Influx`] (the BX Plus's readings from vbus2influx,
+//! outputs only recorded). The hardware backend
 //! (HAT: Pt1000 front end, PWM, hardware watchdog) comes with the board
 //! (ARCHITECTURE 10.2) and only has to implement [`Backend`].
 
@@ -35,6 +37,16 @@ pub struct Tick {
     pub day: u32,
 }
 
+/// What the reference controller did in the same second (shadow mode):
+/// the BX Plus's pump relay and its PWM speed, as vbus2influx reports them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reference {
+    /// R1 on (the BX wants the pump to run).
+    pub pump_on: bool,
+    /// PWM A, the pump speed the BX sets, %.
+    pub speed_percent: u8,
+}
+
 /// What the daemon needs from the world.
 pub trait Backend {
     /// Waits until the next control second is due and returns its time.
@@ -45,6 +57,10 @@ pub trait Backend {
     fn apply(&mut self, duty: Duty);
     /// Extra text for the status line (the simulator shows the true heat).
     fn status(&self) -> String;
+    /// What the reference controller did, if there is one (shadow mode).
+    fn reference(&self) -> Option<Reference> {
+        None
+    }
 }
 
 /// A temperature as a reading. The model always has a value; a NaN (which

@@ -15,6 +15,11 @@ costos-config.workspace = true
 costos-sim.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Plain-HTTP client for the vbus2influx endpoint (no TLS needed on localhost).
+ureq = { version = "3", default-features = false }
+# Local time of day from the time zone, with the zone database built in, so
+# a minimal container image needs no /usr/share/zoneinfo.
+jiff = { version = "1", features = ["tzdb-bundle-always"] }
 
 [lints]
 workspace = true

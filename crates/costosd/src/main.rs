@@ -15,8 +15,9 @@
 //!    start, so the yield statistics are never silently reset.
 //! 3. Runs one control second after the other through
 //!    [`costos_cycle::step`], the very function the simulation tests run,
-//!    against a [`Backend`]. The only backend today is the simulator
-//!    (real time or accelerated); the hardware backend comes with the HAT.
+//!    against a [`Backend`]: the simulator (real time or accelerated), or
+//!    for shadow mode the BX Plus's readings from vbus2influx
+//!    (`--vbus URL`, [`vbus`]); the hardware backend comes with the HAT.
 //! 4. Prints a status line every `--status-every` seconds and logs every
 //!    change of the supervisor's interventions and of the alarms
 //!    (ARCHITECTURE 6.4: every safety intervention is logged).
@@ -29,14 +30,16 @@
 //!
 //! ```text
 //! costosd --state-dir /var/lib/costos --sim --day-of-year 196 --days 3 --speed 0
+//! costosd --state-dir /var/lib/costos --vbus http://localhost:11110/
 //! ```
 
 mod backend;
 mod persist;
+mod vbus;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use costos_config::Settings;
 use costos_config::store::Store;
@@ -60,13 +63,34 @@ struct Options {
     speed: u32,
     status_every: u64,
     store: (f32, f32),
+    /// Shadow mode: vbus2influx endpoint; `None` = simulator.
+    vbus: Option<String>,
+    vbus_map: vbus::SensorMap,
+    vbus_stale: u64,
+    /// Stop after this many control seconds (vbus: otherwise runs until
+    /// stopped).
+    seconds: Option<u64>,
 }
 
 const USAGE: &str = "\
-usage: costosd --state-dir DIR [--sim] [options]
+usage: costosd --state-dir DIR [--sim | --vbus URL] [options]
 
   --state-dir DIR      settings revisions and counters (created if missing)
-  --sim                simulator backend (the only one for now; default)
+  --sim                simulator backend (default)
+
+shadow mode (the BX Plus controls, CoSTOS only decides):
+  --vbus URL           read the BX values from vbus2influx, e.g.
+                       http://localhost:11110/ (real time, nothing switched)
+  --vbus-sensors LIST  vbus2influx temperature_NN for S1..S5, 0 = none
+                       (default 1,2,3,4,5)
+  --vbus-stale S       data older than S seconds counts as a sensor fault
+                       (default 60)
+  --seconds N          stop after N control seconds (default: run until
+                       stopped)
+  Local time of day for the anti-seize window comes from the TZ
+  environment variable (e.g. TZ=Europe/Berlin), else the system zone.
+
+simulator:
   --day-of-year N      first simulated day, 1-365 (default 196, mid-July)
   --days N             simulated days to run (default 1)
   --speed N            1 = real time, 60 = a minute per second, 0 = as fast
@@ -83,6 +107,10 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String>
         speed: 0,
         status_every: 900,
         store: (40.0, 45.0),
+        vbus: None,
+        vbus_map: vbus::DEFAULT_MAP,
+        vbus_stale: 60,
+        seconds: None,
     };
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
@@ -119,6 +147,20 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String>
                 o.store = (
                     b.parse().map_err(|e| format!("--store: {e}"))?,
                     t.parse().map_err(|e| format!("--store: {e}"))?,
+                );
+            }
+            "--vbus" => o.vbus = Some(value("--vbus")?),
+            "--vbus-sensors" => o.vbus_map = vbus::parse_map(&value("--vbus-sensors")?)?,
+            "--vbus-stale" => {
+                o.vbus_stale = value("--vbus-stale")?
+                    .parse()
+                    .map_err(|e| format!("--vbus-stale: {e}"))?;
+            }
+            "--seconds" => {
+                o.seconds = Some(
+                    value("--seconds")?
+                        .parse()
+                        .map_err(|e| format!("--seconds: {e}"))?,
                 );
             }
             "-h" | "--help" => return Err(String::new()),
@@ -220,7 +262,14 @@ fn run(o: &Options) -> Result<(), String> {
     let store = Store::open(o.state_dir.join("settings"), KEEP_REVISIONS)
         .map_err(|e| format!("settings: {e}"))?;
     let config = load_settings(&store)?;
-    let counters_path = o.state_dir.join("counters.json");
+    // Shadow mode counts what CoSTOS *would* have done with the BX's
+    // readings (its own pump decision, no real flow behind it): kept in a
+    // file of its own, so it never mixes with the real counters later.
+    let counters_path = o.state_dir.join(if o.vbus.is_some() {
+        "counters-shadow.json"
+    } else {
+        "counters.json"
+    });
     let counters = persist::load(&counters_path)?;
     eprintln!(
         "counters: {} Wh, {} starts, {} h pump",
@@ -229,9 +278,35 @@ fn run(o: &Options) -> Result<(), String> {
         counters.pump_seconds / 3600
     );
 
-    let mut backend = Simulator::new(o.day_of_year, o.store, o.speed);
+    let (mut backend, total): (Box<dyn Backend>, u64) = match &o.vbus {
+        Some(url) => {
+            // TZ (e.g. Europe/Berlin) or the system zone; the anti-seize
+            // window and the night check need local time.
+            let zone = jiff::tz::TimeZone::try_system().unwrap_or_else(|e| {
+                eprintln!("time zone: {e}; using UTC");
+                jiff::tz::TimeZone::UTC
+            });
+            eprintln!(
+                "shadow mode: {url}, sensors {:?}, stale after {} s, zone {}",
+                o.vbus_map,
+                o.vbus_stale,
+                zone.iana_name().unwrap_or("(unnamed)")
+            );
+            let b = vbus::Vbus2Influx::new(
+                url.clone(),
+                o.vbus_map,
+                Duration::from_secs(o.vbus_stale),
+                zone,
+            );
+            (Box::new(b), o.seconds.unwrap_or(u64::MAX))
+        }
+        None => (
+            Box::new(Simulator::new(o.day_of_year, o.store, o.speed)),
+            o.seconds
+                .unwrap_or_else(|| u64::from(o.days).saturating_mul(86_400)),
+        ),
+    };
     let mut state = CycleState::start(counters);
-    let total = u64::from(o.days).saturating_mul(86_400);
     let mut last_interventions = costos_safety::Interventions::default();
     let mut last_alarms = costos_core::monitor::Alarms::default();
 
@@ -257,8 +332,16 @@ fn run(o: &Options) -> Result<(), String> {
             last_alarms = out.alarms;
         }
         if i.checked_rem(o.status_every) == Some(0) {
+            // In shadow mode also what the BX itself did this second.
+            let bx = backend.reference().map_or_else(String::new, |r| {
+                format!(
+                    "  BX: pump {} {:3} %",
+                    if r.pump_on { "on " } else { "off" },
+                    r.speed_percent
+                )
+            });
             println!(
-                "{}  | {}",
+                "{}{bx}  | {}",
                 status_line(tick.day, tod, &out.readings, &out),
                 backend.status()
             );
