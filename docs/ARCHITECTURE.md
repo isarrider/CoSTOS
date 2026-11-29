@@ -1720,11 +1720,18 @@ docker run -d --name costos --restart unless-stopped --network host \
 docker logs -f costos
 ```
 
-The image's default command is `--state-dir /data --vbus
-http://localhost:11110/`; `--network host` lets the container reach
-vbus2influx on `localhost`. Without host networking, give vbus2influx's
-container address instead (`... ghcr.io/isarrider/costos --state-dir /data
---vbus http://vbus2influx:11110/` on a shared Docker network).
+The image's default command is `--state-dir /data --shadow`: shadow mode
+against vbus2influx at `COSTOS_VBUS_HOST` and `COSTOS_VBUS_PORT` (defaults
+`localhost` and `11110`; outside a container the same as `--vbus-host`
+and `--vbus-port`, or `--vbus URL` for a full address). `--network host`
+lets the container reach vbus2influx on `localhost`; otherwise point it
+at vbus2influx's address, e.g. `-e COSTOS_VBUS_HOST=192.168.1.20`, or its
+container name on a shared Docker network.
+
+**`/data` must be mounted** (`-v host-dir:/data`): it holds the settings
+revisions and the counters. The image declares no `VOLUME` on purpose, so
+Docker never puts the state into an anonymous volume that is lost on the
+next `docker rm`.
 
 What `costosd` does in shadow mode (`crates/costosd/src/vbus.rs`,
 `shadow.rs`):
