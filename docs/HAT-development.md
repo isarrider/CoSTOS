@@ -54,6 +54,8 @@ Section numbers in the decisions (4.1, 11.1, …) refer to
 | D25 | One 1-Wire build instead of normal and 1-Wire Lite? | **Yes**: the 12 V DC/DC (B0512S) is replaced by a **voltage doubler from basic parts** (two-transistor oscillator, push-pull pair, two diodes, three capacitors) that lifts the Pi's 5 V to about 7 V, and REL1 is fitted on every board (no fee part since D23). The pump sees 6–7 V (4 V needed), 5.2 V even in the worst case, against 4.1 V on the 1-Wire Lite. One set of values (R9 100 Ω, D4 SMBJ13A, R31 12 kΩ), no 0 Ω selection, and the last fee part apart from the measuring chip goes: ≈ €63 for one with everything the normal board had. The PT edition uses the same doubler. Simulated in ngspice. Section 9 of this page |
 | D26 | Which edition is built first, and with which measuring front end? | **The reference installation keeps its eight Pt1000 sensors, and the final board is built from cheap, discrete basic parts.** The LTC2983 PT edition (≈ €151.50 for one, ≈ €62 each in a group of 5) is too expensive for that, so **D13 is reopened**: a Pt1000 front end from basic parts (divider with a precision resistor, ADC, input protection) is being worked out (section 4). No PT board is ordered until it is decided. The bring-up (section 6) still tests the shared parts (supply, doubler, watchdog, REL1, PUMP1) before the measuring part |
 | D27 | Reference resistors of the Pt1000 front end (D26)? | **0.1 % / 25 ppm/K thin film**, one per channel (for example YAGEO RT0603BRD071KL, 1 kΩ, about $0.02 at LCSC, an extended part: $3 per order, about $0.17 per board for 8). Every board then reads within about ±0.3 K **without calibration**. A **two-point calibration per channel** is still built into the software, optional, for whoever wants the heat counter exact: S4 and S5 can be up to 0.6 K apart with two 0.1 % resistors at opposite ends of their tolerance, and calibrating both with the same two resistors brings them to about ±0.05 K. Rejected: 1 % basic resistors with mandatory calibration (a board that nobody calibrated reads up to 3.6 K off) and averaging four 1 % resistors (halves the random error at best, not the drift). Reasons and numbers: [section 4.1](#41-accuracy-budget-and-reference-resistors-d27) |
+| D28 | 8-channel edition: all eight sensors share one node on their first wire (Gemini's board, PR #2). Accept? | **No: one series transistor per channel.** An AO3400A (basic, already on the BOM) in each sensor's first wire, gate on the same signal that already switches that channel's low-side transistor, so no extra GPIO. Source towards the terminal, drain towards the shared node, so the body diode blocks a short to ground on an unselected wire: one faulty cable then affects only its own channel instead of all eight. About €0.20 per board, no fee; adds about 0.05 Ω (≈ 0.01 K). Over-voltage on a wire still reaches the shared node through the body diode and stays the job of the existing protection. Rejected: accepting it (one cable takes out all readings), a divider per channel with an analog multiplexer (about €2 per board, possibly a fee part). Section 4.2 |
+| D29 | TVS diodes on the Pt1000 wires (Gemini dropped them for 100 nF capacitors)? | **Footprints, not populated.** A SOD-323 footprint from every Pt1000 wire to AGND (on the 8-channel edition on the terminal side of the D28 transistor), so a TVS (for example PESD24VL1BA) can be soldered in later without a new board. €0 now; the 100 nF capacitors, series resistors and clamp diodes stay. Long surges on the roof cable remain the job of an external surge protector (RESOL SP10). Section 4.2 |
 
 ## 2. Pump driver chain: alternatives (D22)
 
@@ -465,6 +467,27 @@ measuring in short pulses), so the sensor doesn't heat itself, which
 matters most for S1 in still air inside the insulation; the cable's
 resistance (25 m two-wire ≈ +0.3 K) goes into the per-sensor offset that
 already exists (`costos-cycle`).
+
+### 4.2 Review of Gemini's discrete front end (branch `CoSTOS_Hats`, D28, D29)
+
+Gemini's two editions (`onewire`: 1 × Pt1000 + 2 × 1-Wire; `all_pt1000`:
+8 × Pt1000) measure the Pt1000 without an ADC: a 4 kΩ divider from
++3V3_ANA, an LM393 comparator against a 72 Hz RC ramp, and the Pi timing
+the comparator's pulse on a GPIO; a built-in two-point self-test (1 kΩ
+and 2 kΩ switched in by transistors) is measured every time and cancels
+the drift of the ramp, the divider and the comparator. Checked here in
+ngspice with Gemini's own netlist (29 Nov 2026):
+
+| Finding | Detail | Consequence | Rating |
+|---|---|---|---|
+| Sensitivity | 1 K ≈ 29 µs of pulse width (0.1 K ≈ 3 µs) | Linux interrupt jitter (10–50 µs, more on the Pi 5 behind RP1) is 0.3–2 K per pulse; needs averaging over many pulses with outlier rejection. **Bench test on a 2× prototype before any larger order**, also under load and on a Pi 5. This is the concern of D9, now tested rather than assumed | 🔴 until bench-proven |
+| Non-linear | Time → temperature: straight-line interpolation between the two self-test points would be up to 22 K off | The software must solve the exact curve (divider plus exponential ramp), as Gemini's software notes plan | 🟡 software |
+| 50 Ω in series | The 2 × 100 Ω current limiters sit in the sensor path but not in the self-test path: +13 K if not subtracted | The software subtracts 50 Ω (±1 % → ±0.13 K) | 🟡 software |
+| Settling | Well under 5 ms after switching a channel; Gemini discards 28 ms | — | 🟢 |
+| Reference resistors | Gemini had moved them to 1 % to save the last fee part | Back to 0.1 % (D27; Gemini restored all seven, €2.80 per order) | 🟢 |
+| Shared first wire (8 channels) | A short on any one sensor's first wire corrupts all eight readings | One series transistor per channel (D28) | 🟢 decided |
+| Protection | 100 nF on every wire, 2 × 100 Ω, clamp diodes; ESD (8 kV, 150 pF) ends near 12 V. The roof cable is about 25 m one way (about 3 m outdoors), not "3 m". 24 V on a return wire burns the 2 × 100 Ω open (acting as a fuse) | TVS footprints, not populated (D29); external SP10 for the collector line | 🟢 decided |
+| Header | Plain 11 mm female header instead of the stacking header (D16) | Fine for now: shadow mode starts without a HAT (D11). Check the height against a Pi 5 Active Cooler | 🟡 |
 
 ## 5. Assembly services compared (D7, D20)
 
