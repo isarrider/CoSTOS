@@ -27,10 +27,13 @@
 //!    CoSTOS's control was doing) and when it ends (with its length), and
 //!    the agreement is reported with every status line and at midnight.
 //!
+//! **Stopping.** SIGTERM (`docker stop`, systemd) or SIGINT (Ctrl-C) ends
+//! the loop after the current second; the counters are saved and the
+//! summary printed as at a normal end. A second signal while saving does
+//! nothing more: the save always completes.
+//!
 //! **Not yet:** hardware backend and watchdog, web interface and metrics,
-//! persisting latched alarms, signal handling (with the simulator the run
-//! ends after `--days`; on the Pi systemd stops it and at most
-//! [`SAVE_EVERY`] of counting is lost).
+//! persisting latched alarms.
 //!
 //! ```text
 //! costosd --state-dir /var/lib/costos --sim --day-of-year 196 --days 3 --speed 0
@@ -44,6 +47,8 @@ mod vbus;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use costos_config::Settings;
@@ -333,11 +338,19 @@ fn run(o: &Options) -> Result<(), String> {
         ),
     };
     let mut state = CycleState::start(counters);
+    let stop = Arc::new(AtomicBool::new(false));
+    for sig in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
+        signal_hook::flag::register(sig, Arc::clone(&stop)).map_err(|e| format!("signal: {e}"))?;
+    }
     let mut last_interventions = costos_safety::Interventions::default();
     let mut last_alarms = costos_core::monitor::Alarms::default();
     let mut comparison = o.vbus.is_some().then(shadow::Comparison::default);
 
     for i in 0..total {
+        if stop.load(Ordering::Relaxed) {
+            eprintln!("stop requested: saving counters");
+            break;
+        }
         let tick = backend.tick();
         let raw = backend.read();
         let (next, out) = costos_cycle::step(&config, state, tick.now, tick.time_of_day, &raw);

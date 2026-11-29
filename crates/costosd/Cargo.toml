@@ -19,6 +19,9 @@ serde_json = "1"
 ureq = { version = "3", default-features = false }
 # Local time of day from the time zone, with the zone database built in, so
 # a minimal container image needs no /usr/share/zoneinfo.
+# SIGTERM/SIGINT end the loop cleanly, so `docker stop` and systemd save
+# the counters instead of losing up to SAVE_EVERY of counting.
+signal-hook = "0.4"
 jiff = { version = "1", features = ["tzdb-bundle-always"] }
 
 [lints]
