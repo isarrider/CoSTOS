@@ -12,9 +12,8 @@
 # Run in shadow mode on the Pi that runs vbus2influx:
 #   docker run -d --name costos --network host \
 #     -v /srv/costos:/data -e TZ=Europe/Berlin \
-#     ghcr.io/isarrider/costos
-# vbus2influx elsewhere or on another port:
-#   ... -e COSTOS_VBUS_HOST=192.168.1.20 -e COSTOS_VBUS_PORT=11110 ...
+#     ghcr.io/isarrider/costos --shadow http://localhost:11110/
+# (vbus2influx elsewhere: its address instead of localhost.)
 #
 # /data must be mounted (-v host-dir:/data): it holds the settings
 # revisions and the counters. The image declares no VOLUME on purpose, so
@@ -48,11 +47,7 @@ FROM scratch
 COPY --from=build /costosd /costosd
 # Local time for the anti-seize window and the night check.
 ENV TZ=Europe/Berlin
-# Where vbus2influx is (override with -e). localhost needs --network host.
-ENV COSTOS_VBUS_HOST=localhost
-ENV COSTOS_VBUS_PORT=11110
-ENTRYPOINT ["/costosd"]
-# Default: shadow mode against vbus2influx at COSTOS_VBUS_HOST and
-# COSTOS_VBUS_PORT. Pass other arguments to override, e.g.
-#   docker run --rm -v /tmp/c:/data costos --state-dir /data --sim --days 2
-CMD ["--state-dir", "/data", "--shadow"]
+# The state directory is fixed to the mount point; everything else comes
+# from the arguments after the image name, e.g. `--shadow URL`, or
+# `--sim --days 2` for a simulated run.
+ENTRYPOINT ["/costosd", "--state-dir", "/data"]
