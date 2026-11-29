@@ -810,12 +810,15 @@ From its ESPHome configuration (`Software/hardware/interval.yaml` and friends):
 
 | Part | How it works now | Still to come |
 |---|---|---|
-| Control loop | One `costos_cycle::step` per second against a `Backend` (`tick`, `read`, `apply`); the simulator backend runs the reference loop on clear days through the year, real time or accelerated (`--speed`) | Hardware backend with the watchdog (milestone 3), `tokio` tasks around the loop |
+| Control loop | One `costos_cycle::step` per second against a `Backend` (`tick`, `read`, `apply`). Two backends: the simulator (the reference loop on clear days through the year, real time or accelerated, `--speed`) and, for shadow mode, vbus2influx (`--vbus URL`, section 9) | Hardware backend with the watchdog (milestone 3), `tokio` tasks around the loop |
 | Settings | Strict JSON document (`format` 1; °C, K, s, `"HH:MM"`; unknown or missing fields rejected), validated by the control crates' own checks before use; [`reference.json`](../crates/costos-config/reference.json) is the reference installation | Live apply at a cycle boundary, schema metadata (names, help texts) for the web interface, migrations when `format` changes |
 | Revisions | `settings/rev-NNNNNN.json`, each with number, time and note; written atomically (temp file, fsync, rename, directory fsync); only valid documents are saved; restore saves an old revision as a new one; the newest 50 are kept; loading falls back past damaged revisions and reports them | Author, draft → review → apply, concurrent-edit check (7.3) |
 | First start | Simulator: the reference installation is saved as revision 1. If revisions exist but none is usable, the daemon refuses to start rather than replacing them | Hardware: outputs off and the setup wizard (7.2) |
-| Counters | `counters.json`, atomic, every 10 min and at the end; a damaged file stops the start, so the statistics are never silently reset | Latched alarms persisted with them |
-| Logging | Status line every N seconds; every change of the supervisor's interventions and of the alarms logged | `tracing` to journald, metrics push (6.5) |
+| Counters | `counters.json` (shadow mode: `counters-shadow.json`, so the would-be counting never mixes with the real one), atomic, every 10 min, at the end and on SIGTERM/SIGINT; a damaged file stops the start, so the statistics are never silently reset | Latched alarms persisted with them |
+| Logging | Status line every N seconds; every change of the supervisor's interventions and of the alarms logged; in shadow mode every difference to the BX (start with reason, end with length) and the agreement per day | `tracing` to journald, metrics push (6.5) |
+| Stopping | SIGTERM (`docker stop`, systemd) or SIGINT ends the loop after the current second, saves the counters and prints the summary | — |
+| Settings by hand | `--export-settings` prints the settings in use, `--import-settings FILE --note TEXT` validates a file and saves it as the next revision (used after a restart) | The web interface (7) |
+| Container | `Dockerfile`: static musl binary, image `FROM scratch`, amd64 and arm64, published by CI as `ghcr.io/isarrider/costos` | — |
 
 ```sh
 cargo run --release -p costosd -- --state-dir /tmp/costos --days 3 --status-every 3600
@@ -1702,14 +1705,46 @@ values once per second from vbus2influx's JSON endpoint
 (`http://localhost:11110/`) through a `vbus2influx` sensor source, so
 vbus2influx keeps running unchanged. For this phase CoSTOS runs as a
 **Docker container** on the Pi that already runs vbus2influx, without a
-HAT: control and simulation only (`costosd` with the simulator backend
-today, the `vbus2influx` source next). The container needs host
-networking, or the vbus2influx container's address instead of
-`localhost`. When the HAT later goes onto that Pi while the BX still
-runs, the VBus level shifter needs a way to pin 10 (HAT-development D11). A Pt1000 can't
+HAT (implemented: `costosd --vbus`, below). When the HAT later goes onto
+that Pi while the BX still runs, the VBus level shifter needs a way to
+pin 10 (HAT-development D11). A Pt1000 can't
 be connected to two measuring devices at once without affecting both
 readings, so CoSTOS's own measurement comes in as extra sensors (the store
 has two free ½" sleeves) once the HAT exists.
+
+#### Running shadow mode
+
+```sh
+docker run -d --name costos --restart unless-stopped --network host \
+  -v /srv/costos:/data -e TZ=Europe/Berlin ghcr.io/isarrider/costos
+docker logs -f costos
+```
+
+The image's default command is `--state-dir /data --vbus
+http://localhost:11110/`; `--network host` lets the container reach
+vbus2influx on `localhost`. Without host networking, give vbus2influx's
+container address instead (`... ghcr.io/isarrider/costos --state-dir /data
+--vbus http://vbus2influx:11110/` on a shared Docker network).
+
+What `costosd` does in shadow mode (`crates/costosd/src/vbus.rs`,
+`shadow.rs`):
+
+| Step | Detail |
+|---|---|
+| Read | Once per second `GET` on the endpoint (0.8 s timeout); vbus2influx itself has a new value about every 5 s. `temperature_01`..`05` are S1–S5 (`--vbus-sensors` to change) |
+| Faults | Endpoint down or not JSON → read error; `time` older than 60 s (`--vbus-stale`) → stale; vbus2influx's all-zero placeholder before its first VBus packet → stale; RESOL 888.8 / −888.8 → open / short. Every fault acts like a broken sensor: no value, pump off where it matters |
+| Decide | The same `costos_cycle::step` as everywhere; nothing is switched |
+| Compare | Each second: both off, both on, CoSTOS only, BX only, or no BX data (`relay_01`, `PWM_0_10V_A`). A difference is logged when it starts, with CoSTOS's reason (ΔT and status, store maximum, speed, anti-seize, supervisor, inhibit), and when it ends, with its length. Each status line has the day's agreement in %, the minutes per difference and the mean speed difference while both run; at local midnight the day's totals |
+| Counters | `counters-shadow.json`: what CoSTOS would have counted, kept apart from the real counters |
+
+**Expected differences**, so they aren't mistaken for errors:
+
+| Difference | Why | Rating |
+|---|---|---|
+| CoSTOS starts earlier and stops later | The reference settings correct S1 by +8 K (8.4); the BX decides on the uncorrected reading. To compare the logic like for like, save a revision without the offset: `--export-settings > s.json`, set `"collector_k": 0.0`, `--import-settings s.json --note "shadow: no S1 offset"`, restart | 🟢 understood |
+| CoSTOS runs 10 s around 12:00 on days without a solar run, and 60 s at its first start | Anti-seize run and weekly purge; the BX has its blocking protection off since 16 Sep (8.1) | 🟢 understood |
+| Speed differs while both run | CoSTOS's PI control on ΔTset 10 K against the BX's steps on its ΔTsoll (8.1: probably 12–14 K, value still to come) | 🟡 the comparison measures exactly this |
+| Short differences at the end of a run | The BX's early stop on falling irradiance (8.1, S3) | 🟡 to be understood |
 
 **If the BX Plus fails before CoSTOS is ready:** with the Wilo PWM2 profile
 a missing PWM signal means *stop*, so the pump stands still and the
@@ -1831,7 +1866,7 @@ sessions. 🔴 blocks other work, 🟡 needed, 🟢 nice to have.
 | D1 | ~~`AGENTS.md` / `GEMINI.md`~~ | **Done**: both point AI tools to CONTRIBUTING.md | — | — | 🟢 |
 | M1 | Live settings in `costosd` | Apply a new revision at a cycle boundary without a restart; draft → review → apply with diff and author (7.3) | — | 1 session | 🟡 |
 | M2 | Persist the latched alarms | Save them with the counters, so a restart keeps "no circulation" and its inhibit (the simulation already models it that way) | — | small | 🟡 |
-| M3 | Runtime around the loop | `tokio`, systemd unit, SIGTERM saves the counters, `tracing` to journald, VictoriaMetrics push with buffer (6.5) | — | 1–2 sessions | 🟡 |
+| M3 | Runtime around the loop | *Done*: SIGTERM saves the counters, Docker image (6.3). Open: `tokio`, systemd unit for the native install, `tracing` to journald, VictoriaMetrics push with buffer (6.5, next) | — | 1 session | 🟡 |
 | M4 | Hardware backend | `costos-hal` traits and the Linux implementation, the watchdog heartbeat (milestone 3) | H1 for the PT edition | large | 🔴 for shadow mode |
 | S11 | Optional two-point calibration per channel | Gain and offset per channel in the settings document (`costos-config`), applied in `costos-cycle` before the offset; the web interface guides through it (connect 1000 Ω, confirm, connect about 1400 Ω, confirm). Recommended at least for S4/S5 (HAT D27, 4.1) | H1, web interface | small | 🟡 |
 | S12 | Night check of S4 against S5 | S4 reads 0.4–1.0 K above S5 at night in the BX recording, more in summer than in November (8.1). Find out how much of it is real (heat from the store reaching the flow pipe) before an automatic night zeroing of the pair is considered; with the new board, compare after a calibration | H1 | small | 🟢 |

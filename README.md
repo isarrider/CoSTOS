@@ -100,7 +100,7 @@ So far:
 | `crates/costos-cycle` | One control second, `no_std`: sensor offsets, plausible ranges, control chain, inhibit, safety supervisor, plausibility checks, heat counter. The daemon and the simulation both call it | 🟢 |
 | `crates/costos-sim` | Thermal model of the reference solar loop and closed-loop scenario tests of the whole control second (sunny, cloudy, stagnation, sensor faults and offsets, stuck pump, restarts) | 🟢 milestone 2 done |
 | `crates/costos-config` | The settings document (strict JSON, validated by the control crates' own checks), generic and reference defaults ([`reference.json`](crates/costos-config/reference.json)), revision store with atomic writes, restore and fallback | 🟡 milestone 4 started |
-| `crates/costosd` | The daemon: settings and counters from the state directory, the control loop against a backend (for now the simulator, real time or accelerated), status lines, logged interventions and alarms | 🟡 skeleton, simulator only |
+| `crates/costosd` | The daemon: settings and counters from the state directory, the control loop against a backend (the simulator, or the BX's values from vbus2influx for **shadow mode** with a second-by-second comparison), status lines, logged interventions, alarms and differences to the BX; Docker image `ghcr.io/isarrider/costos` | 🟡 shadow mode ready, no hardware yet |
 | `tools/sim` | ngspice circuit simulations of the HAT, and the Python yield simulation (ARCHITECTURE 8.2) | 🟢 |
 
 ```sh
@@ -108,6 +108,16 @@ cargo test --workspace                                   # unit, property, repla
 cargo clippy --workspace --all-targets -- -D warnings    # lints as in CI
 cargo run --release -p costosd -- --state-dir /tmp/costos --days 3 --status-every 3600
                                                          # three simulated days through the daemon
+cargo run --release -p costosd -- --state-dir /tmp/costos --vbus http://localhost:11110/
+                                                         # shadow mode against vbus2influx
+```
+
+**Shadow mode as a container** next to vbus2influx (details and the
+expected differences to the BX: [ARCHITECTURE 9](docs/ARCHITECTURE.md#running-shadow-mode)):
+
+```sh
+docker run -d --name costos --restart unless-stopped --network host \
+  -v /srv/costos:/data -e TZ=Europe/Berlin ghcr.io/isarrider/costos
 ```
 
 CI also builds `costos-core`, `costos-safety` and `costos-cycle` for a
