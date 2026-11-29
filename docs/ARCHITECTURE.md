@@ -256,6 +256,26 @@ up interference (filtering and protection). The recording shows how much
 the S4/S5 pair matters: at night, hours after the last run, the BX reads
 S4 0.4–1.0 K above S5 (8.1); as a pure sensor error that would be about
 4 % of the heat counter.
+
+**The software side of the comparator-ramp front end** (Gemini's Rev D,
+HAT-development 4.2) is `crates/costos-pt1000`: GPIO edge timestamps →
+whole periods → outliers rejected → duty → exact ramp model inverted
+→ minus the 50 Ω series resistance → Callendar–Van Dusen → °C, with a
+self-test calibration in every round from two or three references.
+Against Gemini's own ngspice netlist: 0.03 K with three references,
+0.25 K with two on the nominal circuit (more over the part tolerances,
+hence the recommended third reference). What Linux timestamp jitter
+costs, from `cargo run -p costos-pt1000 --example jitter`:
+
+| Interrupt jitter σ | RMS error, 0.5 s window | RMS error, 1 s window | Rating |
+|---|---|---|---|
+| 5 µs | 0.04 K | 0.03 K | 🟢 |
+| 20 µs | 0.18 K | 0.12 K | 🟢 |
+| 50 µs | 0.46 K | 0.31 K | 🟡 |
+| 100 µs | 0.92 K | 0.62 K | 🔴 for S4/S5 |
+
+The bench test on the 2× prototype has to show which row the Pi 4 and
+Pi 5 are in under load.
 - Faults: the LTC2983 and the MAX31865 both detect open and short
   circuits directly. Values outside the plausible range count as faults
   too.
@@ -1894,6 +1914,7 @@ sessions. 🔴 blocks other work, 🟡 needed, 🟢 nice to have.
 | M4 | Hardware backend | `costos-hal` traits and the Linux implementation, the watchdog heartbeat (milestone 3) | H1 for the PT edition | large | 🔴 for shadow mode |
 | S11 | Optional two-point calibration per channel | Gain and offset per channel in the settings document (`costos-config`), applied in `costos-cycle` before the offset; the web interface guides through it (connect 1000 Ω, confirm, connect about 1400 Ω, confirm). Recommended at least for S4/S5 (HAT D27, 4.1) | H1, web interface | small | 🟡 |
 | S12 | Night check of S4 against S5 | S4 reads 0.4–1.0 K above S5 at night in the BX recording, more in summer than in November (8.1). Find out how much of it is real (heat from the store reaching the flow pipe) before an automatic night zeroing of the pair is considered; with the new board, compare after a calibration | H1 | small | 🟢 |
+| S13 | ~~Pt1000 ramp decoder~~ | **Done**: `costos-pt1000` (edges → duty → exact ramp model → °C, two or three references, faults mapped), checked against Gemini's ngspice netlist; jitter table in 5.1. Open: reading the GPIO edges on the Pi (gpio-cdev v2 with kernel timestamps) and the round schedule (channel, settle, window) in the hardware layer, then the bench test | H1 prototype for the bench test | — | 🟢 |
 
 ## 11. Open questions
 
