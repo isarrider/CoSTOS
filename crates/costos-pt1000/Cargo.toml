@@ -1,0 +1,14 @@
+[package]
+name = "costos-pt1000"
+description = "Pt1000 measurement for the discrete HAT front end: comparator-ramp pulse decoding, self-test calibration and Callendar-Van Dusen conversion"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+costos-core.workspace = true
+
+[lints]
+workspace = true
