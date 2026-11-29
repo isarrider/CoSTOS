@@ -37,7 +37,7 @@
 //!
 //! ```text
 //! costosd --state-dir /var/lib/costos --sim --day-of-year 196 --days 3 --speed 0
-//! costosd --state-dir /var/lib/costos --vbus http://localhost:11110/
+//! costosd --state-dir /var/lib/costos --shadow --vbus-host 192.168.1.20
 //! ```
 
 mod backend;
@@ -100,8 +100,12 @@ usage: costosd --state-dir DIR [--sim | --vbus URL] [options]
   --sim                simulator backend (default)
 
 shadow mode (the BX Plus controls, CoSTOS only decides):
-  --vbus URL           read the BX values from vbus2influx, e.g.
-                       http://localhost:11110/ (real time, nothing switched)
+  --shadow             read the BX values from vbus2influx at
+                       http://HOST:PORT/ (real time, nothing switched)
+  --vbus-host HOST     IP or name of vbus2influx (default localhost, or the
+                       COSTOS_VBUS_HOST environment variable)
+  --vbus-port PORT     its web port (default 11110, or COSTOS_VBUS_PORT)
+  --vbus URL           the full endpoint URL instead of host and port
   --vbus-sensors LIST  vbus2influx temperature_NN for S1..S5, 0 = none
                        (default 1,2,3,4,5)
   --vbus-stale S       data older than S seconds counts as a sensor fault
@@ -142,6 +146,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String>
         settings_cmd: None,
     };
     let mut note = String::from("imported");
+    let (mut shadow, mut host, mut port) = (false, None, None);
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         let mut value = |name: &str| it.next().ok_or(format!("{name} needs a value"));
@@ -180,6 +185,9 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String>
                 );
             }
             "--vbus" => o.vbus = Some(value("--vbus")?),
+            "--shadow" => shadow = true,
+            "--vbus-host" => host = Some(value("--vbus-host")?),
+            "--vbus-port" => port = Some(value("--vbus-port")?),
             "--vbus-sensors" => o.vbus_map = vbus::parse_map(&value("--vbus-sensors")?)?,
             "--vbus-stale" => {
                 o.vbus_stale = value("--vbus-stale")?
@@ -208,10 +216,48 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String>
     if o.state_dir.as_os_str().is_empty() {
         return Err("--state-dir is required".into());
     }
+    // Shadow mode by host and port: flags first, then the environment
+    // (handy in a container: `-e COSTOS_VBUS_HOST=192.168.1.20`), then the
+    // defaults. `--vbus URL` wins over all of it.
+    if (shadow || host.is_some() || port.is_some()) && o.vbus.is_none() {
+        let host = host
+            .or_else(|| std::env::var("COSTOS_VBUS_HOST").ok())
+            .filter(|h| !h.is_empty())
+            .unwrap_or_else(|| "localhost".into());
+        let port = port
+            .or_else(|| std::env::var("COSTOS_VBUS_PORT").ok())
+            .filter(|p| !p.is_empty())
+            .unwrap_or_else(|| "11110".into());
+        o.vbus = Some(vbus_url(&host, &port)?);
+    }
     if let Some(SettingsCmd::Import(_, n)) = o.settings_cmd.as_mut() {
         *n = note;
     }
     Ok(o)
+}
+
+/// `http://HOST:PORT/`; an IPv6 address gets its brackets. The port must
+/// be a number 1–65535, the host must not contain a scheme or a path.
+fn vbus_url(host: &str, port: &str) -> Result<String, String> {
+    let port: u16 = port
+        .trim()
+        .parse()
+        .map_err(|e| format!("vbus port {port}: {e}"))?;
+    if port == 0 {
+        return Err("vbus port: 1-65535".into());
+    }
+    let host = host.trim();
+    if host.contains('/') || host.contains(' ') {
+        return Err(format!(
+            "vbus host {host}: an IP or a name, no scheme or path"
+        ));
+    }
+    let host = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host.to_owned()
+    };
+    Ok(format!("http://{host}:{port}/"))
 }
 
 fn unix_now() -> u64 {
@@ -535,6 +581,20 @@ mod tests {
         assert!(parse_args(args("--days 3")).is_err());
         assert!(parse_args(args("--state-dir x --day-of-year 400")).is_err());
         assert!(parse_args(args("--state-dir x --bogus")).is_err());
+        let o = parse_args(args(
+            "--state-dir x --vbus-host 192.168.1.20 --vbus-port 8080",
+        ))
+        .unwrap();
+        assert_eq!(o.vbus.as_deref(), Some("http://192.168.1.20:8080/"));
+        let o = parse_args(args("--state-dir x --vbus http://a:1/ --vbus-host b")).unwrap();
+        assert_eq!(o.vbus.as_deref(), Some("http://a:1/"));
+        assert_eq!(
+            vbus_url("fd00::5", "11110").unwrap(),
+            "http://[fd00::5]:11110/"
+        );
+        assert!(vbus_url("http://x", "1").is_err());
+        assert!(vbus_url("x", "0").is_err());
+        assert!(vbus_url("x", "70000").is_err());
     }
 
     /// A whole simulated summer day through the daemon: settings saved on
