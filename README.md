@@ -118,11 +118,14 @@ expected differences to the BX: [ARCHITECTURE 9](docs/ARCHITECTURE.md#running-sh
 ```sh
 docker run -d --name costos --restart unless-stopped --network host \
   -v /srv/costos:/data -e TZ=Europe/Berlin \
-  ghcr.io/isarrider/costos --shadow http://localhost:11110/
+  ghcr.io/isarrider/costos --shadow http://localhost:11110/ \
+  --metrics http://localhost:8428
 ```
 
 `/data` must be mounted (settings and counters). vbus2influx elsewhere:
-its address in the URL.
+its address in the URL. `--metrics` pushes the `costos_*` series to
+VictoriaMetrics, next to the `vbus2influx_*` ones
+([ARCHITECTURE 6.5](docs/ARCHITECTURE.md#65-victoriametrics-push-and-buffering)).
 
 CI also builds `costos-core`, `costos-safety` and `costos-cycle` for a
 bare-metal RISC-V target, so they stay free of `std`.

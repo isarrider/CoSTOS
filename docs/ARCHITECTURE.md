@@ -815,7 +815,8 @@ From its ESPHome configuration (`Software/hardware/interval.yaml` and friends):
 | Revisions | `settings/rev-NNNNNN.json`, each with number, time and note; written atomically (temp file, fsync, rename, directory fsync); only valid documents are saved; restore saves an old revision as a new one; the newest 50 are kept; loading falls back past damaged revisions and reports them | Author, draft → review → apply, concurrent-edit check (7.3) |
 | First start | Simulator: the reference installation is saved as revision 1. If revisions exist but none is usable, the daemon refuses to start rather than replacing them | Hardware: outputs off and the setup wizard (7.2) |
 | Counters | `counters.json` (shadow mode: `counters-shadow.json`, so the would-be counting never mixes with the real one), atomic, every 10 min, at the end and on SIGTERM/SIGINT; a damaged file stops the start, so the statistics are never silently reset | Latched alarms persisted with them |
-| Logging | Status line every N seconds; every change of the supervisor's interventions and of the alarms logged; in shadow mode every difference to the BX (start with reason, end with length) and the agreement per day | `tracing` to journald, metrics push (6.5) |
+| Logging | Status line every N seconds; every change of the supervisor's interventions and of the alarms logged; in shadow mode every difference to the BX (start with reason, end with length) and the agreement per day | `tracing` to journald |
+| Metrics | Every second to VictoriaMetrics, `costos_*` series, memory queue (6.5) | Disk buffer, clock check |
 | Stopping | SIGTERM (`docker stop`, systemd) or SIGINT ends the loop after the current second, saves the counters and prints the summary | — |
 | Settings by hand | `--export-settings` prints the settings in use, `--import-settings FILE --note TEXT` validates a file and saves it as the next revision (used after a restart) | The web interface (7) |
 | Container | `Dockerfile`: static musl binary, image `FROM scratch`, amd64 and arm64, published by CI as `ghcr.io/isarrider/costos` | — |
@@ -845,6 +846,21 @@ Not planned: emulating VBus to be read by other RESOL tools.
 ### 6.5 VictoriaMetrics push and buffering
 
 VictoriaMetrics is the only time-series target. No InfluxDB support.
+
+**Implemented** (`costosd --metrics http://HOST:8428`, `crates/costosd/src/metrics.rs`;
+tested against a real VictoriaMetrics):
+
+| Part | Now | Still to come | Rating |
+|---|---|---|---|
+| Series | `costos_temperature_NN` per sensor by VBus channel (not written while faulty), `costos_sensor_fault_NN`, `costos_relay_01` (100/0 like the BX's R1), `costos_PWM_0_10V_A` (speed %), `costos_requested_percent`, `costos_delta_t`, `costos_delta_t_status` (0 idle, 1 started, 2 running, 3 held by flow/return, 4 held by minimum run, 5 stopped, 6 below collector minimum, 7 sensor fault), `costos_speed_status` (0 off, 1 starting, 2 controlling), `costos_anti_seize` (0 pass, 1 run, 2 purge), `costos_store_max_reached`, `costos_safety_*`, `costos_inhibit`, `costos_alarm{kind}`, the counters as `*_total`, and in shadow mode `costos_shadow_class` (0 both off, 1 both on, 2 CoSTOS only, 3 BX only, 4 no BX data) | Pump feedback, PWM readback, watchdog and supply series (they come with the hardware) | 🟢 |
+| Timestamps | The cycle's own second in ms (shadow mode: wall clock; simulator: its simulated seconds from the start) | Holding samples back until NTP has set the clock | 🟡 |
+| Sending | A thread of its own; each request carries the newest sample plus up to 599 of the oldest waiting; a sample leaves the queue only after a 2xx; backoff 1 s doubling to 60 s; optional bearer token (`--metrics-token`) | Basic auth | 🟢 |
+| Buffer | Memory only, `--metrics-buffer` samples (default 21 600 = 6 h, about 30 MB); when full the oldest are dropped and counted in the status line | zstd segments on disk, size limit in MB, rate-limited backlog | 🟡 |
+
+Useful queries in Grafana: `costos_temperature_01 or
+vbus2influx_temperature_01` (both controllers' collector reading),
+`costos_PWM_0_10V_A` against `vbus2influx_PWM_0_10V_A` (speed), and
+`costos_shadow_class >= 2` (the seconds with a difference).
 
 - **Every control cycle (1 Hz)** produces one sample set: all temperatures,
   output states and speeds, pump feedback, ΔT, heat output, heat quantity
@@ -1717,7 +1733,8 @@ has two free ½" sleeves) once the HAT exists.
 ```sh
 docker run -d --name costos --restart unless-stopped --network host \
   -v /srv/costos:/data -e TZ=Europe/Berlin \
-  ghcr.io/isarrider/costos --shadow http://localhost:11110/
+  ghcr.io/isarrider/costos --shadow http://localhost:11110/ \
+  --metrics http://localhost:8428
 docker logs -f costos
 ```
 
@@ -1873,7 +1890,7 @@ sessions. 🔴 blocks other work, 🟡 needed, 🟢 nice to have.
 | D1 | ~~`AGENTS.md` / `GEMINI.md`~~ | **Done**: both point AI tools to CONTRIBUTING.md | — | — | 🟢 |
 | M1 | Live settings in `costosd` | Apply a new revision at a cycle boundary without a restart; draft → review → apply with diff and author (7.3) | — | 1 session | 🟡 |
 | M2 | Persist the latched alarms | Save them with the counters, so a restart keeps "no circulation" and its inhibit (the simulation already models it that way) | — | small | 🟡 |
-| M3 | Runtime around the loop | *Done*: SIGTERM saves the counters, Docker image (6.3). Open: `tokio`, systemd unit for the native install, `tracing` to journald, VictoriaMetrics push with buffer (6.5, next) | — | 1 session | 🟡 |
+| M3 | Runtime around the loop | *Done*: SIGTERM saves the counters, Docker image (6.3), metrics push with a memory queue (6.5). Open: disk buffer for the metrics, holding samples until NTP sync, `tracing` to journald, systemd unit for the native install | — | 1 session | 🟡 |
 | M4 | Hardware backend | `costos-hal` traits and the Linux implementation, the watchdog heartbeat (milestone 3) | H1 for the PT edition | large | 🔴 for shadow mode |
 | S11 | Optional two-point calibration per channel | Gain and offset per channel in the settings document (`costos-config`), applied in `costos-cycle` before the offset; the web interface guides through it (connect 1000 Ω, confirm, connect about 1400 Ω, confirm). Recommended at least for S4/S5 (HAT D27, 4.1) | H1, web interface | small | 🟡 |
 | S12 | Night check of S4 against S5 | S4 reads 0.4–1.0 K above S5 at night in the BX recording, more in summer than in November (8.1). Find out how much of it is real (heat from the store reaching the flow pipe) before an automatic night zeroing of the pair is considered; with the new board, compare after a calibration | H1 | small | 🟢 |
