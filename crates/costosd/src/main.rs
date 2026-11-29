@@ -80,6 +80,17 @@ struct Options {
     /// Stop after this many control seconds (vbus: otherwise runs until
     /// stopped).
     seconds: Option<u64>,
+    /// Settings maintenance instead of running.
+    settings_cmd: Option<SettingsCmd>,
+}
+
+/// One-off settings commands (until the web interface exists).
+#[derive(Clone, Debug, PartialEq)]
+enum SettingsCmd {
+    /// Print the settings in use (newest valid revision) as JSON.
+    Export,
+    /// Validate a JSON file and save it as the next revision, with a note.
+    Import(PathBuf, String),
 }
 
 const USAGE: &str = "\
@@ -99,6 +110,13 @@ shadow mode (the BX Plus controls, CoSTOS only decides):
                        stopped)
   Local time of day for the anti-seize window comes from the TZ
   environment variable (e.g. TZ=Europe/Berlin), else the system zone.
+
+settings (instead of running; the state directory is the same):
+  --export-settings    print the settings in use as JSON
+  --import-settings F  validate the JSON file F and save it as the next
+                       revision (the running daemon uses it after a
+                       restart)
+  --note TEXT          note for --import-settings (default: imported)
 
 simulator:
   --day-of-year N      first simulated day, 1-365 (default 196, mid-July)
@@ -121,7 +139,9 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String>
         vbus_map: vbus::DEFAULT_MAP,
         vbus_stale: 60,
         seconds: None,
+        settings_cmd: None,
     };
+    let mut note = String::from("imported");
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         let mut value = |name: &str| it.next().ok_or(format!("{name} needs a value"));
@@ -173,12 +193,23 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String>
                         .map_err(|e| format!("--seconds: {e}"))?,
                 );
             }
+            "--export-settings" => o.settings_cmd = Some(SettingsCmd::Export),
+            "--import-settings" => {
+                o.settings_cmd = Some(SettingsCmd::Import(
+                    PathBuf::from(value("--import-settings")?),
+                    String::new(),
+                ));
+            }
+            "--note" => note = value("--note")?,
             "-h" | "--help" => return Err(String::new()),
             other => return Err(format!("unknown option {other}")),
         }
     }
     if o.state_dir.as_os_str().is_empty() {
         return Err("--state-dir is required".into());
+    }
+    if let Some(SettingsCmd::Import(_, n)) = o.settings_cmd.as_mut() {
+        *n = note;
     }
     Ok(o)
 }
@@ -288,7 +319,36 @@ fn load_settings(store: &Store) -> Result<costos_cycle::CycleConfig, String> {
         .map_err(|e| format!("settings: {e}"))
 }
 
+/// `--export-settings` / `--import-settings`.
+fn settings_command(o: &Options, cmd: &SettingsCmd) -> Result<(), String> {
+    let store = Store::open(o.state_dir.join("settings"), KEEP_REVISIONS)
+        .map_err(|e| format!("settings: {e}"))?;
+    match cmd {
+        SettingsCmd::Export => {
+            let config = load_settings(&store)?;
+            let text = Settings::from_cycle_config(&config)
+                .to_json()
+                .map_err(|e| format!("settings: {e}"))?;
+            println!("{text}");
+        }
+        SettingsCmd::Import(path, note) => {
+            let text =
+                std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let settings =
+                Settings::from_json(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+            let rev = store
+                .save(&settings, note, unix_now())
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            eprintln!("settings: saved as revision {} ({note})", rev.revision);
+        }
+    }
+    Ok(())
+}
+
 fn run(o: &Options) -> Result<(), String> {
+    if let Some(cmd) = &o.settings_cmd {
+        return settings_command(o, cmd);
+    }
     std::fs::create_dir_all(&o.state_dir).map_err(|e| format!("{}: {e}", o.state_dir.display()))?;
     let store = Store::open(o.state_dir.join("settings"), KEEP_REVISIONS)
         .map_err(|e| format!("settings: {e}"))?;
