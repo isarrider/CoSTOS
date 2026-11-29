@@ -108,7 +108,7 @@ cargo test --workspace                                   # unit, property, repla
 cargo clippy --workspace --all-targets -- -D warnings    # lints as in CI
 cargo run --release -p costosd -- --state-dir /tmp/costos --days 3 --status-every 3600
                                                          # three simulated days through the daemon
-cargo run --release -p costosd -- --state-dir /tmp/costos --shadow --vbus-host localhost
+cargo run --release -p costosd -- --state-dir /tmp/costos --shadow http://localhost:11110/
                                                          # shadow mode against vbus2influx
 ```
 
@@ -117,11 +117,12 @@ expected differences to the BX: [ARCHITECTURE 9](docs/ARCHITECTURE.md#running-sh
 
 ```sh
 docker run -d --name costos --restart unless-stopped --network host \
-  -v /srv/costos:/data -e TZ=Europe/Berlin ghcr.io/isarrider/costos
+  -v /srv/costos:/data -e TZ=Europe/Berlin \
+  ghcr.io/isarrider/costos --shadow http://localhost:11110/
 ```
 
-`/data` must be mounted (settings and counters). vbus2influx on another
-host or port: `-e COSTOS_VBUS_HOST=… -e COSTOS_VBUS_PORT=…`.
+`/data` must be mounted (settings and counters). vbus2influx elsewhere:
+its address in the URL.
 
 CI also builds `costos-core`, `costos-safety` and `costos-cycle` for a
 bare-metal RISC-V target, so they stay free of `std`.

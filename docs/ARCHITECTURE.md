@@ -810,7 +810,7 @@ From its ESPHome configuration (`Software/hardware/interval.yaml` and friends):
 
 | Part | How it works now | Still to come |
 |---|---|---|
-| Control loop | One `costos_cycle::step` per second against a `Backend` (`tick`, `read`, `apply`). Two backends: the simulator (the reference loop on clear days through the year, real time or accelerated, `--speed`) and, for shadow mode, vbus2influx (`--vbus URL`, section 9) | Hardware backend with the watchdog (milestone 3), `tokio` tasks around the loop |
+| Control loop | One `costos_cycle::step` per second against a `Backend` (`tick`, `read`, `apply`). Two backends: the simulator (the reference loop on clear days through the year, real time or accelerated, `--speed`) and, for shadow mode, vbus2influx (`--shadow URL`, section 9) | Hardware backend with the watchdog (milestone 3), `tokio` tasks around the loop |
 | Settings | Strict JSON document (`format` 1; °C, K, s, `"HH:MM"`; unknown or missing fields rejected), validated by the control crates' own checks before use; [`reference.json`](../crates/costos-config/reference.json) is the reference installation | Live apply at a cycle boundary, schema metadata (names, help texts) for the web interface, migrations when `format` changes |
 | Revisions | `settings/rev-NNNNNN.json`, each with number, time and note; written atomically (temp file, fsync, rename, directory fsync); only valid documents are saved; restore saves an old revision as a new one; the newest 50 are kept; loading falls back past damaged revisions and reports them | Author, draft → review → apply, concurrent-edit check (7.3) |
 | First start | Simulator: the reference installation is saved as revision 1. If revisions exist but none is usable, the daemon refuses to start rather than replacing them | Hardware: outputs off and the setup wizard (7.2) |
@@ -1705,7 +1705,7 @@ values once per second from vbus2influx's JSON endpoint
 (`http://localhost:11110/`) through a `vbus2influx` sensor source, so
 vbus2influx keeps running unchanged. For this phase CoSTOS runs as a
 **Docker container** on the Pi that already runs vbus2influx, without a
-HAT (implemented: `costosd --vbus`, below). When the HAT later goes onto
+HAT (implemented: `costosd --shadow URL`, below). When the HAT later goes onto
 that Pi while the BX still runs, the VBus level shifter needs a way to
 pin 10 (HAT-development D11). A Pt1000 can't
 be connected to two measuring devices at once without affecting both
@@ -1716,17 +1716,17 @@ has two free ½" sleeves) once the HAT exists.
 
 ```sh
 docker run -d --name costos --restart unless-stopped --network host \
-  -v /srv/costos:/data -e TZ=Europe/Berlin ghcr.io/isarrider/costos
+  -v /srv/costos:/data -e TZ=Europe/Berlin \
+  ghcr.io/isarrider/costos --shadow http://localhost:11110/
 docker logs -f costos
 ```
 
-The image's default command is `--state-dir /data --shadow`: shadow mode
-against vbus2influx at `COSTOS_VBUS_HOST` and `COSTOS_VBUS_PORT` (defaults
-`localhost` and `11110`; outside a container the same as `--vbus-host`
-and `--vbus-port`, or `--vbus URL` for a full address). `--network host`
-lets the container reach vbus2influx on `localhost`; otherwise point it
-at vbus2influx's address, e.g. `-e COSTOS_VBUS_HOST=192.168.1.20`, or its
-container name on a shared Docker network.
+The image's entry point is `costosd --state-dir /data`; everything else
+comes after the image name. Shadow mode is `--shadow URL` with
+vbus2influx's endpoint. `--network host` lets the container reach
+vbus2influx on `localhost`; otherwise give its address, e.g.
+`--shadow http://192.168.1.20:11110/`, or its container name on a shared
+Docker network. Without arguments the image runs one simulated day.
 
 **`/data` must be mounted** (`-v host-dir:/data`): it holds the settings
 revisions and the counters. The image declares no `VOLUME` on purpose, so
