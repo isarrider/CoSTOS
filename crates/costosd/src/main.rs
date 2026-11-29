@@ -22,6 +22,10 @@
 //!    change of the supervisor's interventions and of the alarms
 //!    (ARCHITECTURE 6.4: every safety intervention is logged).
 //! 5. Saves the counters every [`SAVE_EVERY`] and at the end.
+//! 6. In shadow mode, compares every second's decision with the BX's
+//!    ([`shadow`]): each difference is logged when it starts (with what
+//!    CoSTOS's control was doing) and when it ends (with its length), and
+//!    the agreement is reported with every status line and at midnight.
 //!
 //! **Not yet:** hardware backend and watchdog, web interface and metrics,
 //! persisting latched alarms, signal handling (with the simulator the run
@@ -35,6 +39,7 @@
 
 mod backend;
 mod persist;
+mod shadow;
 mod vbus;
 
 use std::path::PathBuf;
@@ -225,6 +230,27 @@ fn status_line(day: u32, tod: u32, r: &Readings, out: &costos_cycle::CycleOutput
     )
 }
 
+/// What CoSTOS's control was doing, for the log line of a shadow
+/// difference: ΔT and its status, store maximum, speed, anti-seize, the
+/// supervisor and the inhibit.
+fn reason(out: &costos_cycle::CycleOutput) -> String {
+    let dt = out
+        .solar
+        .delta_t
+        .delta_t
+        .map_or_else(|| "-".into(), |k: Kelvin| format!("{:.1} K", k.get()));
+    format!(
+        "ΔT {dt} {:?}, store max {:?}, speed {:?} {} %, anti-seize {:?}, supervisor {:?}{}",
+        out.solar.delta_t.status,
+        out.solar.store_max,
+        out.solar.speed,
+        out.duty.percent(),
+        out.solar.anti_seize,
+        out.interventions,
+        if out.inhibit { ", INHIBITED" } else { "" }
+    )
+}
+
 /// The settings to run with: the newest valid revision, or the reference
 /// installation saved as revision 1 on a first start.
 fn load_settings(store: &Store) -> Result<costos_cycle::CycleConfig, String> {
@@ -309,6 +335,7 @@ fn run(o: &Options) -> Result<(), String> {
     let mut state = CycleState::start(counters);
     let mut last_interventions = costos_safety::Interventions::default();
     let mut last_alarms = costos_core::monitor::Alarms::default();
+    let mut comparison = o.vbus.is_some().then(shadow::Comparison::default);
 
     for i in 0..total {
         let tick = backend.tick();
@@ -318,6 +345,36 @@ fn run(o: &Options) -> Result<(), String> {
         backend.apply(out.duty);
 
         let tod = tick.time_of_day.get();
+        if let Some(cmp) = comparison.as_mut() {
+            let events = cmp.observe(
+                tick.now,
+                tick.time_of_day,
+                out.duty.percent(),
+                backend.reference(),
+                || reason(&out),
+            );
+            for e in events {
+                match e {
+                    shadow::Event::Started { class, reason } => {
+                        eprintln!(
+                            "day {} {}  shadow: {class:?} starts; CoSTOS: {reason}",
+                            tick.day,
+                            hm(tod)
+                        );
+                    }
+                    shadow::Event::Ended { class, seconds } => {
+                        eprintln!(
+                            "day {} {}  shadow: {class:?} ends after {} min {} s",
+                            tick.day,
+                            hm(tod),
+                            seconds / 60,
+                            seconds % 60
+                        );
+                    }
+                    shadow::Event::Day(t) => println!("shadow, day before: {}", t.summary()),
+                }
+            }
+        }
         if out.interventions != last_interventions {
             eprintln!(
                 "day {} {}  supervisor: {:?}",
@@ -345,6 +402,9 @@ fn run(o: &Options) -> Result<(), String> {
                 status_line(tick.day, tod, &out.readings, &out),
                 backend.status()
             );
+            if let Some(cmp) = &comparison {
+                println!("shadow, today: {}", cmp.day.summary());
+            }
         }
         if i % SAVE_EVERY == SAVE_EVERY - 1 {
             persist::save(&counters_path, state.counters())
@@ -352,6 +412,9 @@ fn run(o: &Options) -> Result<(), String> {
         }
     }
     persist::save(&counters_path, state.counters()).map_err(|e| format!("counters: {e}"))?;
+    if let Some(cmp) = &comparison {
+        println!("shadow, whole run: {}", cmp.total.summary());
+    }
     let c = state.counters();
     println!(
         "end: heat {} Wh, pump {} Wh, {} starts, {} h pump | {}",
