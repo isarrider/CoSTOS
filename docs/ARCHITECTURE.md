@@ -264,7 +264,7 @@ whole periods → outliers rejected → duty → exact ramp model inverted
 self-test calibration in every round from two or three references.
 Against Gemini's own ngspice netlist: 0.03 K with three references,
 0.25 K with two on the nominal circuit (more over the part tolerances,
-hence the recommended third reference). What Linux timestamp jitter
+hence the third reference, HAT D30). What Linux timestamp jitter
 costs, from `cargo run -p costos-pt1000 --example jitter`:
 
 | Interrupt jitter σ | RMS error, 0.5 s window | RMS error, 1 s window | Rating |
@@ -1893,7 +1893,7 @@ sessions. 🔴 blocks other work, 🟡 needed, 🟢 nice to have.
 
 | # | Topic | What is open | Depends on | Effort | Rating |
 |---|---|---|---|---|---|
-| H1 | Pt1000 front end from basic parts (HAT D13 reopened, D26) | Circuit (8 dividers with **0.1 % / 25 ppm reference resistors, decided: HAT D27**, a 74HC4051 multiplexer and one ADS1115, measured ratiometrically against the excitation; accuracy budget in 5.1; Gemini's comparator-ramp variant is reviewed in HAT-development 4.2, with one series transistor per channel (D28) and unpopulated TVS footprints (D29); bench test of a 2× prototype first), input protection, fault detection from the divider voltage, simulation, parts list from JLCPCB basic parts, new comparison table in HAT-development 4. Once decided, update every place that still names the LTC2983 as the PT edition's chip (4.2 faults, 6.1 layout and rule 15, the size estimate in 10.1, 11 and the platform tables) | — | 1–2 sessions | 🔴 no PT board is ordered before it |
+| H1 | Pt1000 front end from basic parts (HAT D13 reopened, D26) | Circuit (8 dividers with **0.1 % / 25 ppm reference resistors, decided: HAT D27**, a 74HC4051 multiplexer and one ADS1115, measured ratiometrically against the excitation; accuracy budget in 5.1; Gemini's comparator-ramp variant is reviewed in HAT-development 4.2, with one series transistor per channel (D28) and unpopulated TVS footprints (D29), a third self-test reference of 1.5 kΩ (D30), only the references at 0.1 % (D27); bench test of a 2× prototype first), input protection, fault detection from the divider voltage, simulation, parts list from JLCPCB basic parts, new comparison table in HAT-development 4. Once decided, update every place that still names the LTC2983 as the PT edition's chip (4.2 faults, 6.1 layout and rule 15, the size estimate in 10.1, 11 and the platform tables) | — | 1–2 sessions | 🔴 no PT board is ordered before it |
 | H2 | The 1-Wire edition's single Pt1000 input | Replace the MAX31865 with one divider channel from H1? | H1 | small | 🟡 |
 | H3 | Real prices for both editions | From the new parts lists | H1 | small | 🟡 |
 | H4 | Re-review of the HAT pull request #2 | Waiting for the fixes | — | 1 session | 🟡 |
