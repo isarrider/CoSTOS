@@ -13,6 +13,13 @@
 #   docker run -d --name costos --network host \
 #     -v /srv/costos:/data -e TZ=Europe/Berlin \
 #     ghcr.io/isarrider/costos
+# vbus2influx elsewhere or on another port:
+#   ... -e COSTOS_VBUS_HOST=192.168.1.20 -e COSTOS_VBUS_PORT=11110 ...
+#
+# /data must be mounted (-v host-dir:/data): it holds the settings
+# revisions and the counters. The image declares no VOLUME on purpose, so
+# Docker never creates an anonymous volume that silently takes the state
+# and is lost on the next `docker rm`.
 #
 # How it is built: the compiler runs natively on the build machine
 # (BUILDPLATFORM) and cross-compiles a static musl binary for the target
@@ -39,12 +46,13 @@ RUN case "$TARGETARCH" in \
 
 FROM scratch
 COPY --from=build /costosd /costosd
-# Settings revisions and counters live here: mount a host directory.
-VOLUME /data
 # Local time for the anti-seize window and the night check.
 ENV TZ=Europe/Berlin
+# Where vbus2influx is (override with -e). localhost needs --network host.
+ENV COSTOS_VBUS_HOST=localhost
+ENV COSTOS_VBUS_PORT=11110
 ENTRYPOINT ["/costosd"]
-# Default: shadow mode against vbus2influx on the same host (needs
-# --network host). Pass other arguments to override, e.g.
-#   docker run --rm costos --state-dir /data --sim --days 2
-CMD ["--state-dir", "/data", "--vbus", "http://localhost:11110/"]
+# Default: shadow mode against vbus2influx at COSTOS_VBUS_HOST and
+# COSTOS_VBUS_PORT. Pass other arguments to override, e.g.
+#   docker run --rm -v /tmp/c:/data costos --state-dir /data --sim --days 2
+CMD ["--state-dir", "/data", "--shadow"]
