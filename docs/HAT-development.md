@@ -53,6 +53,7 @@ Section numbers in the decisions (4.1, 11.1, …) refer to
 | D24 | Which watchdog? | **A capacitor watchdog from basic parts** instead of the 74LVC1G123: the software toggles the heartbeat at about 20 Hz while the control loop is healthy; each edge pumps a little charge into a capacitor through two diodes, and the capacitor holds the gates of the MOSFETs that let the pump signal and the relay supply through. Heartbeat stops (or is stuck, too slow or too fast) → the capacitor empties → everything off within about 5–14 s, long on purpose: the watchdog only ever switches off, and nothing in a solar system turns dangerous within seconds. No single failed part leaves it on (two drain resistors in parallel, two coupling capacitors in series), and a readback on GPIO20 lets the self-test measure the timeout at every start. No fee, about €4 less for one on every edition, only 3.3 V, easy to explain. Simulated; rev A carries both, selected by 0 Ω. Section 8.2 of this page |
 | D25 | One 1-Wire build instead of normal and 1-Wire Lite? | **Yes**: the 12 V DC/DC (B0512S) is replaced by a **voltage doubler from basic parts** (two-transistor oscillator, push-pull pair, two diodes, three capacitors) that lifts the Pi's 5 V to about 7 V, and REL1 is fitted on every board (no fee part since D23). The pump sees 6–7 V (4 V needed), 5.2 V even in the worst case, against 4.1 V on the 1-Wire Lite. One set of values (R9 100 Ω, D4 SMBJ13A, R31 12 kΩ), no 0 Ω selection, and the last fee part apart from the measuring chip goes: ≈ €63 for one with everything the normal board had. The PT edition uses the same doubler. Simulated in ngspice. Section 9 of this page |
 | D26 | Which edition is built first, and with which measuring front end? | **The reference installation keeps its eight Pt1000 sensors, and the final board is built from cheap, discrete basic parts.** The LTC2983 PT edition (≈ €151.50 for one, ≈ €62 each in a group of 5) is too expensive for that, so **D13 is reopened**: a Pt1000 front end from basic parts (divider with a precision resistor, ADC, input protection) is being worked out (section 4). No PT board is ordered until it is decided. The bring-up (section 6) still tests the shared parts (supply, doubler, watchdog, REL1, PUMP1) before the measuring part |
+| D27 | Reference resistors of the Pt1000 front end (D26)? | **0.1 % / 25 ppm/K thin film**, one per channel (for example YAGEO RT0603BRD071KL, 1 kΩ, about $0.02 at LCSC, an extended part: $3 per order, about $0.17 per board for 8). Every board then reads within about ±0.3 K **without calibration**. A **two-point calibration per channel** is still built into the software, optional, for whoever wants the heat counter exact: S4 and S5 can be up to 0.6 K apart with two 0.1 % resistors at opposite ends of their tolerance, and calibrating both with the same two resistors brings them to about ±0.05 K. Rejected: 1 % basic resistors with mandatory calibration (a board that nobody calibrated reads up to 3.6 K off) and averaging four 1 % resistors (halves the random error at best, not the drift). Reasons and numbers: [section 4.1](#41-accuracy-budget-and-reference-resistors-d27) |
 
 ## 2. Pump driver chain: alternatives (D22)
 
@@ -412,7 +413,58 @@ the single Pt1000 (D9). Not taken, because it gives up:
   in our code instead of °C over SPI.
 
 Solar control would cope with ±0.5–1 K, but for a controller meant to run
-10+ years the €30 is worth it.
+10+ years the €30 is worth it. *(Since D26 the discrete front end is being
+worked out after all, because the LTC2983 board is too expensive; the
+points above become its requirements: fault detection from the divider
+voltage, input protection, ratiometric measurement, and the software.
+The reference resistors are decided in 4.1.)*
+
+### 4.1 Accuracy budget and reference resistors (D27)
+
+**How a divider input measures.** Each Pt1000 sits in a divider with its
+reference resistor Rref; the ADS1115 measures the divider voltage (through
+the 74HC4051) and the excitation voltage on another input, and the
+software computes `R_pt = Rref × V_sensor / (V_excitation − V_sensor)`.
+The supply voltage drops out (ratiometric), **Rref does not**: an Rref
+that is 1 % high makes every resistance 1 % high. A Pt1000 changes by only
+3.85 Ω/K, so 1 % of Rref is **2.6 K at 0 °C and 3.6 K at 100 °C**.
+
+```
+ +3.3 V ──┬── Rref ──┬── Pt1000 ── GND
+          │          │
+      ADS1115     74HC4051 → ADS1115
+   (excitation)   (one of 8 sensors)
+```
+
+**What the control needs** (ARCHITECTURE 5.1 has the full table): S1 and
+S2 ±0.5 K against each other, S3 ±1 K absolute, **S4 and S5 ±0.2 K
+against each other** (heat counter: 0.3 K on a 15–20 K spread is already
+2 %), 0.1 K resolution everywhere. A class B Pt1000 itself is ±0.8 K at
+100 °C, so the front end should stay within about ±0.3 K.
+
+| Option | Error without calibration | Between two channels | Drift (board ±10 K) | Cost per board | Rating |
+|---|---|---|---|---|---|
+| 1 % basic resistor | 🔴 up to ±2.6 K (0 °C) / ±3.6 K (100 °C) | 🔴 up to ±7 K | 🟡 100 ppm/K → ±0.26 K | 🟢 ≈ $0.01 | 🔴 only usable with calibration |
+| 1 % + mandatory two-point calibration | 🔴 until calibrated, then 🟢 ±0.26 K (the calibration kit's tolerance) | 🟢 ≈ ±0.05 K | 🟡 ±0.26 K absolute, channels drift together | 🟢 ≈ $0.01, kit a few € | 🟡 every board must be calibrated (~15 min) |
+| 4 × 1 % averaged (2 ∥ 2, in series) | 🟡 ±1.3 K at best: parts from one reel err the same way, and 1 % bins can lack the parts near the nominal value | 🟡 | 🔴 unchanged, all four drift alike | 🟡 4× parts and area | 🔴 |
+| **0.1 % / 25 ppm thin film** | 🟢 ±0.26 K (0 °C) / ±0.36 K (100 °C) | 🟡 up to ±0.6 K worst case (+0.1 % against −0.1 %) | 🟢 ±0.07 K | 🟢 ≈ $0.17 + $3 per order | 🟢 **decided** |
+| 0.1 % + optional calibration | 🟢 as above | 🟢 ≈ ±0.05 K on calibrated channels | 🟢 ±0.07 K | 🟢 as above, kit only if used | 🟢 **decided, the calibration is a software feature** |
+
+**The optional calibration** (software, ARCHITECTURE 10.2 S11): for each
+channel, disconnect the sensor, connect a known resistor (for example
+1000 Ω, 0.1 %: 0 °C), confirm in the web interface, then a second one
+(for example 1400 Ω, 0.1 %: about 104 °C), confirm. The software stores
+a gain and an offset per channel in the settings document; it removes
+the Rref error and the ADC's own error of that channel. Because every
+channel is calibrated with the **same** two resistors, an error in the
+kit is the same on all channels, so the channels match each other far
+better than the kit's tolerance. Worth doing at least for S4 and S5.
+
+**Also part of the design:** a sensing current of about 0.3 mA (or
+measuring in short pulses), so the sensor doesn't heat itself, which
+matters most for S1 in still air inside the insulation; the cable's
+resistance (25 m two-wire ≈ +0.3 K) goes into the per-sensor offset that
+already exists (`costos-cycle`).
 
 ## 5. Assembly services compared (D7, D20)
 

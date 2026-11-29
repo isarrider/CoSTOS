@@ -226,10 +226,36 @@ are reused as they are.
   [HAT-development.md 4](HAT-development.md#4-pt-edition-choice-of-measuring-chip-d13).
 - Collector sensor cables are long and outdoors, so add surge protection on
   that input (RESOL sells an SP10 for exactly this).
-- Calibration: a per-channel offset in config, checked against the RESOL
-  readings during shadow mode (section 9). With 2-wire sensors the cable
-  resistance adds to the reading (roughly 0.25 K for 20 m of 0.75 mm²), and
-  the offset compensates for that.
+- Calibration: a per-sensor offset in the settings (implemented in
+  `costos-cycle`), checked against the RESOL readings during shadow mode
+  (section 9). With 2-wire sensors the cable resistance adds to the
+  reading (roughly 0.3 K for 2 × 25 m of 0.75 mm²), and the offset
+  compensates for that. With the discrete front end (HAT D26, D27) an
+  optional two-point calibration per channel comes on top (10.2, S11).
+
+#### Accuracy budget
+
+What each sensor needs, so the front end is designed for the right
+numbers (HAT-development 4.1 turns this into the reference resistors,
+D27). Most of it is about **stability and the difference between two
+sensors**, not absolute accuracy: a constant error is calibrated out with
+the offset, as the 8 K of S1 already is (8.4). 🟢 easy, 🟡 needs care.
+
+| Sensor | Decides | What matters | Needed | Rating |
+|---|---|---|---|---|
+| S1 collector (roof) | ΔT on/off, emergency stop 130 °C | The difference to S2; absolute only for the emergency stop, which has a wide margin | Stable to ±0.5 K; absolute ±2 K is enough (the mounting error is 8 K anyway) | 🟢 |
+| S2 store bottom | ΔT reference, store maximum | The difference to S1 | ±0.5 K | 🟢 |
+| S3 store top | Store emergency 95 °C, display | Absolute | ±1 K | 🟢 |
+| S4 / S5 flow / return | Heat counter, flow/return switch-off, "no circulation" | **The difference between the two**: on a 15–20 K spread, 0.3 K is already 2 % of the heat | **±0.2 K against each other** | 🟡 the hardest |
+| All | Speed control (PI on ΔT) | Resolution and noise | 0.1 K, noise below ±0.1 K | 🟢 |
+
+The sensor itself sets the floor: a class B Pt1000 is ±(0.3 + 0.005·|t|)
+K, ±0.8 K at 100 °C. Roof and basement sensors differ mainly by the
+cable: the roof cable adds about 0.3 K of resistance (an offset) and picks
+up interference (filtering and protection). The recording shows how much
+the S4/S5 pair matters: at night, hours after the last run, the BX reads
+S4 0.4–1.0 K above S5 (8.1); as a pure sensor error that would be about
+4 % of the heat counter.
 - Faults: the LTC2983 and the MAX31865 both detect open and short
   circuits directly. Values outside the plausible range count as faults
   too.
@@ -1781,7 +1807,7 @@ sessions. 🔴 blocks other work, 🟡 needed, 🟢 nice to have.
 
 | # | Topic | What is open | Depends on | Effort | Rating |
 |---|---|---|---|---|---|
-| H1 | Pt1000 front end from basic parts (HAT D13 reopened, D26) | Circuit (for example 8 dividers with 0.1 % reference resistors, a 74HC4051 multiplexer and one ADS1115, measured ratiometrically), input protection, simulation, parts list from JLCPCB basic parts, new comparison table in HAT-development 4. Once decided, update every place that still names the LTC2983 as the PT edition's chip (4.2 faults, 6.1 layout and rule 15, the size estimate in 10.1, 11 and the platform tables) | — | 1–2 sessions | 🔴 no PT board is ordered before it |
+| H1 | Pt1000 front end from basic parts (HAT D13 reopened, D26) | Circuit (8 dividers with **0.1 % / 25 ppm reference resistors, decided: HAT D27**, a 74HC4051 multiplexer and one ADS1115, measured ratiometrically against the excitation; accuracy budget in 5.1), input protection, fault detection from the divider voltage, simulation, parts list from JLCPCB basic parts, new comparison table in HAT-development 4. Once decided, update every place that still names the LTC2983 as the PT edition's chip (4.2 faults, 6.1 layout and rule 15, the size estimate in 10.1, 11 and the platform tables) | — | 1–2 sessions | 🔴 no PT board is ordered before it |
 | H2 | The 1-Wire edition's single Pt1000 input | Replace the MAX31865 with one divider channel from H1? | H1 | small | 🟡 |
 | H3 | Real prices for both editions | From the new parts lists | H1 | small | 🟡 |
 | H4 | Re-review of the HAT pull request #2 | Waiting for the fixes | — | 1 session | 🟡 |
@@ -1800,6 +1826,8 @@ sessions. 🔴 blocks other work, 🟡 needed, 🟢 nice to have.
 | M2 | Persist the latched alarms | Save them with the counters, so a restart keeps "no circulation" and its inhibit (the simulation already models it that way) | — | small | 🟡 |
 | M3 | Runtime around the loop | `tokio`, systemd unit, SIGTERM saves the counters, `tracing` to journald, VictoriaMetrics push with buffer (6.5) | — | 1–2 sessions | 🟡 |
 | M4 | Hardware backend | `costos-hal` traits and the Linux implementation, the watchdog heartbeat (milestone 3) | H1 for the PT edition | large | 🔴 for shadow mode |
+| S11 | Optional two-point calibration per channel | Gain and offset per channel in the settings document (`costos-config`), applied in `costos-cycle` before the offset; the web interface guides through it (connect 1000 Ω, confirm, connect about 1400 Ω, confirm). Recommended at least for S4/S5 (HAT D27, 4.1) | H1, web interface | small | 🟡 |
+| S12 | Night check of S4 against S5 | S4 reads 0.4–1.0 K above S5 at night in the BX recording, more in summer than in November (8.1). Find out how much of it is real (heat from the store reaching the flow pipe) before an automatic night zeroing of the pair is considered; with the new board, compare after a calibration | H1 | small | 🟢 |
 
 ## 11. Open questions
 
