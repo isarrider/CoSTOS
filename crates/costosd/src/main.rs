@@ -41,6 +41,7 @@
 //! ```
 
 mod backend;
+mod metrics;
 mod persist;
 mod shadow;
 mod vbus;
@@ -82,6 +83,10 @@ struct Options {
     seconds: Option<u64>,
     /// Settings maintenance instead of running.
     settings_cmd: Option<SettingsCmd>,
+    /// VictoriaMetrics base URL, token and queue size.
+    metrics: Option<String>,
+    metrics_token: Option<String>,
+    metrics_buffer: usize,
 }
 
 /// One-off settings commands (until the web interface exists).
@@ -112,6 +117,13 @@ shadow mode (the BX Plus controls, CoSTOS only decides):
   Local time of day for the anti-seize window comes from the TZ
   environment variable (e.g. TZ=Europe/Berlin), else the system zone.
 
+metrics (ARCHITECTURE 6.5):
+  --metrics URL        push every second to VictoriaMetrics, e.g.
+                       http://localhost:8428 (series costos_*)
+  --metrics-token T    sent as Authorization: Bearer T
+  --metrics-buffer N   samples kept while VictoriaMetrics is unreachable
+                       (memory only, default 21600 = 6 h)
+
 settings (instead of running; the state directory is the same):
   --export-settings    print the settings in use as JSON
   --import-settings F  validate the JSON file F and save it as the next
@@ -141,6 +153,9 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String>
         vbus_stale: 60,
         seconds: None,
         settings_cmd: None,
+        metrics: None,
+        metrics_token: None,
+        metrics_buffer: 21_600,
     };
     let mut note = String::from("imported");
     let mut it = args.into_iter();
@@ -193,6 +208,19 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String>
                         .parse()
                         .map_err(|e| format!("--seconds: {e}"))?,
                 );
+            }
+            "--metrics" => {
+                let v = value("--metrics")?;
+                if !v.starts_with("http://") {
+                    return Err(format!("--metrics {v}: expected http://HOST:PORT"));
+                }
+                o.metrics = Some(v);
+            }
+            "--metrics-token" => o.metrics_token = Some(value("--metrics-token")?),
+            "--metrics-buffer" => {
+                o.metrics_buffer = value("--metrics-buffer")?
+                    .parse()
+                    .map_err(|e| format!("--metrics-buffer: {e}"))?;
             }
             "--export-settings" => o.settings_cmd = Some(SettingsCmd::Export),
             "--import-settings" => {
@@ -418,6 +446,18 @@ fn run(o: &Options) -> Result<(), String> {
     let mut last_interventions = costos_safety::Interventions::default();
     let mut last_alarms = costos_core::monitor::Alarms::default();
     let mut comparison = o.vbus.is_some().then(shadow::Comparison::default);
+    let metrics = o.metrics.as_ref().map(|url| {
+        eprintln!("metrics: {url} (queue up to {} samples)", o.metrics_buffer);
+        metrics::Metrics::start(url, o.metrics_token.clone(), o.metrics_buffer)
+    });
+    let sim_start_ms = metrics::now_ms();
+    // VBus channel numbers of S1..S5 for the series names: the shadow
+    // mapping, or 1..5 for the simulator.
+    let channels = if o.vbus.is_some() {
+        o.vbus_map
+    } else {
+        vbus::DEFAULT_MAP
+    };
 
     for i in 0..total {
         if stop.load(Ordering::Relaxed) {
@@ -431,6 +471,20 @@ fn run(o: &Options) -> Result<(), String> {
         backend.apply(out.duty);
 
         let tod = tick.time_of_day.get();
+        if let Some(m) = &metrics {
+            let class = comparison
+                .is_some()
+                .then(|| shadow::Class::of(out.duty.percent() > 0, backend.reference()));
+            // Shadow mode runs in real time: the wall clock. The simulator
+            // may run accelerated: its own seconds from the start, so a
+            // simulated day lands as a day in VictoriaMetrics.
+            let ts = if o.vbus.is_some() {
+                metrics::now_ms()
+            } else {
+                sim_start_ms.saturating_add(tick.now.get().saturating_mul(1000))
+            };
+            m.push(metrics::sample(&out, channels, class, ts));
+        }
         if let Some(cmp) = comparison.as_mut() {
             let events = cmp.observe(
                 tick.now,
@@ -491,6 +545,9 @@ fn run(o: &Options) -> Result<(), String> {
             if let Some(cmp) = &comparison {
                 println!("shadow, today: {}", cmp.day.summary());
             }
+            if let Some(m) = &metrics {
+                println!("{}", m.status());
+            }
         }
         if i % SAVE_EVERY == SAVE_EVERY - 1 {
             persist::save(&counters_path, state.counters())
@@ -500,6 +557,10 @@ fn run(o: &Options) -> Result<(), String> {
     persist::save(&counters_path, state.counters()).map_err(|e| format!("counters: {e}"))?;
     if let Some(cmp) = &comparison {
         println!("shadow, whole run: {}", cmp.total.summary());
+    }
+    if let Some(m) = metrics {
+        // One last send of what is waiting, then the sender ends.
+        m.stop();
     }
     let c = state.counters();
     println!(

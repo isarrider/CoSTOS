@@ -1,0 +1,556 @@
+//! Metrics push to VictoriaMetrics (ARCHITECTURE 6.5).
+//!
+//! **What is written, every control second** (Prometheus text format, one
+//! line per value, with the cycle's own timestamp in milliseconds, so a
+//! late send still lands on the right second):
+//!
+//! | Series | Value |
+//! |---|---|
+//! | `costos_temperature_NN` | each sensor, °C, numbered like its VBus channel (S1 → `01`, as `vbus2influx_temperature_01`). **Not written while faulty**: a gap, not a fake value |
+//! | `costos_sensor_fault_NN` | 1 while that sensor is faulty, else 0 |
+//! | `costos_relay_01` | 100 while the pump runs, else 0 (like the BX's R1 in `vbus2influx_relay_01`) |
+//! | `costos_PWM_0_10V_A` | pump speed, % (like `vbus2influx_PWM_0_10V_A`) |
+//! | `costos_requested_percent` | what the control chain asked for before the supervisor |
+//! | `costos_delta_t` | collector − store bottom, K (with offsets) |
+//! | `costos_delta_t_status` | 0 idle, 1 started, 2 running, 3 held by flow/return, 4 held by minimum run, 5 stopped, 6 below collector minimum, 7 sensor fault |
+//! | `costos_speed_status` | 0 off, 1 starting (kick or ramp), 2 controlling |
+//! | `costos_anti_seize` | 0 pass, 1 anti-seize run, 2 purge |
+//! | `costos_store_max_reached` | 1 while the store maximum stops loading |
+//! | `costos_safety_*` | supervisor flags: `collector_emergency`, `store_emergency`, `min_off_time`, `sensor_unknown`; 1 while active |
+//! | `costos_inhibit` | 1 while the monitor inhibits the pump |
+//! | `costos_alarm{kind="…"}` | 1 while active: `sensor`, `store_max`, `no_circulation`, `delta_t_too_high`, `night_circulation` |
+//! | `costos_heat_wh_total`, `costos_heat_loss_wh_total`, `costos_pump_seconds_total`, `costos_starts_total`, `costos_pump_wh_total`, `costos_collector_hot_seconds_total` | the counters |
+//! | `costos_shadow_class` | shadow mode only: 0 both off, 1 both on, 2 CoSTOS only, 3 BX only, 4 no BX data |
+//!
+//! The prefix is always `costos`, so it never collides with
+//! `vbus2influx_*`; a chart of both is
+//! `costos_temperature_01 or vbus2influx_temperature_01`.
+//!
+//! **Sending** happens in a thread of its own, so a slow or unreachable
+//! database never delays the control second. Each second's sample goes into
+//! a queue in memory. Every request sends the **newest** sample (live
+//! dashboards recover at once) plus up to [`BATCH`] − 1 of the **oldest**
+//! waiting ones (the backlog fills in from the start). A sample leaves the
+//! queue only after VictoriaMetrics answered 2xx; a failure keeps it and
+//! waits longer before the next try (1 s, doubling, at most 60 s).
+//!
+//! **Not yet** (ARCHITECTURE 6.5): spilling the queue to disk in zstd
+//! segments to survive a restart, and holding samples back until NTP has
+//! set the clock. Until then the queue is memory only and capped at
+//! `--metrics-buffer` samples (default 21 600 = 6 h, about 30 MB); beyond
+//! that the oldest are dropped and counted.
+
+use std::collections::VecDeque;
+use std::fmt::Write as _;
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use costos_core::Reading;
+use costos_core::anti_seize::AntiSeizeStatus;
+use costos_core::delta_t::DeltaTStatus;
+use costos_core::speed::SpeedStatus;
+use costos_cycle::CycleOutput;
+
+use crate::shadow::Class;
+
+/// Samples per request at most (10 min of backlog per request).
+pub const BATCH: usize = 600;
+
+/// Milliseconds since the Unix epoch, now.
+#[must_use]
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+fn line(out: &mut String, name: &str, value: impl std::fmt::Display, ts: u64) {
+    // Writing to a String cannot fail.
+    let _ = writeln!(out, "{name} {value} {ts}");
+}
+
+fn flag(b: bool) -> u8 {
+    u8::from(b)
+}
+
+const fn delta_t_code(s: DeltaTStatus) -> u8 {
+    match s {
+        DeltaTStatus::Idle => 0,
+        DeltaTStatus::Started => 1,
+        DeltaTStatus::Running => 2,
+        DeltaTStatus::HeldByFlowReturn => 3,
+        DeltaTStatus::HeldByMinRun => 4,
+        DeltaTStatus::Stopped => 5,
+        DeltaTStatus::BelowCollectorMin => 6,
+        DeltaTStatus::SensorFault(_) => 7,
+    }
+}
+
+const fn speed_code(s: SpeedStatus) -> u8 {
+    match s {
+        SpeedStatus::Off => 0,
+        SpeedStatus::Starting => 1,
+        SpeedStatus::Controlling => 2,
+    }
+}
+
+const fn anti_seize_code(s: AntiSeizeStatus) -> u8 {
+    match s {
+        AntiSeizeStatus::Pass => 0,
+        AntiSeizeStatus::AntiSeize => 1,
+        AntiSeizeStatus::Purge => 2,
+    }
+}
+
+const fn class_code(c: Class) -> u8 {
+    match c {
+        Class::BothOff => 0,
+        Class::BothOn => 1,
+        Class::OnlyCostos => 2,
+        Class::OnlyBx => 3,
+        Class::NoReference => 4,
+    }
+}
+
+/// One control second as Prometheus text. `channels` are the VBus channel
+/// numbers of S1..S5 (0 = not configured).
+#[must_use]
+pub fn sample(out: &CycleOutput, channels: [u8; 5], shadow: Option<Class>, ts: u64) -> String {
+    let mut s = String::with_capacity(1600);
+    let r = &out.readings;
+    let roles: [Option<Reading>; 5] = [
+        Some(r.collector),
+        Some(r.store_bottom),
+        r.store_top,
+        r.flow,
+        r.ret,
+    ];
+    for (reading, ch) in roles.iter().zip(channels) {
+        let Some(reading) = reading else { continue };
+        if ch == 0 {
+            continue;
+        }
+        match reading {
+            Ok(c) => {
+                line(&mut s, &format!("costos_temperature_{ch:02}"), c.get(), ts);
+                line(&mut s, &format!("costos_sensor_fault_{ch:02}"), 0, ts);
+            }
+            Err(_) => line(&mut s, &format!("costos_sensor_fault_{ch:02}"), 1, ts),
+        }
+    }
+    let duty = out.duty.percent();
+    line(
+        &mut s,
+        "costos_relay_01",
+        if duty > 0 { 100 } else { 0 },
+        ts,
+    );
+    line(&mut s, "costos_PWM_0_10V_A", duty, ts);
+    line(
+        &mut s,
+        "costos_requested_percent",
+        out.solar.requested.percent(),
+        ts,
+    );
+    if let Some(k) = out.solar.delta_t.delta_t {
+        line(&mut s, "costos_delta_t", k.get(), ts);
+    }
+    line(
+        &mut s,
+        "costos_delta_t_status",
+        delta_t_code(out.solar.delta_t.status),
+        ts,
+    );
+    line(
+        &mut s,
+        "costos_speed_status",
+        speed_code(out.solar.speed),
+        ts,
+    );
+    line(
+        &mut s,
+        "costos_anti_seize",
+        anti_seize_code(out.solar.anti_seize),
+        ts,
+    );
+    line(
+        &mut s,
+        "costos_store_max_reached",
+        flag(!out.solar.store_max.allows_loading()),
+        ts,
+    );
+    let i = out.interventions;
+    line(
+        &mut s,
+        "costos_safety_collector_emergency",
+        flag(i.collector_emergency),
+        ts,
+    );
+    line(
+        &mut s,
+        "costos_safety_store_emergency",
+        flag(i.store_emergency),
+        ts,
+    );
+    line(
+        &mut s,
+        "costos_safety_min_off_time",
+        flag(i.min_off_time),
+        ts,
+    );
+    line(
+        &mut s,
+        "costos_safety_sensor_unknown",
+        flag(i.sensor_unknown),
+        ts,
+    );
+    line(&mut s, "costos_inhibit", flag(out.inhibit), ts);
+    let a = out.alarms;
+    for (kind, on) in [
+        ("sensor", a.sensor.is_some()),
+        ("store_max", a.store_max),
+        ("no_circulation", a.no_circulation),
+        ("delta_t_too_high", a.delta_t_too_high),
+        ("night_circulation", a.night_circulation),
+    ] {
+        line(
+            &mut s,
+            &format!("costos_alarm{{kind=\"{kind}\"}}"),
+            flag(on),
+            ts,
+        );
+    }
+    let c = out.counters;
+    line(&mut s, "costos_heat_wh_total", c.heat_wh, ts);
+    line(&mut s, "costos_heat_loss_wh_total", c.heat_loss_wh, ts);
+    line(&mut s, "costos_pump_seconds_total", c.pump_seconds, ts);
+    line(&mut s, "costos_starts_total", c.starts, ts);
+    line(&mut s, "costos_pump_wh_total", c.pump_wh, ts);
+    line(
+        &mut s,
+        "costos_collector_hot_seconds_total",
+        c.collector_hot_seconds,
+        ts,
+    );
+    if let Some(class) = shadow {
+        line(&mut s, "costos_shadow_class", class_code(class), ts);
+    }
+    s
+}
+
+/// The waiting samples, oldest first, each with a sequence number: the
+/// sender identifies what it sent by number, because the queue can lose
+/// its oldest entries (capacity) while a request is in flight.
+#[derive(Debug, Default)]
+struct Queue {
+    samples: VecDeque<(u64, String)>,
+    next: u64,
+    /// Dropped because the queue was full.
+    dropped: u64,
+    /// Samples confirmed by VictoriaMetrics.
+    sent: u64,
+    last_error: Option<String>,
+    stop: bool,
+}
+
+impl Queue {
+    fn push(&mut self, sample: String) {
+        self.samples.push_back((self.next, sample));
+        self.next = self.next.wrapping_add(1);
+    }
+
+    /// The next request: the newest sample and up to `batch − 1` of the
+    /// oldest, as (sequence numbers, body).
+    fn pick(&self, batch: usize) -> (Vec<u64>, String) {
+        let n = self.samples.len();
+        if n == 0 || batch == 0 {
+            return (Vec::new(), String::new());
+        }
+        let oldest = n.saturating_sub(1).min(batch.saturating_sub(1));
+        let chosen = self.samples.iter().take(oldest).chain(self.samples.back());
+        let mut seqs = Vec::with_capacity(oldest.saturating_add(1));
+        let mut body = String::new();
+        for (seq, text) in chosen {
+            seqs.push(*seq);
+            body.push_str(text);
+        }
+        (seqs, body)
+    }
+
+    /// Removes what VictoriaMetrics confirmed.
+    fn remove(&mut self, seqs: &[u64]) {
+        let before = self.samples.len();
+        self.samples.retain(|(seq, _)| !seqs.contains(seq));
+        let gone = before.saturating_sub(self.samples.len());
+        self.sent = self.sent.saturating_add(gone as u64);
+    }
+}
+
+/// State shared between the control thread and the sender thread.
+type Shared = Arc<(Mutex<Queue>, Condvar)>;
+
+/// The push to VictoriaMetrics.
+pub struct Metrics {
+    shared: Shared,
+    capacity: usize,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl Metrics {
+    /// Starts the sender for `base` (e.g. `http://localhost:8428`); samples
+    /// go to `base/api/v1/import/prometheus`. `token` is sent as
+    /// `Authorization: Bearer …` if given. At most `capacity` samples wait.
+    pub fn start(base: &str, token: Option<String>, capacity: usize) -> Self {
+        let url = format!("{}/api/v1/import/prometheus", base.trim_end_matches('/'));
+        let shared: Shared = Arc::new((Mutex::new(Queue::default()), Condvar::new()));
+        let worker = Arc::clone(&shared);
+        let thread = thread::spawn(move || send_loop(&url, token.as_deref(), &worker));
+        Self {
+            shared,
+            capacity: capacity.max(1),
+            thread: Some(thread),
+        }
+    }
+
+    /// Queues one second's sample (never blocks on the network).
+    pub fn push(&self, sample: String) {
+        let (lock, cvar) = &*self.shared;
+        if let Ok(mut q) = lock.lock() {
+            while q.samples.len() >= self.capacity {
+                let _ = q.samples.pop_front();
+                q.dropped = q.dropped.saturating_add(1);
+            }
+            q.push(sample);
+        }
+        cvar.notify_one();
+    }
+
+    /// For the status line: waiting, sent, dropped, last error.
+    #[must_use]
+    pub fn status(&self) -> String {
+        let (lock, _) = &*self.shared;
+        lock.lock().map_or_else(
+            |_| "metrics: state unavailable".into(),
+            |q| {
+                format!(
+                    "metrics: {} waiting, {} sent, {} dropped{}",
+                    q.samples.len(),
+                    q.sent,
+                    q.dropped,
+                    q.last_error
+                        .as_ref()
+                        .map_or_else(String::new, |e| format!(", last error: {e}"))
+                )
+            },
+        )
+    }
+
+    /// Stops the sender after one last attempt to send what is waiting
+    /// (bounded by the request timeout).
+    pub fn stop(mut self) {
+        let (lock, cvar) = &*self.shared;
+        if let Ok(mut q) = lock.lock() {
+            q.stop = true;
+        }
+        cvar.notify_one();
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn post(agent: &ureq::Agent, url: &str, token: Option<&str>, body: &str) -> Result<(), String> {
+    let mut req = agent.post(url).header("Content-Type", "text/plain");
+    if let Some(t) = token {
+        req = req.header("Authorization", &format!("Bearer {t}"));
+    }
+    req.send(body).map(|_| ()).map_err(|e| e.to_string())
+}
+
+fn send_loop(url: &str, token: Option<&str>, shared: &Shared) {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(10)))
+        .build()
+        .into();
+    let (lock, cvar) = &**shared;
+    let mut backoff = Duration::from_secs(1);
+    loop {
+        // Wait for something to send (or the stop).
+        let (seqs, body, stopping) = {
+            let Ok(mut q) = lock.lock() else { return };
+            while q.samples.is_empty() && !q.stop {
+                q = match cvar.wait(q) {
+                    Ok(q) => q,
+                    Err(_) => return,
+                };
+            }
+            if q.samples.is_empty() {
+                return;
+            }
+            let (seqs, body) = q.pick(BATCH);
+            (seqs, body, q.stop)
+        };
+        let result = post(&agent, url, token, &body);
+        let Ok(mut q) = lock.lock() else { return };
+        match result {
+            Ok(()) => {
+                q.remove(&seqs);
+                q.last_error = None;
+                backoff = Duration::from_secs(1);
+                if stopping && q.samples.is_empty() {
+                    return;
+                }
+            }
+            Err(e) => {
+                q.last_error = Some(e);
+                if stopping {
+                    // One try at the end only; what is left is lost (it is
+                    // memory only until the disk buffer exists).
+                    return;
+                }
+                drop(q);
+                thread::sleep(backoff);
+                backoff = (backoff.saturating_mul(2)).min(Duration::from_secs(60));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+
+    #[test]
+    fn pick_newest_and_oldest() {
+        let mut q = Queue::default();
+        assert!(q.pick(600).0.is_empty());
+        for i in 0..5 {
+            q.push(format!("{i}\n"));
+        }
+        assert_eq!(q.pick(3), (vec![0, 1, 4], "0\n1\n4\n".to_owned()));
+        assert_eq!(q.pick(600).0, vec![0, 1, 2, 3, 4]);
+        // The oldest is dropped while the request is in flight: removing
+        // by number still removes exactly what was sent and is left.
+        let (seqs, _) = q.pick(3);
+        let _ = q.samples.pop_front();
+        q.remove(&seqs);
+        let left: Vec<&str> = q.samples.iter().map(|(_, s)| s.as_str()).collect();
+        assert_eq!(left, ["2\n", "3\n"]);
+        assert_eq!(q.sent, 2);
+    }
+
+    /// The format of one sample, from a real control second of the
+    /// simulator.
+    #[test]
+    fn sample_lines() {
+        let cfg = costos_sim::Scenario::summer_day().cycle_config();
+        let raw = costos_cycle::Readings {
+            collector: Ok(costos_core::Celsius::from_const(60.0)),
+            store_bottom: Ok(costos_core::Celsius::from_const(40.0)),
+            store_top: Some(Ok(costos_core::Celsius::from_const(45.0))),
+            flow: Some(Err(costos_core::SensorFault::OpenCircuit)),
+            ret: None,
+        };
+        let (_, out) = costos_cycle::step(
+            &cfg,
+            costos_cycle::CycleState::default(),
+            costos_core::Seconds::new(0),
+            costos_core::TimeOfDay::MIDNIGHT,
+            &raw,
+        );
+        let s = sample(
+            &out,
+            [1, 2, 3, 4, 5],
+            Some(Class::OnlyCostos),
+            1_764_444_000_000,
+        );
+        assert!(
+            s.contains("costos_temperature_01 60 1764444000000\n"),
+            "{s}"
+        );
+        assert!(s.contains("costos_sensor_fault_04 1 "));
+        assert!(
+            !s.contains("costos_temperature_04"),
+            "faulty sensor written"
+        );
+        assert!(!s.contains("_05 "), "unconfigured sensor written");
+        assert!(s.contains("costos_alarm{kind=\"sensor\"} 1 "));
+        assert!(s.contains("costos_shadow_class 2 "));
+        for l in s.lines() {
+            assert_eq!(l.split(' ').count(), 3, "bad line {l}");
+        }
+    }
+
+    /// Against a tiny HTTP server: the sample arrives at the import path
+    /// with the token; the queue is empty afterwards.
+    #[test]
+    fn pushes_over_http() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (s, _) = listener.accept().unwrap();
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let mut head = Vec::new();
+            let mut len = 0;
+            loop {
+                let mut l = String::new();
+                r.read_line(&mut l).unwrap();
+                if let Some(v) = l.to_ascii_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap();
+                }
+                if l == "\r\n" {
+                    break;
+                }
+                head.push(l);
+            }
+            let mut body = vec![0; len];
+            r.read_exact(&mut body).unwrap();
+            let mut s = s;
+            s.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                .unwrap();
+            (head, String::from_utf8(body).unwrap())
+        });
+        let m = Metrics::start(&format!("http://{addr}/"), Some("secret".into()), 10);
+        m.push("costos_test 1 1764444000000\n".into());
+        let (head, body) = server.join().unwrap();
+        assert!(head[0].starts_with("POST /api/v1/import/prometheus "));
+        assert!(
+            head.iter()
+                .any(|h| h.trim() == "authorization: Bearer secret"
+                    || h.trim() == "Authorization: Bearer secret")
+        );
+        assert_eq!(body, "costos_test 1 1764444000000\n");
+        // Wait for the sender to record the success.
+        for _ in 0..50 {
+            if m.status().starts_with("metrics: 0 waiting, 1 sent") {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            m.status().starts_with("metrics: 0 waiting, 1 sent"),
+            "{}",
+            m.status()
+        );
+        m.stop();
+    }
+
+    /// Nobody listening: samples stay queued (up to the capacity, then
+    /// the oldest are dropped and counted).
+    #[test]
+    fn keeps_samples_while_unreachable() {
+        let m = Metrics::start("http://127.0.0.1:9", None, 3);
+        for i in 0..5 {
+            m.push(format!("x {i} 0\n"));
+        }
+        thread::sleep(Duration::from_millis(100));
+        let st = m.status();
+        assert!(
+            st.starts_with("metrics: 3 waiting, 0 sent, 2 dropped"),
+            "{st}"
+        );
+        m.stop();
+    }
+}
