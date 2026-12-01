@@ -41,6 +41,11 @@ use serde::Serialize;
 /// The largest history: 31 days of seconds.
 pub const MAX_SECONDS: u64 = 31 * 86_400;
 
+/// Bucket lengths a query rounds up to, seconds: 1 s … 1 day.
+const NICE_STEPS: [i64; 17] = [
+    1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10_800, 21_600, 86_400,
+];
+
 /// Most points a query may ask for.
 pub const MAX_POINTS: usize = 5_000;
 
@@ -280,11 +285,18 @@ impl History {
         // Divisors are at least 1000 (points ≥ 1), so the divisions
         // cannot fail; `checked_div` only satisfies the lint.
         let per = points.saturating_mul(1000);
-        let step_s = span_ms
+        let raw_s = span_ms
             .saturating_add(per.saturating_sub(1))
             .checked_div(per)
             .unwrap_or(1)
             .max(1);
+        // Round up to a step people read at a glance ("2 min", not
+        // "81 s"); a few points fewer than asked for is fine.
+        let step_s = NICE_STEPS
+            .iter()
+            .copied()
+            .find(|&s| s >= raw_s)
+            .unwrap_or(raw_s);
         let step_ms = step_s.saturating_mul(1000);
 
         let mut out = Series {
@@ -472,6 +484,23 @@ mod tests {
             points: 10,
         });
         assert!(none.t.is_empty());
+    }
+
+    /// Steps are rounded up to readable lengths: 7 h into 300 points
+    /// would be 84 s, it becomes 2 min (210 points).
+    #[test]
+    fn nice_steps() {
+        let mut h = History::new(7 * 3600);
+        for k in 0..7 * 3600 {
+            h.push(at(k, 1.0, 0));
+        }
+        let d = h.query(Window {
+            from_ms: None,
+            to_ms: None,
+            points: 300,
+        });
+        assert_eq!(d.step_seconds, 120);
+        assert_eq!(d.t.len(), 210);
     }
 
     #[test]

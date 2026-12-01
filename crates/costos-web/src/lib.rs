@@ -4,6 +4,7 @@
 //!
 //! | Route | What |
 //! |---|---|
+//! | `GET /history` | Charts of the in-memory history (`assets/history.js`): temperatures, pump speed, heat output on one time axis, alarm periods shaded |
 //! | `GET /` | The overview page ([`page`]): banners, system diagram ([`diagram`]), pump, control, shadow comparison, counters |
 //! | `GET /events` | Server-Sent Events: event `live` with the rendered `#live` fragment after every control second; htmx swaps it in |
 //! | `GET /api/status` | The latest [`Snapshot`] as JSON, for scripts and Home Assistant |
@@ -162,6 +163,7 @@ impl Web {
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/", get(index))
+        .route("/history", get(history_page))
         .route("/events", get(events))
         .route("/api/status", get(status))
         .route("/api/history", get(history_api))
@@ -219,6 +221,11 @@ async fn index(State(rx): State<watch::Receiver<Latest>>) -> Html<String> {
     Html(page::overview(snap.as_deref()).into_string())
 }
 
+async fn history_page(State(h): State<SharedHistory>) -> Html<String> {
+    let capacity = h.read().unwrap_or_else(PoisonError::into_inner).capacity();
+    Html(page::history(capacity).into_string())
+}
+
 async fn events(
     State(rx): State<watch::Receiver<Latest>>,
 ) -> Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>> {
@@ -251,12 +258,14 @@ async fn healthz(State(rx): State<watch::Receiver<Latest>>) -> Response {
 const HTMX: &[u8] = include_bytes!("../assets/htmx.min.js");
 const SSE: &[u8] = include_bytes!("../assets/sse.js");
 const CSS: &[u8] = include_bytes!("../assets/style.css");
+const HISTORY_JS: &[u8] = include_bytes!("../assets/history.js");
 
 async fn asset(Path(file): Path<String>) -> Response {
     let (body, kind) = match file.as_str() {
         "htmx.min.js" => (HTMX, "text/javascript"),
         "sse.js" => (SSE, "text/javascript"),
         "style.css" => (CSS, "text/css"),
+        "history.js" => (HISTORY_JS, "text/javascript"),
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     (
@@ -386,6 +395,17 @@ mod tests {
         // The window ends at the newest sample.
         assert_eq!(v["t"][59], 1_000_000 + 3590 * 1000);
         assert_eq!(v["temps"].as_array().unwrap().len(), 8);
+        // The page carries the history length for the script, and the
+        // script is served.
+        let (code, page) = get_text(app.clone(), "/history").await;
+        assert_eq!(code, StatusCode::OK);
+        assert!(page.contains(r#"data-capacity="3600""#), "{page}");
+        assert!(page.contains("/assets/history.js"));
+        assert!(page.contains(r#"href="/history" aria-current="page""#));
+        assert_eq!(
+            get_text(app.clone(), "/assets/history.js").await.0,
+            StatusCode::OK
+        );
         let (_, body) = get_text(app, "/api/history?from=1000000&to=1009000").await;
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(v["t"].as_array().unwrap().len(), 10);

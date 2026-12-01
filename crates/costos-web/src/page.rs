@@ -148,6 +148,71 @@ const SCROLL_JS: &str = r"
 })();
 ";
 
+/// The pages in the navigation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Overview,
+    History,
+}
+
+/// The page links in the header; the current one is marked.
+fn nav(current: Page) -> Markup {
+    let link = |page: Page, href: &str, text: &str| {
+        html! {
+            @if page == current { a href=(href) aria-current="page" { (text) } }
+            @else { a href=(href) { (text) } }
+        }
+    };
+    html! {
+        nav class="pages" {
+            (link(Page::Overview, "/", "Overview"))
+            (link(Page::History, "/history", "History"))
+        }
+    }
+}
+
+/// The history page: the frame for `history.js`, which draws the charts
+/// from `/api/history`. `capacity_s` is the history length kept
+/// (`--history`), 0 = off.
+#[must_use]
+pub fn history(capacity_s: usize) -> Markup {
+    html! {
+        (DOCTYPE)
+        html lang="en" {
+            head {
+                meta charset="utf-8";
+                meta name="viewport" content="width=device-width, initial-scale=1";
+                title { "CoSTOS – history" }
+                link rel="stylesheet" href="/assets/style.css";
+                script src="/assets/history.js" defer {}
+            }
+            body {
+                header {
+                    span class="brand" { "CoSTOS" }
+                    span class="mode" { "history, from memory" }
+                    (nav(Page::History))
+                }
+                main id="history" data-capacity=(capacity_s) {
+                    div class="hbar" {
+                        div class="presets" role="group" aria-label="Time range" {}
+                        span class="hstatus" { "Loading …" }
+                    }
+                    noscript {
+                        p { "The charts need JavaScript. The data itself: "
+                            a href="/api/history?seconds=3600" { "/api/history" } }
+                    }
+                    div class="charts" {}
+                    div class="htip" hidden {}
+                    details class="htable" {
+                        summary { "Table view (every point, newest first)" }
+                        div class="twrap" {}
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The whole overview page. `snap` is `None` before the first control
 /// second.
 #[must_use]
@@ -178,6 +243,7 @@ pub fn overview(snap: Option<&Snapshot>) -> Markup {
                     span class="mode" {
                         @if let Some(s) = snap { (mode_text(&s.mode)) } @else { "starting" }
                     }
+                    (nav(Page::Overview))
                 }
                 main id="live" hx-ext="sse" sse-connect="/events" sse-swap="live" {
                     @if let Some(s) = snap {

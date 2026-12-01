@@ -166,3 +166,80 @@ svg.diagram .val { font-weight: 700; font-size: 18px; font-variant-numeric: tabu
 .badge .dot { stroke: var(--card); stroke-width: 2; }
 .badge.fault rect { stroke: var(--fault); stroke-dasharray: 3 2; }
 .badge.fault .val { fill: var(--fault); }
+
+/* ---- Navigation ---------------------------------------------------------- */
+
+nav.pages { display: flex; gap: 0.9rem; margin-left: auto; font-size: 0.95rem; }
+nav.pages a { color: var(--muted); text-decoration: none; }
+nav.pages a[aria-current="page"] { color: var(--ink); font-weight: 600; }
+
+/* ---- History charts (history.js) ---------------------------------------- */
+
+/* Categorical series colours: the validated eight-slot order (fixed, never
+   cycled), stepped separately for the light and the dark card surface.
+   Checked with the palette validator against #ffffff and #1b2029: all
+   adjacent pairs clear the colour-blind and normal-vision floors; three
+   light slots sit below 3:1 contrast, so every value is also in the
+   tooltip and the table view. */
+:root {
+  --series-1: #2a78d6; --series-2: #eb6834; --series-3: #1baf7a;
+  --series-4: #eda100; --series-5: #e87ba4; --series-6: #008300;
+  --series-7: #6250d6; --series-8: #e34948;
+  --band: rgba(208, 59, 59, 0.13);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70;
+    --series-4: #c98500; --series-5: #d55181; --series-6: #0ca30c;
+    --series-7: #9085e9; --series-8: #e66767;
+    --band: rgba(230, 103, 103, 0.18);
+  }
+}
+
+#history { position: relative; }
+.hbar { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: center; margin-bottom: 0.6rem; }
+.presets { display: flex; flex-wrap: wrap; gap: 0.3rem; }
+.presets button, .legend button {
+  font: inherit; font-size: 0.85rem; color: var(--ink);
+  background: var(--card); border: 1px solid var(--line); border-radius: 999px;
+  padding: 0.2rem 0.7rem; cursor: pointer;
+}
+.presets button[aria-pressed="true"] { border-color: var(--ink); font-weight: 600; }
+.hstatus { color: var(--muted); font-size: 0.85rem; }
+.charts { display: grid; gap: 0.75rem; }
+#history.loading .charts { opacity: 0.5; transition: opacity 0.2s; }
+.hchart { padding-bottom: 0.4rem; }
+.legend { display: flex; flex-wrap: wrap; gap: 0.3rem 0.4rem; margin-bottom: 0.3rem; font-size: 0.85rem; }
+.legend button { display: inline-flex; align-items: center; gap: 0.4rem; }
+.legend button[aria-pressed="false"] { opacity: 0.45; text-decoration: line-through; }
+.lkey { display: inline-block; width: 14px; border-top: 2px solid; }
+.lkey.dash { border-top-style: dashed; }
+.lalarm { display: inline-flex; align-items: center; gap: 0.4rem; color: var(--muted); padding: 0.2rem 0.4rem; }
+.lswatch { display: inline-block; width: 14px; height: 10px; background: var(--band); border-radius: 2px; }
+svg.hsvg { display: block; width: 100%; height: auto; touch-action: pan-y; }
+svg.hsvg:focus { outline: 2px solid var(--line); outline-offset: 2px; }
+.hgrid { stroke: var(--line); stroke-width: 1; opacity: 0.7; }
+.haxis { stroke: var(--muted); stroke-width: 1; opacity: 0.6; }
+.hlabel { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.hline { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.hline.dash { stroke-dasharray: 5 4; }
+.hband { fill: var(--band); }
+.hcross { stroke: var(--muted); stroke-width: 1; }
+.hdot { stroke: var(--card); stroke-width: 2; }
+.htip {
+  position: absolute; z-index: 5; pointer-events: none;
+  background: var(--card); border: 1px solid var(--line); border-radius: 8px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.15);
+  padding: 0.45rem 0.6rem; font-size: 0.82rem; min-width: 11rem;
+}
+.htip .thead { color: var(--muted); margin-bottom: 0.25rem; }
+.htip .talarm { color: var(--alarm); font-weight: 600; }
+.htip .trow { display: grid; grid-template-columns: 16px 4.6rem 1fr; gap: 0.35rem; align-items: center; }
+.htip .trow strong { font-variant-numeric: tabular-nums; text-align: right; }
+.htip .trow span:last-child { color: var(--muted); }
+details.htable { margin-top: 0.75rem; }
+details.htable summary { cursor: pointer; color: var(--muted); }
+.twrap { overflow: auto; max-height: 28rem; margin-top: 0.4rem; }
+.twrap table { border-collapse: collapse; font-size: 0.8rem; font-variant-numeric: tabular-nums; }
+.twrap th, .twrap td { padding: 0.2rem 0.5rem; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
+.twrap th { position: sticky; top: 0; background: var(--card); color: var(--muted); font-weight: 600; }
