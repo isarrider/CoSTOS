@@ -1026,7 +1026,7 @@ in shadow mode.
 
 | Slice | Content | Status | Rating |
 |---|---|---|---|
-| 1 Overview | Banners (alarms, safety interventions, inhibit, sensor faults); server-drawn system diagram (collector, pipes with moving dashes while the pump runs, pump with speed, the store to scale with its stratification on a cool-warm scale, S1–S5 with values or faults); cards for pump, control, shadow comparison (BX pump and speed, this second, today's agreement) and counters; live every second over SSE, a 5 s refresh without JavaScript; `GET /api/status` (JSON), `GET /healthz` | **done** | 🟢 |
+| 1 Overview | Banners (alarms, safety interventions, inhibit, sensor faults); server-drawn system diagram (heating circuit with heat pump, house and S6–S8, measured only; the store to scale with both coils and its stratification on a cool-warm scale; the solar loop with collector, pipes with moving dashes while the pump runs and the pump with its speed; S1–S8 with values or faults; on a phone it scrolls sideways at a readable size); cards for pump, control, shadow comparison (BX pump and speed, this second, today's agreement) and counters; live every second over SSE, a 5 s refresh without JavaScript; `GET /api/status` (JSON), `GET /healthz` | **done** | 🟢 |
 | 2 Events | State changes, faults, interventions, shadow differences, settings changes | next | 🟡 |
 | 3 History | uPlot charts from VictoriaMetrics, CoSTOS next to the BX | | 🟡 |
 | 4 Login and security | 7.5 | before anything can be changed | 🟡 |
@@ -1797,7 +1797,7 @@ What `costosd` does in shadow mode (`crates/costosd/src/vbus.rs`,
 
 | Step | Detail |
 |---|---|
-| Read | Once per second `GET` on the endpoint (0.8 s timeout); vbus2influx itself has a new value about every 5 s. `temperature_01`..`05` are S1–S5 (`--vbus-sensors` to change) |
+| Read | Once per second `GET` on the endpoint (0.8 s timeout); vbus2influx itself has a new value about every 5 s. `temperature_01`..`05` are S1–S5 (`--vbus-sensors` to change); `temperature_06`..`08` are S6–S8 of the heating circuit, shown in the web interface only, never used by the control (`--vbus-extra`, 0 = none) |
 | Faults | Endpoint down or not JSON → read error; `time` older than 60 s (`--vbus-stale`) → stale; vbus2influx's all-zero placeholder before its first VBus packet → stale; RESOL 888.8 / −888.8 → open / short. Every fault acts like a broken sensor: no value, pump off where it matters |
 | Decide | The same `costos_cycle::step` as everywhere; nothing is switched |
 | Compare | Each second: both off, both on, CoSTOS only, BX only, or no BX data (`relay_01`, `PWM_0_10V_A`). A difference is logged when it starts, with CoSTOS's reason (ΔT and status, store maximum, speed, anti-seize, supervisor, inhibit), and when it ends, with its length. Each status line has the day's agreement in %, the minutes per difference and the mean speed difference while both run; at local midnight the day's totals |
