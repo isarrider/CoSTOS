@@ -1,44 +1,59 @@
-//! CoSTOS's own short-term history, in memory (ARCHITECTURE 7.1).
+//! CoSTOS's own history, in memory (ARCHITECTURE 7.1).
 //!
 //! **Why.** VictoriaMetrics is the long-term store, but it is a separate
 //! service: when it is down, not set up, or the network is gone, the web
 //! interface should still answer "what happened this afternoon?". So the
-//! daemon keeps the last `--history HOURS` of every control second here,
+//! daemon keeps the last `--history DAYS` of every control second here,
 //! independent of the metrics push.
 //!
 //! **What.** One [`Sample`] per control second, the values a chart needs:
 //! S1–S8, the pump speed (commanded and requested), ΔT, the heat output,
-//! a few state numbers and, in shadow mode, the BX's speed. A sample is
-//! 64 bytes, so a day is about 5.5 MB (table below). Nothing is written to
-//! disk: after a restart the history starts empty (VictoriaMetrics keeps
-//! the long view; the SD card is spared).
+//! a few state numbers and, in shadow mode, the BX's speed. Unpacked, a
+//! sample is 64 bytes (5.5 MB a day). Nothing is written to disk: after a
+//! restart the history starts empty (VictoriaMetrics keeps the long view;
+//! the SD card is spared).
 //!
-//! | `--history` | Samples | Memory |
-//! |---|---|---|
-//! | 0 | — | off |
-//! | 6 h | 21 600 | ≈ 1.4 MB |
-//! | 24 h (default) | 86 400 | ≈ 5.5 MB |
-//! | 7 days | 604 800 | ≈ 39 MB |
-//! | 31 days (largest) | 2 678 400 | ≈ 171 MB |
+//! **Packed.** The newest ten minutes stay as they are (a push costs
+//! nothing); every full ten minutes are packed into a block ([`codec`]:
+//! fixed point, differences, bit packing, sparse groups for held values).
+//! Measured with the `history_size` example (7 days each):
 //!
-//! **How it is read.** [`History::query`] picks the window (the last
-//! `seconds`, or `from`…`to`) and averages it down to at most `points`
-//! buckets, so a 24 h chart is 720 points, not 86 400. Temperatures, speeds
-//! and power are bucket means; the state numbers take the bucket's last
-//! value; "alarm" and "inhibit" are true if they were true at any second
-//! of the bucket, so a short alarm never averages away. The result is
-//! columnar JSON (one array per series), which charts use directly.
+//! | Data | Bytes per second | Per day | 31 days | Gain |
+//! |---|---|---|---|---|
+//! | Recorded BX days via vbus2influx (shadow mode) | 1.1 | 0.10 MB | 3 MB | 56× |
+//! | The same with HAT-like noise (0.12 K RMS) | 6.0 | 0.52 MB | 16 MB | 11× |
+//! | Smooth synthetic (like the simulator) | 1.0 | 0.08 MB | 2.6 MB | 65× |
+//!
+//! Lossless after rounding to 0.01 K and 0.1 W ([`codec`] explains). Noise
+//! is what costs: it cannot be compressed, so the HAT's sensors set the
+//! size, not the method.
+//!
+//! **How it is read.** [`View::query`] picks the window (the last
+//! `seconds`, or `from`…`to`), unpacks only the blocks that overlap it, and
+//! averages down to at most `points` buckets, so a 24 h chart is 720
+//! points, not 86 400. Temperatures, speeds and power are bucket means;
+//! the state numbers take the bucket's last value; "alarm" and "inhibit"
+//! are true if they were true at any second of the bucket, so a short
+//! alarm never averages away. The result is columnar JSON (one array per
+//! series), which charts use directly. Seven days take about 40 ms here
+//! (a few hundred on a Pi).
 //!
 //! **Concurrency.** The control loop pushes once a second under a write
-//! lock held for a few nanoseconds; a query holds the read lock while it
-//! averages (a millisecond or two for a full day). The loop never waits
-//! for a browser: at worst one push waits for one query.
+//! lock held for nanoseconds (packing a block once every ten minutes takes
+//! well under a millisecond). A query takes a [`View`] under the read lock
+//! (it shares the packed blocks, copies at most ten minutes) and does all
+//! unpacking after releasing it: the loop never waits for a browser.
+
+pub mod codec;
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 use serde::Serialize;
 
-/// The largest history: 31 days of seconds.
+/// The largest history: 31 days of seconds (`--history 31`). Longer
+/// would fit in memory (16 MB for 31 days of HAT data), but a query over
+/// all of it unpacks every second; per-block summaries would lift that.
 pub const MAX_SECONDS: u64 = 31 * 86_400;
 
 /// Bucket lengths a query rounds up to, seconds: 1 s … 1 day.
@@ -139,11 +154,43 @@ fn status_number(name: &str) -> u8 {
     }
 }
 
-/// The ring buffer.
+/// Samples per closed (packed) block: 10 minutes.
+pub const BLOCK: usize = 600;
+
+/// A closed block: [`BLOCK`] packed samples ([`codec`]) and their time
+/// range, so a query skips blocks outside its window without unpacking.
+#[derive(Debug)]
+struct Block {
+    first_ms: i64,
+    last_ms: i64,
+    len: usize,
+    data: Box<[u8]>,
+}
+
+/// The history: packed 10-minute blocks, oldest first, plus the open block
+/// of the newest seconds (unpacked, so a push costs nothing).
+///
+/// Blocks are shared ([`Arc`]) so a query can take a cheap copy of the
+/// list under the lock and unpack outside it: the control loop never
+/// waits for a long query, however many days it reads.
 #[derive(Debug)]
 pub struct History {
-    samples: VecDeque<Sample>,
+    blocks: VecDeque<Arc<Block>>,
+    open: Vec<codec::Fixed>,
+    /// Samples in `blocks` (without `open`).
+    packed: usize,
+    /// Bytes of the packed data.
+    packed_bytes: usize,
     capacity: usize,
+}
+
+/// A frozen copy of the history to query without the lock.
+#[derive(Debug, Clone)]
+pub struct View {
+    blocks: Vec<Arc<Block>>,
+    open: Vec<codec::Fixed>,
+    kept: u64,
+    bytes: u64,
 }
 
 /// What a query returns: one array per series, all the same length.
@@ -175,6 +222,10 @@ pub struct Series {
     pub inhibit: Vec<bool>,
     /// A supervisor intervention at any second of the bucket.
     pub intervention: Vec<bool>,
+    /// Seconds kept in the whole history now (not just this window).
+    pub kept_seconds: u64,
+    /// Memory the whole history takes now, bytes.
+    pub memory_bytes: u64,
 }
 
 /// Which part of the history to read.
@@ -216,12 +267,16 @@ impl History {
     pub fn new(seconds: u64) -> Self {
         let capacity = usize::try_from(seconds.min(MAX_SECONDS)).unwrap_or(usize::MAX);
         Self {
-            samples: VecDeque::new(),
+            blocks: VecDeque::new(),
+            open: Vec::new(),
+            packed: 0,
+            packed_bytes: 0,
             capacity,
         }
     }
 
-    /// Samples kept at most.
+    /// Samples kept at most (the oldest block goes once a whole block
+    /// fits beyond it, so up to [`BLOCK`] more are kept for a while).
     #[must_use]
     pub const fn capacity(&self) -> usize {
         self.capacity
@@ -230,35 +285,174 @@ impl History {
     /// Samples kept now.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.samples.len()
+        self.packed.saturating_add(self.open.len())
+    }
+
+    /// Memory the samples take now, bytes (packed blocks, the open block,
+    /// and the bookkeeping per block).
+    #[must_use]
+    pub fn bytes(&self) -> usize {
+        // The block itself plus the `Arc` counters around it.
+        let per_block = std::mem::size_of::<Block>()
+            .saturating_add(std::mem::size_of::<usize>().saturating_mul(2));
+        self.packed_bytes
+            .saturating_add(self.blocks.len().saturating_mul(per_block))
+            .saturating_add(
+                self.open
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<codec::Fixed>()),
+            )
     }
 
     /// Time of the newest sample, Unix ms.
     #[must_use]
     pub fn newest_ms(&self) -> Option<i64> {
-        self.samples.back().map(|s| s.t_ms)
+        self.open
+            .last()
+            .map(codec::Fixed::t_ms)
+            .or_else(|| self.blocks.back().map(|b| b.last_ms))
     }
 
     /// Whether nothing is kept yet.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.samples.is_empty()
+        self.len() == 0
     }
 
-    /// Adds the newest second, dropping the oldest when full. A sample
-    /// older than the newest (a clock step back) clears the history first:
-    /// the buffer must stay sorted for the queries.
+    /// Adds the newest second (rounded to 0.01 K / 0.1 W, see [`codec`]).
+    /// A full open block is packed; the oldest block goes when the rest
+    /// still holds `capacity`. A sample older than the newest (a clock step
+    /// back) clears the history first: it must stay sorted.
     pub fn push(&mut self, s: Sample) {
         if self.capacity == 0 {
             return;
         }
-        if self.samples.back().is_some_and(|last| s.t_ms < last.t_ms) {
-            self.samples.clear();
+        if self.newest_ms().is_some_and(|last| s.t_ms < last) {
+            self.blocks.clear();
+            self.open.clear();
+            self.packed = 0;
+            self.packed_bytes = 0;
         }
-        if self.samples.len() >= self.capacity {
-            self.samples.pop_front();
+        self.open.push(codec::Fixed::of(&s));
+        if self.open.len() >= BLOCK {
+            let data = codec::encode(&self.open).into_boxed_slice();
+            let block = Block {
+                first_ms: self.open.first().map_or(0, codec::Fixed::t_ms),
+                last_ms: self.open.last().map_or(0, codec::Fixed::t_ms),
+                len: self.open.len(),
+                data,
+            };
+            self.packed = self.packed.saturating_add(block.len);
+            self.packed_bytes = self.packed_bytes.saturating_add(block.data.len());
+            self.blocks.push_back(Arc::new(block));
+            self.open = Vec::with_capacity(BLOCK);
         }
-        self.samples.push_back(s);
+        // Drop whole old blocks while the rest still holds `capacity`;
+        // below one block (tiny histories, the tests) trim the open one.
+        while self.len() > self.capacity {
+            match self.blocks.front() {
+                Some(b) if self.len().saturating_sub(b.len) >= self.capacity => {
+                    self.packed = self.packed.saturating_sub(b.len);
+                    self.packed_bytes = self.packed_bytes.saturating_sub(b.data.len());
+                    self.blocks.pop_front();
+                }
+                Some(_) => break,
+                None => {
+                    let extra = self.open.len().saturating_sub(self.capacity);
+                    self.open.drain(..extra);
+                }
+            }
+        }
+    }
+
+    /// The packed blocks' bytes, oldest first (for measurements, e.g.
+    /// trying a general compressor on top; see the `history_size`
+    /// example).
+    pub fn packed_blocks(&self) -> impl Iterator<Item = &[u8]> {
+        self.blocks.iter().map(|b| &*b.data)
+    }
+
+    /// A frozen copy for [`View::query`]: shares the packed blocks,
+    /// copies only the open block (at most ten minutes). Take it under the
+    /// lock, query after releasing it.
+    #[must_use]
+    pub fn view(&self) -> View {
+        View {
+            blocks: self.blocks.iter().cloned().collect(),
+            open: self.open.clone(),
+            kept: u64::try_from(self.len()).unwrap_or(u64::MAX),
+            bytes: u64::try_from(self.bytes()).unwrap_or(u64::MAX),
+        }
+    }
+
+    /// Shorthand: [`History::view`] then [`View::query`] (for tests and
+    /// small windows; the web server releases the lock in between).
+    #[must_use]
+    pub fn query(&self, w: Window) -> Series {
+        self.view().query(w)
+    }
+}
+
+impl View {
+    /// Time of the newest sample, Unix ms.
+    #[must_use]
+    pub fn newest_ms(&self) -> Option<i64> {
+        self.open
+            .last()
+            .map(codec::Fixed::t_ms)
+            .or_else(|| self.blocks.last().map(|b| b.last_ms))
+    }
+
+    /// Calls `f` for every sample within `from..=to`, oldest first,
+    /// unpacking only the blocks that overlap the window.
+    fn each(&self, from: i64, to: i64, mut f: impl FnMut(&Sample)) {
+        for b in &self.blocks {
+            if b.last_ms < from || b.first_ms > to {
+                continue;
+            }
+            for x in codec::decode(&b.data) {
+                if (from..=to).contains(&x.t_ms()) {
+                    f(&x.sample());
+                }
+            }
+        }
+        for x in &self.open {
+            if (from..=to).contains(&x.t_ms()) {
+                f(&x.sample());
+            }
+        }
+    }
+
+    /// Time of the first and the last sample within `from..=to`.
+    fn bounds(&self, from: i64, to: i64) -> Option<(i64, i64)> {
+        let times = self.blocks.iter().map(|b| (b.first_ms, b.last_ms)).chain(
+            self.open
+                .first()
+                .zip(self.open.last())
+                .map(|(a, b)| (a.t_ms(), b.t_ms())),
+        );
+        // Exact edges need the samples near them: find the blocks at both
+        // ends cheaply by their ranges, then unpack just those.
+        let mut first = None;
+        let mut last = None;
+        for (lo, hi) in times {
+            if hi < from || lo > to {
+                continue;
+            }
+            if first.is_none() {
+                first = Some((lo, hi));
+            }
+            last = Some((lo, hi));
+        }
+        let (f_lo, f_hi) = first?;
+        let (l_lo, l_hi) = last?;
+        let mut t_first = None;
+        self.each(from.max(f_lo), to.min(f_hi), |s| {
+            t_first.get_or_insert(s.t_ms);
+        });
+        let mut t_last = None;
+        self.each(from.max(l_lo), to.min(l_hi), |s| t_last = Some(s.t_ms));
+        t_first.zip(t_last)
     }
 
     /// The window, averaged down to at most `w.points` buckets of whole
@@ -267,19 +461,14 @@ impl History {
     pub fn query(&self, w: Window) -> Series {
         let from = w.from_ms.unwrap_or(i64::MIN);
         let to = w.to_ms.unwrap_or(i64::MAX);
-        // Sorted by time: find the slice with two binary searches.
-        let start = self.samples.partition_point(|s| s.t_ms < from);
-        let end = self.samples.partition_point(|s| s.t_ms <= to);
-        let (Some(first), Some(last)) = (
-            self.samples.get(start),
-            end.checked_sub(1).and_then(|i| self.samples.get(i)),
-        ) else {
-            return Series::default();
+        let Some((first_ms, last_ms)) = self.bounds(from, to) else {
+            return Series {
+                kept_seconds: self.kept,
+                memory_bytes: self.bytes,
+                ..Series::default()
+            };
         };
-        if start >= end {
-            return Series::default();
-        }
-        let span_ms = last.t_ms.saturating_sub(first.t_ms).saturating_add(1000);
+        let span_ms = last_ms.saturating_sub(first_ms).saturating_add(1000);
         let points = i64::try_from(w.points.clamp(1, MAX_POINTS)).unwrap_or(1);
         // Bucket length in whole seconds, at least one.
         // Divisors are at least 1000 (points ≥ 1), so the divisions
@@ -301,13 +490,15 @@ impl History {
 
         let mut out = Series {
             step_seconds: u64::try_from(step_s).unwrap_or(1),
+            kept_seconds: self.kept,
+            memory_bytes: self.bytes,
             ..Series::default()
         };
         let mut bucket: Option<(i64, Acc)> = None;
-        for s in self.samples.range(start..end) {
-            let b0 = first.t_ms.saturating_add(
+        self.each(first_ms, last_ms, |s| {
+            let b0 = first_ms.saturating_add(
                 s.t_ms
-                    .saturating_sub(first.t_ms)
+                    .saturating_sub(first_ms)
                     .checked_div(step_ms)
                     .unwrap_or(0)
                     .saturating_mul(step_ms),
@@ -323,7 +514,7 @@ impl History {
                     bucket = Some((b0, acc));
                 }
             }
-        }
+        });
         if let Some((t, acc)) = bucket {
             acc.emit(t, &mut out);
         }
@@ -501,6 +692,43 @@ mod tests {
         });
         assert_eq!(d.step_seconds, 120);
         assert_eq!(d.t.len(), 210);
+    }
+
+    /// Across packed blocks: the oldest whole block goes once the rest
+    /// holds the capacity, the window starts at the oldest kept second, and
+    /// every value comes back as pushed (rounded to 0.01 K).
+    #[test]
+    fn blocks_and_capacity() {
+        let mut h = History::new(1500);
+        for k in 0..2000 {
+            h.push(at(k, k as f32 * 0.01, (k % 100) as u8));
+        }
+        // 3 blocks of 600 closed, 200 open; the first block went (the
+        // remaining 1400 + … must hold 1500: 2000 − 600 = 1400 < 1500, so
+        // it stays) – check the rule rather than a number.
+        assert!(h.len() >= 1500 && h.len() <= 1500 + BLOCK, "{}", h.len());
+        let q = h.query(Window {
+            from_ms: None,
+            to_ms: None,
+            points: 5000,
+        });
+        assert_eq!(q.step_seconds, 1);
+        assert_eq!(q.t.len(), h.len());
+        let first = 2000 - h.len() as i64;
+        assert_eq!(q.t[0], first * 1000);
+        for (i, t) in q.t.iter().enumerate() {
+            let k = t / 1000;
+            assert!((q.temps[0][i].unwrap() - k as f32 * 0.01).abs() < 0.006);
+            assert_eq!(q.speed[i], (k % 100) as f32);
+        }
+        assert_eq!(q.kept_seconds, h.len() as u64);
+        // Less than half of the unpacked 64 B/s, even with the open block's
+        // 600 reserved slots (a constant ≈ 34 KB) counted.
+        assert!(
+            q.memory_bytes > 0 && q.memory_bytes < 2000 * 64 / 2,
+            "{}",
+            q.memory_bytes
+        );
     }
 
     #[test]

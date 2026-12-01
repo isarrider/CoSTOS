@@ -189,7 +189,7 @@ struct HistoryQuery {
 const DEFAULT_POINTS: usize = 720;
 
 /// Resolves the query against the history and averages it down.
-fn read_history(h: &History, q: &HistoryQuery) -> history::Series {
+fn read_history(h: &history::View, q: &HistoryQuery) -> history::Series {
     let from_ms = match (q.from, q.seconds) {
         (Some(f), _) => Some(f),
         (None, Some(sec)) => {
@@ -209,10 +209,11 @@ fn read_history(h: &History, q: &HistoryQuery) -> history::Series {
 }
 
 async fn history_api(State(h): State<SharedHistory>, Query(q): Query<HistoryQuery>) -> Response {
-    let series = {
-        let guard = h.read().unwrap_or_else(PoisonError::into_inner);
-        read_history(&guard, &q)
-    };
+    // Copy the block list under the lock (microseconds), unpack and
+    // average without it: a query over weeks never holds up the control
+    // loop's push.
+    let view = h.read().unwrap_or_else(PoisonError::into_inner).view();
+    let series = read_history(&view, &q);
     Json(series).into_response()
 }
 
