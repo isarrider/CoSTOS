@@ -356,6 +356,8 @@ struct Loaded {
     /// The document itself (for export and the parts the control doesn't
     /// use, like the store volume).
     settings: Settings,
+    /// Revision number.
+    revision: u64,
     /// `revision N (note)`, for the interface.
     label: String,
 }
@@ -393,6 +395,7 @@ fn load_settings(store: &Store) -> Result<Loaded, String> {
     Ok(Loaded {
         config,
         settings: rev.settings,
+        revision: rev.revision,
         label,
     })
 }
@@ -435,6 +438,7 @@ fn run(o: &Options) -> Result<(), String> {
     let config = loaded.config;
     let settings_label = loaded.label.clone();
     let store_model = loaded.settings.store.clone();
+    let revision = loaded.revision;
     // Shadow mode counts what CoSTOS *would* have done with the BX's
     // readings (its own pump decision, no real flow behind it): kept in a
     // file of its own, so it never mixes with the real counters later.
@@ -565,7 +569,7 @@ fn run(o: &Options) -> Result<(), String> {
                 channels,
                 extra,
                 backend.passthrough(),
-                &derived::series(&out, &store_model, &backend.extra()),
+                &derived::series(&out, &store_model, &backend.extra(), &config, revision),
                 class,
                 ts,
             ));

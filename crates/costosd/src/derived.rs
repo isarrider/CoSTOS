@@ -5,11 +5,13 @@
 //! |---|---|
 //! | `store_mean_celsius` | mean of S2 and S3 (both needed) |
 //! | `upper_coil_delta_t` | S6 − S7, K: the heating water entering the upper coil minus leaving it. Positive: the heat pump heats the store; negative: the store pre-heats the heating water on its way to the house (installation.md) |
+//! | `setting_delta_t_on_k`, `setting_delta_t_off_k`, `setting_speed_setpoint_k`, `setting_speed_min_percent`, `setting_store_max_celsius` | the settings in use, so the thresholds can be drawn as lines next to the values they act on |
+//! | `settings_revision` | number of the settings revision in use; a step in it marks every settings change |
 //! | `store_content_kwh` | store volume × 4.18 MJ/m³K × (mean − reference temperature), from the settings' `store` section (reference store: 800 l from 20 °C, 0.93 kWh per K). With two sensors a coarse estimate: good for trends and overnight losses, not for exact balances |
 
 use costos_config::Store;
 use costos_core::Reading;
-use costos_cycle::CycleOutput;
+use costos_cycle::{CycleConfig, CycleOutput};
 
 /// The store's mean temperature and content, if S2 and S3 are valid.
 #[must_use]
@@ -40,8 +42,27 @@ pub fn series(
     out: &CycleOutput,
     store_model: &Store,
     extra: &[Option<Reading>; 3],
+    config: &CycleConfig,
+    revision: u64,
 ) -> Vec<(&'static str, f64)> {
     let mut v = Vec::new();
+    let sol = &config.solar;
+    v.push(("setting_delta_t_on_k", f64::from(sol.delta_t.on.get())));
+    v.push(("setting_delta_t_off_k", f64::from(sol.delta_t.off.get())));
+    v.push((
+        "setting_speed_setpoint_k",
+        f64::from(sol.speed.setpoint.get()),
+    ));
+    v.push((
+        "setting_speed_min_percent",
+        f64::from(sol.speed.min.percent()),
+    ));
+    v.push((
+        "setting_store_max_celsius",
+        f64::from(sol.store_max.max.get()),
+    ));
+    #[allow(clippy::cast_precision_loss)]
+    v.push(("settings_revision", revision as f64));
     if let Some(d) = upper_coil_delta_t(extra) {
         v.push(("upper_coil_delta_t", d));
     }
@@ -82,8 +103,23 @@ mod tests {
         assert!((mean - 50.0).abs() < 1e-9);
         assert!((kwh - 27.87).abs() < 0.01);
         assert!(store(&out(40.0, None), &Store::default()).is_none());
-        let s = series(&out(40.0, Some(60.0)), &Store::default(), &[None; 3]);
+        let cfg = costos_sim::Scenario::summer_day().cycle_config();
+        let s = series(
+            &out(40.0, Some(60.0)),
+            &Store::default(),
+            &[None; 3],
+            &cfg,
+            7,
+        );
         assert!(s.iter().any(|(n, _)| *n == "store_content_kwh"));
+        assert!(
+            s.iter()
+                .any(|(n, v)| *n == "settings_revision" && (*v - 7.0).abs() < 1e-9)
+        );
+        assert!(
+            s.iter()
+                .any(|(n, v)| *n == "setting_delta_t_on_k" && (*v - 5.0).abs() < 1e-6)
+        );
     }
 
     #[test]
