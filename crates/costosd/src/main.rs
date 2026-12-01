@@ -537,6 +537,7 @@ fn run(o: &Options) -> Result<(), String> {
                     shadow: comparison.as_ref().map(|c| (backend.reference(), &c.day)),
                     extra: backend.extra(),
                     store_kwh: derived::store(&out, &store_model).map(|(_, k)| k),
+                    upper_coil_dt: derived::upper_coil_delta_t(&backend.extra()),
                 },
             ));
         }
@@ -564,7 +565,7 @@ fn run(o: &Options) -> Result<(), String> {
                 channels,
                 extra,
                 backend.passthrough(),
-                &derived::series(&out, &store_model),
+                &derived::series(&out, &store_model, &backend.extra()),
                 class,
                 ts,
             ));

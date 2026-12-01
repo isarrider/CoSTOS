@@ -80,6 +80,15 @@ pub fn live(s: &Snapshot) -> Markup {
                 (kv("Speed control", &s.control.speed_status))
                 (kv("Anti-seize", &s.control.anti_seize))
                 (kv("Store content", s.control.store_kwh.map_or_else(|| "–".to_owned(), |k| format!("{k:.1} kWh"))))
+                @if let Some(d) = s.control.upper_coil_dt {
+                    (kv("Upper coil (S6 − S7)", if d >= 0.5 {
+                        format!("{d:.1} K, heat pump → store")
+                    } else if d <= -0.5 {
+                        format!("{d:.1} K, store → heating")
+                    } else {
+                        format!("{d:.1} K")
+                    }))
+                }
                 (kv("Store maximum", if s.control.store_max_reached {
                     format!("reached ({:.0} °C)", s.control.store_max_c)
                 } else {
@@ -196,6 +205,7 @@ mod tests {
         assert!(page.contains("Simulator · day 0"));
         assert!(page.contains("1234.5 kWh"));
         assert!(page.contains("2.48 kW"));
+        assert!(page.contains("-3.7 K, store → heating"));
         assert!(
             !page.contains("class=\"banner "),
             "no banners when all is well"

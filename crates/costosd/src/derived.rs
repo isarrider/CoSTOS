@@ -4,9 +4,11 @@
 //! | Series (`costos_` + name) | How |
 //! |---|---|
 //! | `store_mean_celsius` | mean of S2 and S3 (both needed) |
+//! | `upper_coil_delta_t` | S6 − S7, K: the heating water entering the upper coil minus leaving it. Positive: the heat pump heats the store; negative: the store pre-heats the heating water on its way to the house (installation.md) |
 //! | `store_content_kwh` | store volume × 4.18 MJ/m³K × (mean − reference temperature), from the settings' `store` section (reference store: 800 l from 20 °C, 0.93 kWh per K). With two sensors a coarse estimate: good for trends and overnight losses, not for exact balances |
 
 use costos_config::Store;
+use costos_core::Reading;
 use costos_cycle::CycleOutput;
 
 /// The store's mean temperature and content, if S2 and S3 are valid.
@@ -22,10 +24,27 @@ pub fn store(out: &CycleOutput, store: &Store) -> Option<(f64, f64)> {
     }
 }
 
+/// S6 − S7, if both are valid: positive when the heating water gives heat
+/// to the store in the upper coil.
+#[must_use]
+pub fn upper_coil_delta_t(extra: &[Option<Reading>; 3]) -> Option<f64> {
+    match extra {
+        [Some(Ok(s6)), Some(Ok(s7)), _] => Some(f64::from(s6.get()) - f64::from(s7.get())),
+        _ => None,
+    }
+}
+
 /// All derived series of this second, for [`crate::metrics::sample`].
 #[must_use]
-pub fn series(out: &CycleOutput, store_model: &Store) -> Vec<(&'static str, f64)> {
+pub fn series(
+    out: &CycleOutput,
+    store_model: &Store,
+    extra: &[Option<Reading>; 3],
+) -> Vec<(&'static str, f64)> {
     let mut v = Vec::new();
+    if let Some(d) = upper_coil_delta_t(extra) {
+        v.push(("upper_coil_delta_t", d));
+    }
     if let Some((mean, kwh)) = store(out, store_model) {
         v.push(("store_mean_celsius", mean));
         v.push(("store_content_kwh", kwh));
@@ -63,7 +82,14 @@ mod tests {
         assert!((mean - 50.0).abs() < 1e-9);
         assert!((kwh - 27.87).abs() < 0.01);
         assert!(store(&out(40.0, None), &Store::default()).is_none());
-        let s = series(&out(40.0, Some(60.0)), &Store::default());
+        let s = series(&out(40.0, Some(60.0)), &Store::default(), &[None; 3]);
         assert!(s.iter().any(|(n, _)| *n == "store_content_kwh"));
+    }
+
+    #[test]
+    fn upper_coil() {
+        let c = |v| Some(Ok(Celsius::from_const(v)));
+        assert!((upper_coil_delta_t(&[c(42.0), c(38.5), None]).unwrap() - 3.5).abs() < 1e-6);
+        assert!(upper_coil_delta_t(&[c(42.0), None, c(30.0)]).is_none());
     }
 }

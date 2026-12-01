@@ -70,6 +70,8 @@ pub struct Control {
     /// Store content above its reference temperature, kWh (coarse, from
     /// S2 and S3).
     pub store_kwh: Option<f64>,
+    /// Upper coil: S6 − S7, K (positive: the heat pump heats the store).
+    pub upper_coil_dt: Option<f64>,
 }
 
 /// Counters since the start of the statistics.
@@ -172,6 +174,7 @@ impl Snapshot {
                 store_max_reached: false,
                 store_max_c: 90.0,
                 store_kwh: Some(9.4),
+                upper_coil_dt: Some(-3.7),
             },
             interventions: Vec::new(),
             alarms: Vec::new(),
