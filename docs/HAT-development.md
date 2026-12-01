@@ -531,9 +531,34 @@ Before ordering, also note what the bundles do **not** contain:
 | Not fitted on purpose | D101A/B (onewire), D101A–D108B (all_pt1000): the TVS footprints of D29; JP1 open; NT1, test points, fiducials, holes need no part | Nothing | — | 🟢 |
 | The only extended part | C110774 (0.1 %, 1 kΩ), the same on both editions: in stock at LCSC (about 256 000 pieces, checked 1 Dec 2026), so one extended-part fee (about $3) per order | Nothing | ≈ $3 | 🟢 |
 
-Ready for the two prototypes from our side. Before ordering, open both
-boards once in KiCad and run DRC there yourself (a minute), so the
-report does not come from the generator alone.
+Ready for the two prototypes from our side once the HAT check below is
+green (it runs KiCad's DRC, so the report no longer comes from the
+generator alone).
+
+**HAT check and order files (`tools/fab/fab.py`, CI job "HAT check").**
+Every upload is checked the same way with real KiCad 7, and the files
+for JLCPCB come out of the same run:
+
+| Step | What | Red when | Rating |
+|---|---|---|---|
+| Zone refill + DRC | KiCad's own DRC on a refilled copy (as KiCad does before DRC); KiCad 7 also checks solder-mask bridges and thermal spokes, which KiCad 6 (Gemini's) does not | any violation (except "footprint library not installed", which only means the CI has no libraries) or an unconnected pad | 🟢 |
+| Ground rules | U1 pin 4 and the sources of every Q1 sensor switch, Q2, Q3 and Q24 on AGND | one of them elsewhere | 🟢 |
+| BOM ↔ board | Every fitted part in the JLCPCB BOM with an LCSC number; nothing in the BOM that the board lacks. Never fitted: fiducials, holes, test points, JP1, NT1, the D29 TVS footprints | a part would be left off | 🟢 |
+| Order files | Gerbers + drill as one zip, the BOM, the placement file (Designator, Mid X, Mid Y, Layer, Rotation) for the BOM's parts | export fails | 🟢 |
+| Notes | Empty silkscreen (no part labels or polarity marks) | — (note only) | 🟡 |
+| Placement rotations | Corrections per footprint in `ROTATION_FIX`, empty until JLCPCB's preview shows a turned part at the first order | — | 🟡 check once |
+
+It runs by itself on every push that touches a bundle (an upload branch
+made from main carries the job), and by hand for any branch: Actions →
+HAT check → Run workflow, branch name in "ref". The result is in the
+run's summary, the files in its artifact `hat-fab` (30 days). Locally:
+`python3 tools/fab/fab.py` in a checkout of the branch (needs `apt
+install kicad`, about 6 s per run).
+
+First run, on `CoSTOS_Hats_2026_12` (1 Dec 2026): both boards red for
+exactly the points sent to Gemini that evening (fiducial clearances, two
+thermal spokes on the onewire J1, J1/J2/J4/J6 not in the BOM); ground
+rules green on both; silkscreen empty on both.
 
 **Branches and merging (decided 1 Dec 2026).** Gemini's uploads live on
 branches, one upload commit each, adding only new folders. The plan:
