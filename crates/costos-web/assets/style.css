@@ -125,6 +125,10 @@ footer {
 /* ---- System diagram ---------------------------------------------------- */
 
 svg.diagram { width: 100%; height: auto; display: block; }
+/* On a phone the whole diagram would shrink to unreadable text: keep it
+   at a readable size and let it scroll sideways instead. */
+.card.wide { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+@media (max-width: 699px) { svg.diagram { min-width: 760px; } }
 svg.diagram text { fill: var(--ink); font-size: 14px; }
 svg.diagram .name { font-weight: 600; fill: var(--muted); }
 svg.diagram .clock { fill: var(--muted); font-size: 13px; }

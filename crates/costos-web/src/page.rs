@@ -60,7 +60,7 @@ pub fn live(s: &Snapshot) -> Markup {
             @for f in &faulty { div class="banner fault" { "Sensor fault: " (f) } }
         }
         div class="layout" {
-            section class="card wide" { (diagram::render(s)) }
+            section class="card wide scroller" { (diagram::render(s)) }
             section class="card" {
                 h2 { "Pump" }
                 (kv("State", if running { "running" } else { "off" }))
@@ -117,6 +117,23 @@ pub fn live(s: &Snapshot) -> Markup {
     }
 }
 
+/// Keeps the diagram's sideways scroll position across live updates.
+const SCROLL_JS: &str = r"
+(function () {
+  var left = null;
+  function box() { return document.querySelector('.scroller'); }
+  document.addEventListener('htmx:sseBeforeMessage', function () {
+    var b = box(); if (b) { left = b.scrollLeft; }
+  });
+  document.addEventListener('htmx:sseMessage', function () {
+    var b = box(); if (b && left !== null) { b.scrollLeft = left; }
+  });
+  document.addEventListener('DOMContentLoaded', function () {
+    var b = box(); if (b) { b.scrollLeft = b.scrollWidth; }
+  });
+})();
+";
+
 /// The whole overview page. `snap` is `None` before the first control
 /// second.
 #[must_use]
@@ -132,6 +149,14 @@ pub fn overview(snap: Option<&Snapshot>) -> Markup {
                 script src="/assets/htmx.min.js" defer {}
                 script src="/assets/sse.js" defer {}
                 noscript { meta http-equiv="refresh" content="5"; }
+                // On a phone the diagram scrolls sideways (style.css). The
+                // live update replaces it every second, which would jump
+                // back to the left each time: keep the position across the
+                // swap, and start at the right-hand end (store and solar
+                // loop, the part that matters most).
+                script {
+                    (maud::PreEscaped(SCROLL_JS))
+                }
             }
             body {
                 header {
