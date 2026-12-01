@@ -466,10 +466,13 @@
         ? fmtTime(data.t[0], true) + " – " + fmtTime(data.t[data.t.length - 1], true)
         : "";
       const st = data.step_seconds;
+      const kept = data.kept_seconds >= 86400
+        ? (data.kept_seconds / 86400).toFixed(1) + " days"
+        : (data.kept_seconds / 3600).toFixed(1) + " h";
       status.textContent = span + (st > 1
         ? "  ·  each point is the mean of " +
           (st >= 3600 ? st / 3600 + " h" : st >= 60 ? st / 60 + " min" : st + " s")
-        : "");
+        : "") + "  ·  kept: " + kept + " in " + (data.memory_bytes / 1e6).toFixed(2) + " MB";
       cursor = null;
       tip.hidden = true;
       draw();

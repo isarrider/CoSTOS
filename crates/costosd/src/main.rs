@@ -98,9 +98,9 @@ struct Options {
     web: Option<std::net::SocketAddr>,
     /// Clear the saved latched alarms and the inhibit at the start.
     acknowledge: bool,
-    /// Hours of per-second history kept in memory for the web interface
+    /// Days of per-second history kept in memory for the web interface
     /// (`--history`; 0 = none).
-    history_hours: u32,
+    history_days: u32,
 }
 
 /// One-off settings commands (until the web interface exists).
@@ -142,10 +142,11 @@ metrics (ARCHITECTURE 6.5):
   --metrics-token T    sent as Authorization: Bearer T
   --web ADDR           serve the web interface, e.g. 0.0.0.0:8080
                        (read-only overview for now, ARCHITECTURE 7)
-  --history HOURS      per-second history kept in memory for the web
-                       interface and /api/history, independent of
-                       VictoriaMetrics; about 5.5 MB a day, lost on restart
-                       (default 24, 0 = off, at most 744 = 31 days)
+  --history DAYS       per-second history kept in memory (packed) for the
+                       web interface and /api/history, independent of
+                       VictoriaMetrics; about 0.1 MB a day in shadow mode,
+                       0.5 MB with the HAT; lost on restart
+                       (default 7, 0 = off, at most 31)
   --metrics-buffer N   samples kept while VictoriaMetrics is unreachable
                        (memory only, default 21600 = 6 h)
 
@@ -184,7 +185,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String>
         metrics_buffer: 21_600,
         web: None,
         acknowledge: false,
-        history_hours: 24,
+        history_days: 7,
     };
     let mut note = String::from("imported");
     let mut it = args.into_iter();
@@ -248,11 +249,13 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String>
             }
             "--history" => {
                 let v = value("--history")?;
-                let h: u32 = v.parse().map_err(|e| format!("--history {v}: {e}"))?;
-                if h > 744 {
-                    return Err(format!("--history {h}: at most 744 hours (31 days)"));
+                let d: u32 = v
+                    .parse()
+                    .map_err(|e| format!("--history {v}: {e} (whole days)"))?;
+                if d > 31 {
+                    return Err(format!("--history {d}: at most 31 days"));
                 }
-                o.history_hours = h;
+                o.history_days = d;
             }
             "--metrics" => {
                 let v = value("--metrics")?;
@@ -556,13 +559,16 @@ fn run(o: &Options) -> Result<(), String> {
     let sim_start_ms = metrics::now_ms();
     let web = match o.web {
         Some(addr) => {
-            let w = costos_web::Web::start(addr, u64::from(o.history_hours).saturating_mul(3600))
+            let w = costos_web::Web::start(addr, u64::from(o.history_days).saturating_mul(86_400))
                 .map_err(|e| format!("--web {addr}: {e}"))?;
-            if o.history_hours > 0 {
+            if o.history_days > 0 {
+                // Measured (ARCHITECTURE 7.1): ≈ 1.1 B/s on vbus2influx
+                // data, ≈ 6 B/s with HAT-like sensor noise.
                 eprintln!(
-                    "history: {} h in memory (about {:.1} MB when full)",
-                    o.history_hours,
-                    f64::from(o.history_hours) * 3600.0 * 64.0 / 1e6
+                    "history: {} days in memory, packed (about {:.1}-{:.1} MB when full)",
+                    o.history_days,
+                    f64::from(o.history_days) * 0.1,
+                    f64::from(o.history_days) * 0.52
                 );
             }
             eprintln!("web: http://{}/", w.addr());
@@ -811,6 +817,15 @@ mod tests {
                 .acknowledge
         );
         assert!(!parse_args(args("--state-dir x")).unwrap().acknowledge);
+        assert_eq!(parse_args(args("--state-dir x")).unwrap().history_days, 7);
+        assert_eq!(
+            parse_args(args("--state-dir x --history 31"))
+                .unwrap()
+                .history_days,
+            31
+        );
+        assert!(parse_args(args("--state-dir x --history 32")).is_err());
+        assert!(parse_args(args("--state-dir x --history 1.5")).is_err());
     }
 
     /// A whole simulated summer day through the daemon: settings saved on
