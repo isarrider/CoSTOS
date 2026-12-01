@@ -195,6 +195,42 @@ impl Alarms {
     }
 }
 
+/// The latched part of the monitor: what must survive a restart of the
+/// daemon (milestone M2).
+///
+/// These alarms stay until the user acknowledges them; the pump inhibit
+/// follows from `circulation_failures`. If a restart forgot them, a dead
+/// pump would get three fresh starts after every reboot (or every
+/// `docker restart`), and the alarm would silently disappear. The
+/// timing state (the current run, the windows) is *not* part of it: it
+/// starts fresh, like the control, because the time in between is
+/// unknown.
+///
+/// The sensor alarm is not latched either: it clears by itself once the
+/// sensors are valid, and the first cycle after a restart sees them anew.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Latched {
+    /// Failed circulation checks in a row (the inhibit counts these).
+    pub circulation_failures: u8,
+    /// The no-circulation alarm.
+    pub no_circulation: bool,
+    /// The ΔT-too-high alarm.
+    pub delta_t_too_high: bool,
+    /// The night-circulation alarm.
+    pub night_circulation: bool,
+}
+
+impl Latched {
+    /// Whether anything is latched (an alarm or a failure count).
+    #[must_use]
+    pub const fn any(&self) -> bool {
+        self.circulation_failures > 0
+            || self.no_circulation
+            || self.delta_t_too_high
+            || self.night_circulation
+    }
+}
+
 /// A temperature taken at a time, for "has it changed since".
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 struct Mark {
@@ -230,6 +266,30 @@ pub struct MonitorState {
 }
 
 impl MonitorState {
+    /// The latched alarms and the failure count, for saving.
+    #[must_use]
+    pub const fn latched(&self) -> Latched {
+        Latched {
+            circulation_failures: self.circulation_failures,
+            no_circulation: self.no_circulation,
+            delta_t_too_high: self.delta_t_too_high,
+            night_circulation: self.night_circulation,
+        }
+    }
+
+    /// Puts saved latched alarms back after a restart; everything else
+    /// keeps its value (for a fresh state: nothing seen yet).
+    #[must_use]
+    pub const fn with_latched(self, l: Latched) -> Self {
+        Self {
+            circulation_failures: l.circulation_failures,
+            no_circulation: l.no_circulation,
+            delta_t_too_high: l.delta_t_too_high,
+            night_circulation: l.night_circulation,
+            ..self
+        }
+    }
+
     /// Clears the latched alarms (acknowledged by the user): no circulation,
     /// ΔT too high, night circulation, and the inhibit with them. The
     /// sensor alarm clears by itself once the sensors are valid.
@@ -515,6 +575,40 @@ mod tests {
             alarm |= a.no_circulation;
         }
         assert!(alarm);
+    }
+
+    /// The latched part survives a save and restore unchanged, and the
+    /// acknowledgement clears it.
+    #[test]
+    fn latched_round_trip() {
+        let l = Latched {
+            circulation_failures: 3,
+            no_circulation: true,
+            delta_t_too_high: false,
+            night_circulation: true,
+        };
+        let s = MonitorState::default().with_latched(l);
+        assert_eq!(s.latched(), l);
+        assert!(l.any());
+        assert!(!Latched::default().any());
+        // Acknowledging clears all of it.
+        assert_eq!(s.acknowledge().latched(), Latched::default());
+    }
+
+    /// A restored failure count keeps the inhibit: with three failures
+    /// saved, the very first cycle after the restart inhibits the pump
+    /// and shows the alarm, without three new failed starts.
+    #[test]
+    fn restored_failures_inhibit_at_once() {
+        let cfg = MonitorConfig::default();
+        let s = MonitorState::default().with_latched(Latched {
+            circulation_failures: 3,
+            no_circulation: true,
+            ..Latched::default()
+        });
+        let (_, a, inhibit) = step(&cfg, s, &base(0, false, 20.0, 40.0));
+        assert!(inhibit);
+        assert!(a.no_circulation);
     }
 
     /// A stuck pump: the collector keeps rising, the flow stays cold. The

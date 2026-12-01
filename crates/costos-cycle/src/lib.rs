@@ -136,6 +136,24 @@ impl CycleConfig {
     }
 }
 
+/// The part of [`CycleState`] that the daemon saves next to the counters
+/// (milestone M2): see [`costos_core::monitor::Latched`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Latched {
+    /// The monitor's latched alarms and failure count.
+    pub alarms: costos_core::monitor::Latched,
+    /// Whether the pump is inhibited (repeated no circulation).
+    pub inhibit: bool,
+}
+
+impl Latched {
+    /// Whether anything is latched.
+    #[must_use]
+    pub const fn any(&self) -> bool {
+        self.inhibit || self.alarms.any()
+    }
+}
+
 /// State of all parts, carried from one second to the next.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CycleState {
@@ -181,6 +199,28 @@ impl CycleState {
         Self {
             solar: SolarState::default(),
             supervisor: SupervisorState::default(),
+            ..self
+        }
+    }
+
+    /// What must survive a restart besides the counters (milestone M2):
+    /// the latched alarms with the failure count, and the pump inhibit.
+    #[must_use]
+    pub const fn latched(&self) -> Latched {
+        Latched {
+            alarms: self.monitor.latched(),
+            inhibit: self.inhibit,
+        }
+    }
+
+    /// Puts saved latched alarms and the inhibit back, on a fresh start:
+    /// the inhibit holds from the very first second, so a restart never
+    /// gives a pump that did not circulate a new start.
+    #[must_use]
+    pub const fn with_latched(self, l: Latched) -> Self {
+        Self {
+            monitor: self.monitor.with_latched(l.alarms),
+            inhibit: l.inhibit,
             ..self
         }
     }
@@ -434,6 +474,52 @@ mod tests {
         assert!(!o.duty.is_off());
         assert!(o.counters.pump_seconds > 100);
         assert_eq!(s.counters(), o.counters);
+    }
+
+    /// A saved inhibit holds from the very first second after a restart:
+    /// a warm collector over a cool store would start the pump, but the
+    /// pump stays off and the alarm is shown, until acknowledged.
+    #[test]
+    fn latched_inhibit_survives_a_restart() {
+        let cfg = config();
+        let saved = Latched {
+            alarms: costos_core::monitor::Latched {
+                circulation_failures: 3,
+                no_circulation: true,
+                ..costos_core::monitor::Latched::default()
+            },
+            inhibit: true,
+        };
+        let mut s = CycleState::start(Counters::default()).with_latched(saved);
+        assert_eq!(s.latched(), saved);
+        for t in 0..200 {
+            let (ns, o) = step(
+                &cfg,
+                s,
+                Seconds::new(t),
+                TimeOfDay::MIDNIGHT,
+                &readings(60.0),
+            );
+            s = ns;
+            assert!(o.duty.is_off(), "second {t}");
+            assert!(o.alarms.no_circulation && o.inhibit);
+        }
+        // Acknowledged: nothing latched, and the pump may start again.
+        s = s.acknowledge();
+        assert!(!s.latched().any());
+        let mut ran = false;
+        for t in 200..400 {
+            let (ns, o) = step(
+                &cfg,
+                s,
+                Seconds::new(t),
+                TimeOfDay::MIDNIGHT,
+                &readings(60.0),
+            );
+            s = ns;
+            ran |= !o.duty.is_off();
+        }
+        assert!(ran);
     }
 
     /// Saved counters survive a restart.

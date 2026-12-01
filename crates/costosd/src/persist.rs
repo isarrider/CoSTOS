@@ -1,12 +1,23 @@
-//! Persisted counters: `counters.json` in the state directory.
+//! Persisted state: the counters (`counters.json`) and the latched alarms
+//! (`alarms.json`) in the state directory.
 //!
+//! **Counters.**
 //! The heat counter, pump hours and starts must survive a restart and a
 //! power cut, but writing them every second would wear out the SD card
 //! (86 400 writes a day). The daemon writes them every
 //! [`SAVE_EVERY`](crate::SAVE_EVERY) and when it stops; after a power cut
 //! at most that much is lost, which is a few Wh.
 //!
-//! The write is atomic (temporary file, `fsync`, rename, directory
+//! **Latched alarms** (milestone M2): no circulation with its failure
+//! count, ΔT too high, night circulation, and the pump inhibit. They are
+//! written whenever they change, which is rare (an alarm, an
+//! acknowledgement), so the file costs no SD wear; without it, a restart
+//! would give a pump that did not circulate three fresh starts and drop
+//! the alarm. A damaged file stops the start like damaged counters: an
+//! inhibit is never silently lifted. `costosd --acknowledge-alarms`
+//! clears them on purpose.
+//!
+//! Every write is atomic (temporary file, `fsync`, rename, directory
 //! `fsync`), so the file is always either the old or the new state.
 
 use std::fs::{self, File};
@@ -14,6 +25,7 @@ use std::io::{self, Write as _};
 use std::path::Path;
 
 use costos_core::heat::Counters;
+use costos_cycle::Latched;
 use serde::{Deserialize, Serialize};
 
 /// The file as stored: the same fields as [`Counters`] (which lives in the
@@ -54,6 +66,79 @@ impl From<Saved> for Counters {
             collector_hot_seconds: s.collector_hot_seconds,
         }
     }
+}
+
+/// The alarms file as stored. Field for field the same as
+/// [`costos_cycle::Latched`] (which lives in a `no_std` crate without
+/// serde), plus `since`: when the state was saved, as Unix seconds, so a
+/// returning user can see how old an alarm is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SavedAlarms {
+    /// Failed circulation checks in a row.
+    pub circulation_failures: u8,
+    /// No circulation.
+    pub no_circulation: bool,
+    /// ΔT too high.
+    pub delta_t_too_high: bool,
+    /// Night circulation.
+    pub night_circulation: bool,
+    /// Pump inhibited.
+    pub inhibit: bool,
+    /// When saved, Unix seconds (0 = unknown).
+    #[serde(default)]
+    pub since: u64,
+}
+
+impl SavedAlarms {
+    /// From the cycle's latched state, saved at `since`.
+    #[must_use]
+    pub const fn new(l: Latched, since: u64) -> Self {
+        Self {
+            circulation_failures: l.alarms.circulation_failures,
+            no_circulation: l.alarms.no_circulation,
+            delta_t_too_high: l.alarms.delta_t_too_high,
+            night_circulation: l.alarms.night_circulation,
+            inhibit: l.inhibit,
+            since,
+        }
+    }
+
+    /// Back to the cycle's latched state.
+    #[must_use]
+    pub const fn latched(&self) -> Latched {
+        Latched {
+            alarms: costos_core::monitor::Latched {
+                circulation_failures: self.circulation_failures,
+                no_circulation: self.no_circulation,
+                delta_t_too_high: self.delta_t_too_high,
+                night_circulation: self.night_circulation,
+            },
+            inhibit: self.inhibit,
+        }
+    }
+}
+
+/// Loads the latched alarms; a missing file means none. A damaged file is
+/// an error (the inhibit must not vanish because a file broke).
+pub fn load_alarms(path: &Path) -> Result<SavedAlarms, String> {
+    match fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str::<SavedAlarms>(&text).map_err(|e| {
+            format!(
+                "{}: {e} (check the file, or start once with --acknowledge-alarms)",
+                path.display()
+            )
+        }),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(SavedAlarms::default()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// Saves the latched alarms.
+pub fn save_alarms(path: &Path, alarms: SavedAlarms) -> io::Result<()> {
+    let mut text = serde_json::to_string_pretty(&alarms).map_err(io::Error::other)?;
+    text.push('\n');
+    write_atomic(path, &text)
 }
 
 /// Writes `text` to `path` atomically.
@@ -111,5 +196,29 @@ mod tests {
         assert_eq!(load(&path).unwrap(), c);
         fs::write(&path, "{ broken").unwrap();
         assert!(load(&path).is_err());
+    }
+
+    #[test]
+    fn alarms_round_trip_missing_and_damaged() {
+        let dir = std::env::temp_dir().join(format!("costosd-alarms-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("alarms.json");
+        assert_eq!(load_alarms(&path).unwrap(), SavedAlarms::default());
+        let l = Latched {
+            alarms: costos_core::monitor::Latched {
+                circulation_failures: 3,
+                no_circulation: true,
+                ..costos_core::monitor::Latched::default()
+            },
+            inhibit: true,
+        };
+        save_alarms(&path, SavedAlarms::new(l, 1_764_612_000)).unwrap();
+        let back = load_alarms(&path).unwrap();
+        assert_eq!(back.latched(), l);
+        assert_eq!(back.since, 1_764_612_000);
+        fs::write(&path, "{ broken").unwrap();
+        let e = load_alarms(&path).unwrap_err();
+        assert!(e.contains("--acknowledge-alarms"), "{e}");
     }
 }

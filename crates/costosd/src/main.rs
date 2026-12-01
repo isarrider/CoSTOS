@@ -21,7 +21,10 @@
 //! 4. Prints a status line every `--status-every` seconds and logs every
 //!    change of the supervisor's interventions and of the alarms
 //!    (ARCHITECTURE 6.4: every safety intervention is logged).
-//! 5. Saves the counters every [`SAVE_EVERY`] and at the end.
+//! 5. Saves the counters every [`SAVE_EVERY`] and at the end, and the
+//!    latched alarms with the pump inhibit (`alarms.json`) whenever they
+//!    change, so a restart keeps them (milestone M2). On start it loads
+//!    them back; `--acknowledge-alarms` clears them.
 //! 6. In shadow mode, compares every second's decision with the BX's
 //!    ([`shadow`]): each difference is logged when it starts (with what
 //!    CoSTOS's control was doing) and when it ends (with its length), and
@@ -32,8 +35,8 @@
 //! summary printed as at a normal end. A second signal while saving does
 //! nothing more: the save always completes.
 //!
-//! **Not yet:** hardware backend and watchdog, web interface and metrics,
-//! persisting latched alarms.
+//! **Not yet:** hardware backend and watchdog, acknowledging alarms from
+//! the web interface.
 //!
 //! ```text
 //! costosd --state-dir /var/lib/costos --sim --day-of-year 196 --days 3 --speed 0
@@ -93,6 +96,8 @@ struct Options {
     metrics_buffer: usize,
     /// Web interface address (`--web`).
     web: Option<std::net::SocketAddr>,
+    /// Clear the saved latched alarms and the inhibit at the start.
+    acknowledge: bool,
 }
 
 /// One-off settings commands (until the web interface exists).
@@ -107,8 +112,11 @@ enum SettingsCmd {
 const USAGE: &str = "\
 usage: costosd --state-dir DIR [--sim | --shadow URL] [options]
 
-  --state-dir DIR      settings revisions and counters (created if missing)
+  --state-dir DIR      settings revisions, counters and latched alarms
+                       (created if missing)
   --sim                simulator backend (default)
+  --acknowledge-alarms clear the saved latched alarms and the pump inhibit
+                       at the start (after the cause has been fixed)
 
 shadow mode (the BX Plus controls, CoSTOS only decides):
   --shadow URL         read the BX values from vbus2influx's endpoint,
@@ -168,6 +176,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String>
         metrics_token: None,
         metrics_buffer: 21_600,
         web: None,
+        acknowledge: false,
     };
     let mut note = String::from("imported");
     let mut it = args.into_iter();
@@ -243,6 +252,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String>
                     .map_err(|e| format!("--metrics-buffer: {e}"))?;
             }
             "--export-settings" => o.settings_cmd = Some(SettingsCmd::Export),
+            "--acknowledge-alarms" => o.acknowledge = true,
             "--import-settings" => {
                 o.settings_cmd = Some(SettingsCmd::Import(
                     PathBuf::from(value("--import-settings")?),
@@ -449,6 +459,35 @@ fn run(o: &Options) -> Result<(), String> {
         "counters.json"
     });
     let counters = persist::load(&counters_path)?;
+    // The latched alarms, beside the counters and, like them, separate
+    // for shadow mode.
+    let alarms_path = o.state_dir.join(if o.vbus.is_some() {
+        "alarms-shadow.json"
+    } else {
+        "alarms.json"
+    });
+    let saved_alarms = persist::load_alarms(&alarms_path)?;
+    let latched = if o.acknowledge {
+        if saved_alarms.latched().any() {
+            eprintln!("alarms: acknowledged, cleared {saved_alarms:?}");
+        }
+        persist::save_alarms(&alarms_path, persist::SavedAlarms::default())
+            .map_err(|e| format!("alarms: {e}"))?;
+        costos_cycle::Latched::default()
+    } else {
+        let l = saved_alarms.latched();
+        if l.any() {
+            eprintln!(
+                "alarms: restored {saved_alarms:?}{}",
+                if l.inhibit {
+                    " - the pump stays inhibited until --acknowledge-alarms"
+                } else {
+                    ""
+                }
+            );
+        }
+        l
+    };
     eprintln!(
         "counters: {} Wh, {} starts, {} h pump",
         counters.heat_wh,
@@ -485,7 +524,8 @@ fn run(o: &Options) -> Result<(), String> {
                 .unwrap_or_else(|| u64::from(o.days).saturating_mul(86_400)),
         ),
     };
-    let mut state = CycleState::start(counters);
+    let mut state = CycleState::start(counters).with_latched(latched);
+    let mut last_latched = latched;
     let stop = Arc::new(AtomicBool::new(false));
     for sig in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
         signal_hook::flag::register(sig, Arc::clone(&stop)).map_err(|e| format!("signal: {e}"))?;
@@ -635,6 +675,17 @@ fn run(o: &Options) -> Result<(), String> {
             );
             last_interventions = out.interventions;
         }
+        // Saved at once when it changes (rare), not on the counter
+        // schedule: a power cut right after the inhibit must not lose it.
+        let now_latched = state.latched();
+        if now_latched != last_latched {
+            persist::save_alarms(
+                &alarms_path,
+                persist::SavedAlarms::new(now_latched, metrics::now_ms() / 1000),
+            )
+            .map_err(|e| format!("alarms: {e}"))?;
+            last_latched = now_latched;
+        }
         if out.alarms != last_alarms {
             eprintln!("day {} {}  alarms: {:?}", tick.day, hm(tod), out.alarms);
             last_alarms = out.alarms;
@@ -726,6 +777,12 @@ mod tests {
         assert!(parse_args(args("--state-dir x --shadow https://x/")).is_err());
         assert!(parse_args(args("--state-dir x --shadow 192.168.1.20")).is_err());
         assert!(parse_args(args("--state-dir x --shadow http://")).is_err());
+        assert!(
+            parse_args(args("--state-dir x --acknowledge-alarms"))
+                .unwrap()
+                .acknowledge
+        );
+        assert!(!parse_args(args("--state-dir x")).unwrap().acknowledge);
     }
 
     /// A whole simulated summer day through the daemon: settings saved on
@@ -753,5 +810,50 @@ mod tests {
         assert!(second.starts > first.starts);
         // Still only the one revision: the second start used it.
         assert!(!dir.join("settings/rev-000002.json").exists());
+    }
+
+    /// Milestone M2: an inhibit saved by an earlier run (a pump that did
+    /// not circulate) holds through a restart. A whole sunny simulated day
+    /// gives no single start and the file keeps the alarm; only
+    /// `--acknowledge-alarms` releases the pump, and then the day runs as
+    /// normal and the file is cleared.
+    #[test]
+    fn latched_alarms_survive_a_restart() {
+        let dir = std::env::temp_dir().join(format!("costosd-latched-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let alarms = dir.join("alarms.json");
+        let saved = costos_cycle::Latched {
+            alarms: costos_core::monitor::Latched {
+                circulation_failures: 3,
+                no_circulation: true,
+                ..costos_core::monitor::Latched::default()
+            },
+            inhibit: true,
+        };
+        persist::save_alarms(&alarms, persist::SavedAlarms::new(saved, 0)).unwrap();
+        let mut o = parse_args(args(&format!(
+            "--state-dir {} --status-every 0",
+            dir.display()
+        )))
+        .unwrap();
+
+        run(&o).unwrap();
+        let c = persist::load(&dir.join("counters.json")).unwrap();
+        assert_eq!(c.starts, 0, "inhibited, yet started: {c:?}");
+        assert_eq!(c.heat_wh, 0);
+        let kept = persist::load_alarms(&alarms).unwrap();
+        assert_eq!(kept.latched(), saved, "the alarm must stay latched");
+
+        o.acknowledge = true;
+        run(&o).unwrap();
+        let c = persist::load(&dir.join("counters.json")).unwrap();
+        assert!(c.starts > 0 && c.heat_wh > 5_000, "{c:?}");
+        assert!(!persist::load_alarms(&alarms).unwrap().latched().any());
+
+        // A damaged file stops the start instead of lifting an inhibit.
+        std::fs::write(&alarms, "{ broken").unwrap();
+        o.acknowledge = false;
+        assert!(run(&o).is_err());
     }
 }
