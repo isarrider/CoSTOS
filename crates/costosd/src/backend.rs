@@ -70,6 +70,15 @@ pub trait Backend {
     fn passthrough(&self) -> &[(String, f64)] {
         &[]
     }
+    /// How late the last tick started against its schedule (real-time
+    /// backends only).
+    fn lateness(&self) -> Option<std::time::Duration> {
+        None
+    }
+    /// Health of the source, as metrics series (`costos_` + name).
+    fn health(&self) -> Vec<(&'static str, f64)> {
+        Vec::new()
+    }
 }
 
 /// A temperature as a reading. The model always has a value; a NaN (which

@@ -22,6 +22,9 @@
 //! | `costos_alarm{kind="…"}` | 1 while active: `sensor`, `store_max`, `no_circulation`, `delta_t_too_high`, `night_circulation` |
 //! | `costos_heat_power_w` | heat output into the store now, W (flow from the duty × ρc × (S4 − S5)); not written with the pump off |
 //! | `costos_heat_wh_total`, `costos_heat_loss_wh_total`, `costos_pump_seconds_total`, `costos_starts_total`, `costos_pump_wh_total`, `costos_collector_hot_seconds_total` | the counters |
+//! | `costos_uptime_seconds`, `costos_cycle_ms` (time the control second took, reading to decision), `costos_tick_late_ms` (how late the second started against its schedule) | daemon health: alert when it stalls or the Pi is overloaded |
+//! | `costos_vbus_data_age_seconds`, `costos_vbus_unusable_seconds_total` | shadow mode: how old vbus2influx's data is, and how many seconds had none usable |
+//! | `costos_metrics_waiting`, `costos_metrics_sent_total`, `costos_metrics_dropped_total` | the push itself |
 //! | `costos_shadow_agree_today_percent`, `_differences_today`, `_only_costos_today_minutes`, `_only_bx_today_minutes`, `_no_bx_data_today_minutes`, `_speed_diff_today_percent` | shadow mode only: the day's comparison so far, reset at local midnight (the value at 23:59 is the day's verdict) |
 //! | `costos_shadow_class` | shadow mode only: 0 both off, 1 both on, 2 CoSTOS only, 3 BX only, 4 no BX data |
 //! | `costos_temperature_09`, `_11`, `_12`, `costos_irradiation_10`, `costos_flow_rate_NN`, `costos_pressure_NN` | shadow mode only: whatever else vbus2influx delivers, mirrored raw (on the reference installation the BX's unused inputs: 999.9, full scale, 0) |
@@ -371,6 +374,25 @@ impl Metrics {
             q.push(sample);
         }
         cvar.notify_one();
+    }
+
+    /// The queue as metrics series: waiting, sent, dropped (the push
+    /// reports on itself; the numbers are from before this sample).
+    #[must_use]
+    pub fn series(&self) -> Vec<(&'static str, f64)> {
+        let (lock, _) = &*self.shared;
+        lock.lock().map_or_else(
+            |_| Vec::new(),
+            |q| {
+                #[allow(clippy::cast_precision_loss)]
+                let v = vec![
+                    ("metrics_waiting", q.samples.len() as f64),
+                    ("metrics_sent_total", q.sent as f64),
+                    ("metrics_dropped_total", q.dropped as f64),
+                ];
+                v
+            },
+        )
     }
 
     /// For the status line: waiting, sent, dropped, last error.

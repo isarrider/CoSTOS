@@ -513,12 +513,14 @@ fn run(o: &Options) -> Result<(), String> {
         vbus::DEFAULT_MAP
     };
 
+    let started = std::time::Instant::now();
     for i in 0..total {
         if stop.load(Ordering::Relaxed) {
             eprintln!("stop requested: saving counters");
             break;
         }
         let tick = backend.tick();
+        let cycle_start = std::time::Instant::now();
         let raw = backend.read();
         let (next, out) = costos_cycle::step(&config, state, tick.now, tick.time_of_day, &raw);
         state = next;
@@ -575,6 +577,14 @@ fn run(o: &Options) -> Result<(), String> {
                     if let Some(cmp) = &comparison {
                         d.extend(cmp.day.series());
                     }
+                    // Health: of the daemon, the source and the push.
+                    d.push(("uptime_seconds", started.elapsed().as_secs_f64()));
+                    d.push(("cycle_ms", cycle_start.elapsed().as_secs_f64() * 1000.0));
+                    if let Some(late) = backend.lateness() {
+                        d.push(("tick_late_ms", late.as_secs_f64() * 1000.0));
+                    }
+                    d.extend(backend.health());
+                    d.extend(m.series());
                     d
                 },
                 class,

@@ -166,6 +166,14 @@ pub fn parse_passthrough(body: Option<&str>, used: &[u8], base: &Snapshot) -> Ve
     out
 }
 
+/// Age of the data in an endpoint body (its `time` field), seconds.
+#[must_use]
+pub fn data_age(body: &str, now: jiff::Timestamp) -> Option<f64> {
+    let v: Value = serde_json::from_str(body).ok()?;
+    let t: jiff::Timestamp = v.get("time")?.as_str()?.parse().ok()?;
+    Some(now.duration_since(t).as_secs_f64())
+}
+
 /// One answer of the endpoint, already turned into readings.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Snapshot {
@@ -288,6 +296,8 @@ pub struct Vbus2Influx {
     extra: ExtraMap,
     extra_last: [Option<Reading>; 3],
     passthrough_last: Vec<(String, f64)>,
+    age_last: Option<f64>,
+    late: Duration,
     duty: Duty,
     failures: u64,
 }
@@ -322,6 +332,8 @@ impl Vbus2Influx {
             extra,
             extra_last: [None; 3],
             passthrough_last: Vec::new(),
+            age_last: None,
+            late: Duration::ZERO,
             duty: Duty::OFF,
             failures: 0,
         }
@@ -339,6 +351,7 @@ impl Backend for Vbus2Influx {
         // request's own time). After a long stall (suspend, debugger) the
         // schedule restarts instead of racing to catch up.
         let now = Instant::now();
+        self.late = now.saturating_duration_since(self.next);
         if self.next > now {
             thread::sleep(self.next.saturating_duration_since(now));
         } else if now.saturating_duration_since(self.next) > Duration::from_secs(5) {
@@ -377,6 +390,9 @@ impl Backend for Vbus2Influx {
             },
         };
         self.extra_last = parse_extra(body.as_deref(), self.extra, &snap);
+        self.age_last = body
+            .as_deref()
+            .and_then(|b| data_age(b, jiff::Timestamp::now()));
         let used: Vec<u8> = self
             .map
             .iter()
@@ -407,6 +423,19 @@ impl Backend for Vbus2Influx {
 
     fn passthrough(&self) -> &[(String, f64)] {
         &self.passthrough_last
+    }
+
+    fn lateness(&self) -> Option<Duration> {
+        Some(self.late)
+    }
+
+    fn health(&self) -> Vec<(&'static str, f64)> {
+        #[allow(clippy::cast_precision_loss)]
+        let mut v = vec![("vbus_unusable_seconds_total", self.failures as f64)];
+        if let Some(a) = self.age_last {
+            v.push(("vbus_data_age_seconds", a));
+        }
+        v
     }
 
     fn status(&self) -> String {
@@ -549,6 +578,13 @@ mod tests {
         let old = body("2026-11-29T11:00:00Z", 55.0, 0.0, 0.0);
         let base = parse(&old, DEFAULT_MAP, now(), st);
         assert!(parse_passthrough(Some(&old), &[1], &base).is_empty());
+    }
+
+    #[test]
+    fn age() {
+        let a = data_age(&body("2026-11-29T11:59:50Z", 1.0, 0.0, 0.0), now()).unwrap();
+        assert!((a - 10.0).abs() < 1e-9);
+        assert!(data_age("{}", now()).is_none());
     }
 
     #[test]
