@@ -834,7 +834,8 @@ From its ESPHome configuration (`Software/hardware/interval.yaml` and friends):
 | Settings | Strict JSON document (`format` 1; °C, K, s, `"HH:MM"`; unknown or missing fields rejected), validated by the control crates' own checks before use; [`reference.json`](../crates/costos-config/reference.json) is the reference installation | Live apply at a cycle boundary, schema metadata (names, help texts) for the web interface, migrations when `format` changes |
 | Revisions | `settings/rev-NNNNNN.json`, each with number, time and note; written atomically (temp file, fsync, rename, directory fsync); only valid documents are saved; restore saves an old revision as a new one; the newest 50 are kept; loading falls back past damaged revisions and reports them | Author, draft → review → apply, concurrent-edit check (7.3) |
 | First start | Simulator: the reference installation is saved as revision 1. If revisions exist but none is usable, the daemon refuses to start rather than replacing them | Hardware: outputs off and the setup wizard (7.2) |
-| Counters | `counters.json` (shadow mode: `counters-shadow.json`, so the would-be counting never mixes with the real one), atomic, every 10 min, at the end and on SIGTERM/SIGINT; a damaged file stops the start, so the statistics are never silently reset | Latched alarms persisted with them |
+| Counters | `counters.json` (shadow mode: `counters-shadow.json`, so the would-be counting never mixes with the real one), atomic, every 10 min, at the end and on SIGTERM/SIGINT; a damaged file stops the start, so the statistics are never silently reset | — |
+| Latched alarms | `alarms.json` (shadow mode: `alarms-shadow.json`): no circulation with its failure count, ΔT too high, night circulation and the pump inhibit, plus when saved. Written atomically **whenever they change** (rare, so no SD wear; a power cut right after an inhibit cannot lose it), loaded at the start so an inhibited pump stays off from the first second instead of getting three fresh starts. A damaged file stops the start (an inhibit is never silently lifted). `--acknowledge-alarms` clears them, logged. The sensor alarm is not latched (it clears by itself), and the run timers start fresh | Acknowledging from the web interface (7) |
 | Logging | Status line every N seconds; every change of the supervisor's interventions and of the alarms logged; in shadow mode every difference to the BX (start with reason, end with length) and the agreement per day | `tracing` to journald |
 | Metrics | Every second to VictoriaMetrics, `costos_*` series, memory queue (6.5) | Disk buffer, clock check |
 | Stopping | SIGTERM (`docker stop`, systemd) or SIGINT ends the loop after the current second, saves the counters and prints the summary | — |
@@ -1791,8 +1792,14 @@ vbus2influx on `localhost`; otherwise give its address, e.g.
 `--shadow http://192.168.1.20:11110/`, or its container name on a shared
 Docker network. Without arguments the image runs one simulated day.
 
+**After a "no circulation" inhibit** (the pump stays off across restarts
+until acknowledged): fix the cause, then start the container once more
+with the same arguments plus `--acknowledge-alarms`, e.g. `docker run
+--rm -v costos-data:/data ghcr.io/isarrider/costos --shadow URL
+--acknowledge-alarms --seconds 1`, and start the normal container again.
+
 **`/data` must be mounted** (`-v host-dir:/data`): it holds the settings
-revisions and the counters. The image declares no `VOLUME` on purpose, so
+revisions, the counters and the latched alarms. The image declares no `VOLUME` on purpose, so
 Docker never puts the state into an anonymous volume that is lost on the
 next `docker rm`.
 
@@ -1935,7 +1942,7 @@ sessions. 🔴 blocks other work, 🟡 needed, 🟢 nice to have.
 | S10 | Recalibrate the yield model and rerun 8.2 | Give `tools/sim/yield_sim.py` the same calibration as `costos-sim` (collector sensor 8 K low, coil surroundings 7 K colder than S2, 90 % of the data sheet), check it against the recording's monthly store balance, rerun the ΔTset, minimum-speed and other sweeps and redraw the charts. The rankings may move towards a lower ΔTset and a higher minimum speed (8.4) | — | 1 session | 🟡 |
 | D1 | ~~`AGENTS.md` / `GEMINI.md`~~ | **Done**: both point AI tools to CONTRIBUTING.md | — | — | 🟢 |
 | M1 | Live settings in `costosd` | Apply a new revision at a cycle boundary without a restart; draft → review → apply with diff and author (7.3) | — | 1 session | 🟡 |
-| M2 | Persist the latched alarms | Save them with the counters, so a restart keeps "no circulation" and its inhibit (the simulation already models it that way) | — | small | 🟡 |
+| M2 | ~~Persist the latched alarms~~ | **Done**: `alarms.json` beside the counters, written when the latched state changes, restored at the start (the inhibit holds from the first second), `--acknowledge-alarms` (6.3). Tested: an inhibited pump stays off a whole sunny simulated day after a restart. Open: acknowledging from the web interface | — | — | 🟢 |
 | M3 | Runtime around the loop | *Done*: SIGTERM saves the counters, Docker image (6.3), metrics push with a memory queue (6.5). Open: disk buffer for the metrics, holding samples until NTP sync, `tracing` to journald, systemd unit for the native install | — | 1 session | 🟡 |
 | M4 | Hardware backend | `costos-hal` traits and the Linux implementation, the watchdog heartbeat (milestone 3) | H1 for the PT edition | large | 🔴 for shadow mode |
 | S11 | Optional two-point calibration per channel | Gain and offset per channel in the settings document (`costos-config`), applied in `costos-cycle` before the offset; the web interface guides through it (connect 1000 Ω, confirm, connect about 1400 Ω, confirm). Recommended at least for S4/S5 (HAT D27, 4.1) | H1, web interface | small | 🟡 |
