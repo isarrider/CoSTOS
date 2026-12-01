@@ -16,6 +16,7 @@
   --alarm: #c62828;
   --safety: #ef6c00;
   --panel: #2b3a55;
+  --heat: #8e24aa;
   color-scheme: light dark;
 }
 
@@ -31,6 +32,7 @@
     --cold: #64b5f6;
     --fault: #6b7280;
     --panel: #8fa3c7;
+    --heat: #ce93d8;
   }
 }
 
@@ -79,10 +81,10 @@ main { padding: 0.75rem; max-width: 1100px; margin: 0 auto; }
   .card.wide { grid-column: 1 / -1; }
 }
 
-/* Desktop: diagram on the left, the cards stacked on the right. */
+/* Desktop: the diagram across the whole width (it is wide: heating
+   circuit, store, solar loop), the cards in one row below. */
 @media (min-width: 1000px) {
-  .layout { grid-template-columns: minmax(0, 2.2fr) minmax(0, 1fr); align-items: start; }
-  .card.wide { grid-column: 1; grid-row: 1 / span 4; }
+  .layout { grid-template-columns: repeat(4, minmax(0, 1fr)); align-items: start; }
 }
 
 .card {
@@ -142,6 +144,12 @@ svg.diagram .warn { fill: var(--safety); font-weight: 600; }
 
 .store .vessel { stroke: var(--ink); stroke-width: 2; opacity: 0.85; }
 .store .coil { fill: none; stroke: var(--hot); stroke-width: 2.5; opacity: 0.7; }
+.store .coil.upper { stroke: var(--heat); }
+
+/* Heating circuit: measured only, so no flow animation. */
+.pipe.warm { stroke: var(--heat); stroke-width: 4; opacity: 0.85; }
+.pipe.cool { stroke: var(--cold); stroke-width: 4; opacity: 0.6; }
+.unit rect { fill: var(--card); stroke: var(--muted); stroke-width: 1.5; }
 
 .pump circle { fill: var(--card); stroke: var(--muted); stroke-width: 2.5; }
 .pump path { fill: var(--muted); }

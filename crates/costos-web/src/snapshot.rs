@@ -105,6 +105,9 @@ pub struct Snapshot {
     pub mode: Mode,
     /// S1 collector, S2 store bottom, S3 store top, S4 flow, S5 return.
     pub sensors: [Sensor; 5],
+    /// Measured only: S6 heat pump → store, S7 store → house, S8 house
+    /// return (not configured where there are none, e.g. the simulator).
+    pub extra: [Sensor; 3],
     /// The pump.
     pub pump: Pump,
     /// Control states.
@@ -145,6 +148,11 @@ impl Snapshot {
                 s("S3", "store top", Some(55.0)),
                 s("S4", "flow", Some(58.1)),
                 s("S5", "return", Some(39.6)),
+            ],
+            extra: [
+                s("S6", "to store", Some(35.2)),
+                s("S7", "to house", Some(38.9)),
+                s("S8", "house return", Some(29.4)),
             ],
             pump: Pump {
                 percent: 42,

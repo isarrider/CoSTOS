@@ -61,6 +61,10 @@ pub trait Backend {
     fn reference(&self) -> Option<Reference> {
         None
     }
+    /// Measured-only sensors S6..S8 (shown, never used by the control).
+    fn extra(&self) -> [Option<Reading>; 3] {
+        [None, None, None]
+    }
 }
 
 /// A temperature as a reading. The model always has a value; a NaN (which

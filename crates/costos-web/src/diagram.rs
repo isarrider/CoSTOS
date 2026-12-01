@@ -3,17 +3,21 @@
 //! **Layout** (first version: the reference installation, fixed):
 //!
 //! ```text
-//!                                  ┌── flow ── collector ●S1
-//!  S3 (1270 mm) → ┌────────┐      │          ╱▔▔▔▔▔▔▔╱
-//!  S2 (560 mm)  → │ ~coil~ │◄(S4)─┘         ╱_______╱
-//!                 │ ~coil~ │                    ▲
-//!                 │        │──(S5)───(pump)►────┘ return
-//!                 └────────┘
+//!  House ◄──┐                                ┌── flow ── collector ●S1
+//!   │  (S7) └──── ┌────────┐ upper coil       │          ╱▔▔▔▔▔▔▔╱
+//!  (S8)    ┌────► │ ~~~~~~ │ (heat pump)      │         ╱_______╱
+//!   │  (S6)│      │ ~coil~ │◄────(S4)─────────┘             ▲
+//!  Heat pump      │ ~coil~ │ lower coil (solar)             │
+//!                 │        │─────(S5)───────(pump)►─────────┘ return
+//!                 └────────┘   S3, S2 at their heights
 //! ```
 //!
-//! The store stands on the left, the collector on the right, so the pump
-//! on the return points the way the fluid goes: from the store towards
-//! the collector.
+//! Heating circuit on the left (heat pump → S6 → upper coil → S7 →
+//! house → S8 → heat pump), the store in the middle with both coils, the
+//! solar loop on the right, so the solar pump points the way the fluid
+//! goes, from the store towards the collector. The heating circuit is only
+//! measured (S6–S8), so it is drawn without flow animation; its sensors
+//! show "–" where they aren't available (the simulator has none).
 //!
 //! The store is drawn to scale (1845 mm high, Ø 790 mm, solar coil
 //! 300–810 mm, sensors at their sleeves, installation.md); later the
@@ -41,9 +45,13 @@ const S2_MM: f64 = 560.0;
 const S3_MM: f64 = 1270.0;
 const COIL_TOP_MM: f64 = 810.0;
 const COIL_BOTTOM_MM: f64 = 300.0;
+/// Upper coil (heat pump / heating water): in at the bottom connection,
+/// out at the top one.
+const UPPER_IN_MM: f64 = 1060.0;
+const UPPER_OUT_MM: f64 = 1380.0;
 
 /// Store drawing: x, width, top and bottom in SVG units.
-const ST_X: f64 = 150.0;
+const ST_X: f64 = 400.0;
 const ST_W: f64 = 130.0;
 const ST_TOP: f64 = 50.0;
 const ST_BOTTOM: f64 = 350.0;
@@ -116,36 +124,58 @@ fn sensor(s: &Sensor, dot: (f64, f64), badge: (f64, f64)) -> Markup {
     }
 }
 
+/// A zigzag coil inside the store, entering and leaving on side `x0`
+/// (the vessel edge) between heights `y_a` (where the fluid comes in) and
+/// `y_b` (where it leaves).
+fn coil(x0: f64, inward: f64, y_a: f64, y_b: f64, turns: u32) -> String {
+    let far = x0 + inward * (ST_W - 14.0);
+    let near = x0 + inward * 14.0;
+    let mut d = format!("M{x0} {y_a:.1}");
+    for i in 1..=turns {
+        let y = y_a + (y_b - y_a) * f64::from(i) / f64::from(turns);
+        let x = if i % 2 == 1 { far } else { near };
+        d.push_str(&format!(" L{x:.1} {y:.1}"));
+    }
+    d.push_str(&format!(" L{x0} {y_b:.1}"));
+    d
+}
+
+/// A labelled box (heat pump, house).
+fn unit(class: &str, x: f64, y: f64, label: &str) -> Markup {
+    html! {
+        g class=(format!("unit {class}")) {
+            rect x=(x) y=(y) width="110" height="50" rx="8" {}
+            text class="name" x=(x + 55.0) y=(y + 30.0) text-anchor="middle" { (label) }
+        }
+    }
+}
+
 /// The diagram for one snapshot.
 #[must_use]
 pub fn render(snap: &Snapshot) -> Markup {
     let [s1, s2, s3, s4, s5] = &snap.sensors;
+    let [s6, s7, s8] = &snap.extra;
     let running = snap.pump.percent > 0;
     let run = if running { " run" } else { "" };
+    let st_r = ST_X + ST_W;
     let (y_in, y_out) = (y_of(COIL_TOP_MM), y_of(COIL_BOTTOM_MM));
+    let (y_hp_in, y_hp_out) = (y_of(UPPER_IN_MM), y_of(UPPER_OUT_MM));
     let (y_s2, y_s3) = (y_of(S2_MM), y_of(S3_MM));
     let off = |y: f64| (y - ST_TOP) / (ST_BOTTOM - ST_TOP);
 
-    // Solar coil: zigzag from the inlet (top, right side, where the pipes
-    // come in) down to the outlet.
-    let st_r = ST_X + ST_W;
-    let mut coil = format!("M{st_r} {y_in:.1}");
-    let turns = 7;
-    for i in 1..=turns {
-        let y = y_in + (y_out - y_in) * f64::from(i) / f64::from(turns);
-        let x = if i % 2 == 1 { ST_X + 14.0 } else { st_r - 14.0 };
-        coil.push_str(&format!(" L{x:.1} {y:.1}"));
-    }
-    coil.push_str(&format!(" L{st_r} {y_out:.1}"));
-
-    // Flow: collector outlet (top left of the panel) → store coil inlet.
-    let flow = format!("M470 50 H435 V{y_in:.1} H{st_r}");
-    // Return: coil outlet → pump → collector inlet (bottom right).
-    let ret = format!("M{st_r} {y_out:.1} H610 V110");
+    // Solar (right): collector outlet → flow → lower coil inlet (810 mm);
+    // coil outlet (300 mm) → return → pump → collector inlet.
+    let flow = format!("M720 50 H690 V{y_in:.1} H{st_r}");
+    let ret = format!("M{st_r} {y_out:.1} H860 V110");
+    // Heating (left): heat pump → S6 → upper coil inlet (1060 mm); coil
+    // outlet (1380 mm) → S7 → house → S8 → back to the heat pump.
+    let to_store = format!("M130 275 H250 V{y_hp_in:.1} H{ST_X}");
+    let to_house = format!("M{ST_X} {y_hp_out:.1} H250 V45 H130");
+    let house_return = "M75 70 V250";
 
     html! {
-        svg class="diagram" viewBox="0 -12 690 392" role="img"
-            aria-label="Solar loop: collector, pipes, pump and store with live temperatures" {
+        svg class="diagram" viewBox="0 -12 960 392" role="img"
+            aria-label="Solar loop and heating circuit: collector, heat pump, house, pipes, pump and store with live temperatures" {
             defs {
                 linearGradient id="store-fill" x1="0" y1="0" x2="0" y2="1" {
                     stop offset="0" stop-color=(colour(s3.celsius)) {}
@@ -154,23 +184,33 @@ pub fn render(snap: &Snapshot) -> Markup {
                     stop offset="1" stop-color=(colour(s2.celsius)) {}
                 }
             }
+            // Heating circuit: drawn for orientation; S6–S8 are only
+            // measured, nothing in it is controlled (installation.md).
+            g class="heating" {
+                path class="pipe warm" d=(to_store) {}
+                path class="pipe warm" d=(to_house) {}
+                path class="pipe cool" d=(house_return) {}
+                (unit("house", 20.0, 20.0, "House"))
+                (unit("heat-pump", 20.0, 250.0, "Heat pump"))
+            }
             // Collector: a tilted panel of tubes.
             g class="collector" {
-                path class="panel" d="M470 40 H650 L630 110 H450 Z" {}
+                path class="panel" d="M720 40 H900 L880 110 H700 Z" {}
                 @for i in 0..8 {
-                    @let x = 480.0 + 20.0 * f64::from(i);
+                    @let x = 730.0 + 20.0 * f64::from(i);
                     path class="tube" d=(format!("M{x} 44 L{:.1} 106", x - 18.0)) {}
                 }
-                text class="name" x="540" y="132" text-anchor="middle" { "Collector" }
+                text class="name" x="790" y="132" text-anchor="middle" { "Collector" }
             }
-            // Pipes, with moving dashes while the pump runs.
+            // Solar pipes, with moving dashes while the pump runs.
             path class=(format!("pipe hot{run}")) d=(flow) {}
             path class=(format!("pipe cold{run}")) d=(ret) {}
-            // Store, to scale, with its stratification.
+            // Store, to scale, with its stratification and both coils.
             g class="store" {
                 rect class="vessel" x=(ST_X) y=(ST_TOP) width=(ST_W) height=(ST_BOTTOM - ST_TOP)
                     rx="28" fill="url(#store-fill)" {}
-                path class="coil" d=(coil) {}
+                path class="coil upper" d=(coil(ST_X, 1.0, y_hp_in, y_hp_out, 5)) {}
+                path class="coil" d=(coil(st_r, -1.0, y_in, y_out, 7)) {}
                 text class="name" x=(ST_X + ST_W / 2.0) y=(ST_BOTTOM + 22.0) text-anchor="middle" { "Store 800 l" }
                 @if snap.control.store_max_reached {
                     text class="warn" x=(ST_X + ST_W / 2.0) y=(ST_TOP - 10.0) text-anchor="middle" {
@@ -178,26 +218,30 @@ pub fn render(snap: &Snapshot) -> Markup {
                     }
                 }
             }
-            // Pump on the return.
+            // Solar pump on the return, pointing the way the fluid goes.
             g class=(if running { "pump on" } else { "pump" }) {
                 title { "Solar pump: " (snap.pump.percent) " %" }
-                circle cx="500" cy=(y_out) r="16" {}
-                path d=(format!("M493 {:.1} L510 {y_out:.1} L493 {:.1} Z", y_out - 9.0, y_out + 9.0)) {}
-                text class="val" x="500" y=(y_out + 40.0) text-anchor="middle" {
+                circle cx="760" cy=(y_out) r="16" {}
+                path d=(format!("M753 {:.1} L770 {y_out:.1} L753 {:.1} Z", y_out - 9.0, y_out + 9.0)) {}
+                text class="val" x="760" y=(y_out + 40.0) text-anchor="middle" {
                     @if running { (snap.pump.percent) " %" } @else { "off" }
                 }
             }
-            // Sensors.
-            (sensor(s1, (470.0, 50.0), (330.0, -2.0)))
-            // S4 and S5 sit at the store (installation.md), so they are
-            // drawn just in front of the coil's inlet and outlet, one above
-            // the other.
-            (sensor(s4, (st_r + 22.0, y_in), (st_r + 22.0, y_in - 52.0)))
+            // Solar sensors: S1 at the collector outlet, S4/S5 at the
+            // lower coil's connections.
+            (sensor(s1, (720.0, 50.0), (580.0, -2.0)))
+            (sensor(s4, (st_r + 22.0, y_in), (st_r + 22.0, y_in - 48.0)))
             (sensor(s5, (st_r + 22.0, y_out), (st_r + 22.0, y_out + 10.0)))
-            // S2 and S3 sit in the left-hand sleeves (installation.md).
-            (sensor(s2, (ST_X + 10.0, y_s2), (ST_X - 130.0, y_s2 - 22.0)))
-            (sensor(s3, (ST_X + 10.0, y_s3), (ST_X - 130.0, y_s3 - 22.0)))
-            text class="clock" x="684" y="376" text-anchor="end" { (snap.time) }
+            // Store sensors (left-hand sleeves; badges on the right, where
+            // there is room between the solar connections).
+            (sensor(s3, (st_r - 12.0, y_s3), (st_r + 22.0, y_s3 - 30.0)))
+            (sensor(s2, (st_r - 12.0, y_s2), (st_r + 22.0, y_s2 - 22.0)))
+            // Heating sensors: S6 before the upper coil, S7 after it, S8
+            // on the way back from the house.
+            (sensor(s6, (250.0, 225.0), (262.0, 203.0)))
+            (sensor(s7, (250.0, 90.0), (262.0, 68.0)))
+            (sensor(s8, (75.0, 160.0), (87.0, 138.0)))
+            text class="clock" x="954" y="376" text-anchor="end" { (snap.time) }
         }
     }
 }

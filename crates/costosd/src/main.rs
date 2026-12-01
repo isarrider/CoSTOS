@@ -78,6 +78,7 @@ struct Options {
     /// Shadow mode: vbus2influx endpoint; `None` = simulator.
     vbus: Option<String>,
     vbus_map: vbus::SensorMap,
+    vbus_extra: vbus::ExtraMap,
     vbus_stale: u64,
     /// Stop after this many control seconds (vbus: otherwise runs until
     /// stopped).
@@ -113,6 +114,8 @@ shadow mode (the BX Plus controls, CoSTOS only decides):
                        switched)
   --vbus-sensors LIST  vbus2influx temperature_NN for S1..S5, 0 = none
                        (default 1,2,3,4,5)
+  --vbus-extra LIST    temperature_NN for S6..S8, measured only and shown in
+                       the web interface, 0 = none (default 6,7,8)
   --vbus-stale S       data older than S seconds counts as a sensor fault
                        (default 60)
   --seconds N          stop after N control seconds (default: run until
@@ -155,6 +158,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String>
         store: (40.0, 45.0),
         vbus: None,
         vbus_map: vbus::DEFAULT_MAP,
+        vbus_extra: vbus::DEFAULT_EXTRA,
         vbus_stale: 60,
         seconds: None,
         settings_cmd: None,
@@ -203,6 +207,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String>
             }
             "--shadow" => o.vbus = Some(shadow_url(&value("--shadow")?)?),
             "--vbus-sensors" => o.vbus_map = vbus::parse_map(&value("--vbus-sensors")?)?,
+            "--vbus-extra" => o.vbus_extra = vbus::parse_extra_map(&value("--vbus-extra")?)?,
             "--vbus-stale" => {
                 o.vbus_stale = value("--vbus-stale")?
                     .parse()
@@ -442,6 +447,7 @@ fn run(o: &Options) -> Result<(), String> {
             let b = vbus::Vbus2Influx::new(
                 url.clone(),
                 o.vbus_map,
+                o.vbus_extra,
                 Duration::from_secs(o.vbus_stale),
                 zone,
             );
@@ -508,6 +514,7 @@ fn run(o: &Options) -> Result<(), String> {
                     settings: &settings_label,
                     metrics: metrics.as_ref().map(metrics::Metrics::status),
                     shadow: comparison.as_ref().map(|c| (backend.reference(), &c.day)),
+                    extra: backend.extra(),
                 },
             ));
         }

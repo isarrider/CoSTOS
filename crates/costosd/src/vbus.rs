@@ -76,6 +76,58 @@ pub fn parse_map(s: &str) -> Result<SensorMap, String> {
     Ok(map)
 }
 
+/// Field numbers of S6..S8 (measured only, for display); 0 = none.
+pub type ExtraMap = [u8; 3];
+
+/// The reference installation: S6..S8 are `temperature_06`..`_08`
+/// (heating circuit, installation.md).
+pub const DEFAULT_EXTRA: ExtraMap = [6, 7, 8];
+
+/// Parses `--vbus-extra`: three field numbers for S6..S8, `0` for none.
+pub fn parse_extra_map(s: &str) -> Result<ExtraMap, String> {
+    let parts: Vec<&str> = s.split(',').map(str::trim).collect();
+    if parts.len() != 3 {
+        return Err("--vbus-extra: three numbers, S6..S8, e.g. 6,7,8 (0 = none)".into());
+    }
+    let mut map = [0_u8; 3];
+    for (slot, p) in map.iter_mut().zip(&parts) {
+        *slot = p.parse().map_err(|e| format!("--vbus-extra: {p}: {e}"))?;
+        if *slot > 12 {
+            return Err(format!(
+                "--vbus-extra: {p}: vbus2influx has temperature_01..12"
+            ));
+        }
+    }
+    Ok(map)
+}
+
+/// S6..S8 from the same endpoint body. They are only shown, never used by
+/// the control. If the whole answer was unusable (endpoint down, stale,
+/// placeholder), they get the same fault as S1.
+#[must_use]
+pub fn parse_extra(body: Option<&str>, extra: ExtraMap, base: &Snapshot) -> [Option<Reading>; 3] {
+    let whole = matches!(
+        base.readings.collector,
+        Err(SensorFault::ReadError | SensorFault::Stale)
+    ) && base.readings.collector == base.readings.store_bottom;
+    let obj = body.and_then(|b| match serde_json::from_str::<Value>(b) {
+        Ok(Value::Object(o)) => Some(o),
+        _ => None,
+    });
+    extra.map(|n| {
+        if n == 0 {
+            return None;
+        }
+        if whole {
+            return Some(base.readings.collector);
+        }
+        Some(
+            obj.as_ref()
+                .map_or(Err(SensorFault::ReadError), |o| field(o, n)),
+        )
+    })
+}
+
 /// One answer of the endpoint, already turned into readings.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Snapshot {
@@ -195,6 +247,8 @@ pub struct Vbus2Influx {
     next: Instant,
     t: u64,
     last: Option<Reference>,
+    extra: ExtraMap,
+    extra_last: [Option<Reading>; 3],
     duty: Duty,
     failures: u64,
 }
@@ -203,7 +257,13 @@ impl Vbus2Influx {
     /// `url` e.g. `http://localhost:11110/`. The local time of day (for the
     /// anti-seize window and the night check) comes from `zone`.
     #[must_use]
-    pub fn new(url: String, map: SensorMap, stale: Duration, zone: jiff::tz::TimeZone) -> Self {
+    pub fn new(
+        url: String,
+        map: SensorMap,
+        extra: ExtraMap,
+        stale: Duration,
+        zone: jiff::tz::TimeZone,
+    ) -> Self {
         // Short timeout: a hanging request must not stall the control second.
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_millis(800)))
@@ -220,6 +280,8 @@ impl Vbus2Influx {
             next: now,
             t: 0,
             last: None,
+            extra,
+            extra_last: [None; 3],
             duty: Duty::OFF,
             failures: 0,
         }
@@ -266,13 +328,15 @@ impl Backend for Vbus2Influx {
     }
 
     fn read(&mut self) -> Readings {
-        let snap = match self.fetch() {
-            Some(body) => parse(&body, self.map, jiff::Timestamp::now(), self.stale),
+        let body = self.fetch();
+        let snap = match &body {
+            Some(body) => parse(body, self.map, jiff::Timestamp::now(), self.stale),
             None => Snapshot {
                 readings: all(SensorFault::ReadError, self.map),
                 reference: None,
             },
         };
+        self.extra_last = parse_extra(body.as_deref(), self.extra, &snap);
         if snap.reference.is_none() {
             self.failures = self.failures.saturating_add(1);
         }
@@ -287,6 +351,10 @@ impl Backend for Vbus2Influx {
 
     fn reference(&self) -> Option<Reference> {
         self.last
+    }
+
+    fn extra(&self) -> [Option<Reading>; 3] {
+        self.extra_last
     }
 
     fn status(&self) -> String {
@@ -384,6 +452,25 @@ mod tests {
     }
 
     #[test]
+    fn extra_sensors() {
+        let st = Duration::from_secs(60);
+        let b = body(NOW, 55.0, 0.0, 0.0)
+            .replace(r#""temperature_07":0.0"#, r#""temperature_07":38.5"#);
+        let base = parse(&b, DEFAULT_MAP, now(), st);
+        let e = parse_extra(Some(&b), DEFAULT_EXTRA, &base);
+        assert!((c(e[1].unwrap()) - 38.5).abs() < 1e-4);
+        let e = parse_extra(Some(&b), [6, 0, 13], &base);
+        assert_eq!((e[1], e[2]), (None, Some(Err(SensorFault::Missing))));
+        // Whole answer stale: S6..S8 stale too.
+        let old = body("2026-11-29T11:00:00Z", 55.0, 0.0, 0.0);
+        let base = parse(&old, DEFAULT_MAP, now(), st);
+        let e = parse_extra(Some(&old), DEFAULT_EXTRA, &base);
+        assert_eq!(e[0], Some(Err(SensorFault::Stale)));
+        assert_eq!(parse_extra_map("6,7,8").unwrap(), DEFAULT_EXTRA);
+        assert!(parse_extra_map("6,7").is_err());
+    }
+
+    #[test]
     fn sensor_map() {
         assert_eq!(parse_map("1,2,3,4,5").unwrap(), DEFAULT_MAP);
         assert_eq!(parse_map("1, 2, 0, 0, 0").unwrap(), [1, 2, 0, 0, 0]);
@@ -412,6 +499,7 @@ mod tests {
         let mut b = Vbus2Influx::new(
             format!("http://{addr}/"),
             DEFAULT_MAP,
+            DEFAULT_EXTRA,
             Duration::from_secs(60),
             jiff::tz::TimeZone::UTC,
         );

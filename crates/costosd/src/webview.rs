@@ -24,6 +24,8 @@ pub struct Context<'a> {
     pub metrics: Option<String>,
     /// Shadow mode: the BX's decision this second and today's totals.
     pub shadow: Option<(Option<Reference>, &'a Totals)>,
+    /// S6..S8, measured only.
+    pub extra: [Option<Reading>; 3],
 }
 
 fn sensor(label: &'static str, role: &'static str, r: Option<Reading>) -> Sensor {
@@ -108,6 +110,14 @@ pub fn snapshot(out: &CycleOutput, ctx: Context<'_>) -> Snapshot {
             sensor("S4", "flow", r.flow),
             sensor("S5", "return", r.ret),
         ],
+        extra: {
+            let [e6, e7, e8] = ctx.extra;
+            [
+                sensor("S6", "to store", e6),
+                sensor("S7", "to house", e7),
+                sensor("S8", "house return", e8),
+            ]
+        },
         pump: Pump {
             percent: out.duty.percent(),
             requested_percent: out.solar.requested.percent(),
@@ -163,6 +173,7 @@ mod tests {
                 settings: "revision 1",
                 metrics: None,
                 shadow: Some((None, &day)),
+                extra: [Some(Ok(Celsius::from_const(35.0))), None, None],
             },
         );
         assert_eq!(s.sensors[0].celsius, Some(60.0));
@@ -170,5 +181,7 @@ mod tests {
         assert!(!s.sensors[4].configured);
         assert!(s.alarms.iter().any(|a| a.starts_with("sensor fault")));
         assert_eq!(s.shadow.unwrap().class, "NoReference");
+        assert_eq!(s.extra[0].celsius, Some(35.0));
+        assert!(!s.extra[1].configured);
     }
 }
