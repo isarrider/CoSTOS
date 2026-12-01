@@ -423,6 +423,43 @@ fn dead_pump_is_found_at_the_first_start_and_inhibited() {
     );
 }
 
+/// A warm store in the morning, a weak collector, the S1 offset in use:
+/// the false alarm the daemon's simulator showed on 1 Dec 2026. The store bottom is near 46 °C,
+/// the collector only 4–5 K above it, the pump at its 30 % minimum; the hot
+/// fluid needs over 7 minutes through the 25 m pipe, and the collector
+/// settles instead of cooling by 3 K. The flow sensor at the store warms
+/// steadily, though: that is circulation. No "no circulation" alarm, no
+/// inhibit, all day.
+#[test]
+fn warm_store_morning_raises_no_false_alarm() {
+    // The day of the daemon's simulator (16 July, 13–25 °C, clear).
+    let day = Day {
+        day_of_year: 196,
+        utc_offset: 2.0,
+        t_min: 13.0,
+        t_max: 25.0,
+        clouds: Clouds::Clear,
+    };
+    for store in [(40.0, 62.0), (46.0, 62.0), (50.0, 62.0)] {
+        let mut s = Scenario::summer_day();
+        s.day = day;
+        s.store_start = store;
+        // As the daemon runs it: S1 corrected by +8 K (8.4), so the pump
+        // starts at a real ΔT of 5 K, not at 13 K as the BX does.
+        s.offsets.collector = costos_core::Kelvin::from_const(8.0);
+        let r = run(&s);
+        assert!(
+            r.first_alarm(|a| a.no_circulation).is_none(),
+            "store {store:?}: false alarm at {:?} s",
+            r.first_alarm(|a| a.no_circulation)
+        );
+        assert!(
+            r.samples.iter().all(|x| !x.inhibit),
+            "store {store:?}: inhibited"
+        );
+    }
+}
+
 /// The daemon restarts at 14:00 in normal operation: the pump is back
 /// within seconds (kick start), no protection trips.
 #[test]
