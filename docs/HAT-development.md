@@ -490,7 +490,7 @@ ngspice with Gemini's own netlist (29 Nov 2026):
 | Reference resistors | Gemini had moved them to 1 % to save the last fee part | Back to 0.1 % (D27; Gemini restored all seven, €2.80 per order) | 🟢 |
 | Shared first wire (8 channels) | A short on any one sensor's first wire corrupts all eight readings | One series transistor per channel (D28) | 🟢 decided |
 | Protection | 100 nF on every wire, 2 × 100 Ω, clamp diodes; ESD (8 kV, 150 pF) ends near 12 V. The roof cable is about 25 m one way (about 3 m outdoors), not "3 m". 24 V on a return wire burns the 2 × 100 Ω open (acting as a fuse) | TVS footprints, not populated (D29); external SP10 for the collector line | 🟢 decided |
-| Header | Plain 11 mm female header instead of the stacking header (D16) | Fine for now: shadow mode starts without a HAT (D11). Check the height against a Pi 5 Active Cooler | 🟡 |
+| Header | Plain 11 mm female header instead of the stacking header (D16) | Fine for now: shadow mode starts without a HAT (D11). The reference installation uses a **passive** cooler, so the 11 mm header is enough (decided 1 Dec 2026); an Active Cooler would need the height checked | 🟢 |
 
 **Check of Gemini's upload of 1 Dec 2026** (branch `CoSTOS_Hats_2026_12_01`;
 netlists, BOMs and Gemini's ngspice suite run here, KiCad DRC not
@@ -521,6 +521,15 @@ run here):
 | Segment counts | 3 814 segments / 481 vias (onewire), 5 096 / 608 (all_pt1000), counted in the files: match Gemini's tables | 🟢 |
 | SPI0 | all_pt1000: GPIO 10 (pin 19) PT_SEL7, GPIO 9 (pin 21) PT_SEL8, GPIO 11 (pin 23) REF_MID_SEL, now stated in the README; I²C1 free on both | 🟢 documented |
 | BOM | Unchanged against the afternoon upload: no cost change | 🟢 |
+
+Before ordering, also note what the bundles do **not** contain:
+
+| Item | Status | What to do | Cost / effort | Rating |
+|---|---|---|---|---|
+| Gerbers, drill files, placement file (CPL) | Not in the bundles; only the BOM is | Export from KiCad (Fabrication outputs: Gerbers, drill, component placement) and check the part rotations in JLCPCB's placement preview | 15 min | 🔴 must |
+| Through-hole parts | J1 (2 × 20 socket), J2, J4, J6 (terminal blocks) are not in the JLCPCB BOM | Order them separately and solder by hand, or add them as JLCPCB through-hole assembly | a few € | 🟡 |
+| Not fitted on purpose | D101A/B (onewire), D101A–D108B (all_pt1000): the TVS footprints of D29; JP1 open; NT1, test points, fiducials, holes need no part | Nothing | — | 🟢 |
+| The only extended part | C110774 (0.1 %, 1 kΩ), the same on both editions: in stock at LCSC (about 256 000 pieces, checked 1 Dec 2026), so one extended-part fee (about $3) per order | Nothing | ≈ $3 | 🟢 |
 
 Ready for the two prototypes from our side. Before ordering, open both
 boards once in KiCad and run DRC there yourself (a minute), so the
