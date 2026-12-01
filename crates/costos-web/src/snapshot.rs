@@ -67,6 +67,9 @@ pub struct Control {
     pub store_max_reached: bool,
     /// Configured store maximum, °C.
     pub store_max_c: f32,
+    /// Store content above its reference temperature, kWh (coarse, from
+    /// S2 and S3).
+    pub store_kwh: Option<f64>,
 }
 
 /// Counters since the start of the statistics.
@@ -168,6 +171,7 @@ impl Snapshot {
                 anti_seize: "Pass".into(),
                 store_max_reached: false,
                 store_max_c: 90.0,
+                store_kwh: Some(9.4),
             },
             interventions: Vec::new(),
             alarms: Vec::new(),

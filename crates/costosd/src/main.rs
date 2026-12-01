@@ -41,6 +41,7 @@
 //! ```
 
 mod backend;
+mod derived;
 mod metrics;
 mod persist;
 mod shadow;
@@ -348,7 +349,18 @@ fn reason(out: &costos_cycle::CycleOutput) -> String {
 
 /// The settings to run with: the newest valid revision, or the reference
 /// installation saved as revision 1 on a first start.
-fn load_settings(store: &Store) -> Result<(costos_cycle::CycleConfig, String), String> {
+/// The settings in use.
+struct Loaded {
+    /// What the control runs on.
+    config: costos_cycle::CycleConfig,
+    /// The document itself (for export and the parts the control doesn't
+    /// use, like the store volume).
+    settings: Settings,
+    /// `revision N (note)`, for the interface.
+    label: String,
+}
+
+fn load_settings(store: &Store) -> Result<Loaded, String> {
     let (latest, skipped) = store
         .latest_valid()
         .map_err(|e| format!("{}: {e}", store.dir().display()))?;
@@ -374,10 +386,15 @@ fn load_settings(store: &Store) -> Result<(costos_cycle::CycleConfig, String), S
     };
     eprintln!("settings: revision {} ({})", rev.revision, rev.note);
     let label = format!("revision {} ({})", rev.revision, rev.note);
-    rev.settings
+    let config = rev
+        .settings
         .to_cycle_config()
-        .map(|c| (c, label))
-        .map_err(|e| format!("settings: {e}"))
+        .map_err(|e| format!("settings: {e}"))?;
+    Ok(Loaded {
+        config,
+        settings: rev.settings,
+        label,
+    })
 }
 
 /// `--export-settings` / `--import-settings`.
@@ -386,8 +403,9 @@ fn settings_command(o: &Options, cmd: &SettingsCmd) -> Result<(), String> {
         .map_err(|e| format!("settings: {e}"))?;
     match cmd {
         SettingsCmd::Export => {
-            let (config, _) = load_settings(&store)?;
-            let text = Settings::from_cycle_config(&config)
+            let loaded = load_settings(&store)?;
+            let text = loaded
+                .settings
                 .to_json()
                 .map_err(|e| format!("settings: {e}"))?;
             println!("{text}");
@@ -413,7 +431,10 @@ fn run(o: &Options) -> Result<(), String> {
     std::fs::create_dir_all(&o.state_dir).map_err(|e| format!("{}: {e}", o.state_dir.display()))?;
     let store = Store::open(o.state_dir.join("settings"), KEEP_REVISIONS)
         .map_err(|e| format!("settings: {e}"))?;
-    let (config, settings_label) = load_settings(&store)?;
+    let loaded = load_settings(&store)?;
+    let config = loaded.config;
+    let settings_label = loaded.label.clone();
+    let store_model = loaded.settings.store.clone();
     // Shadow mode counts what CoSTOS *would* have done with the BX's
     // readings (its own pump decision, no real flow behind it): kept in a
     // file of its own, so it never mixes with the real counters later.
@@ -515,6 +536,7 @@ fn run(o: &Options) -> Result<(), String> {
                     metrics: metrics.as_ref().map(metrics::Metrics::status),
                     shadow: comparison.as_ref().map(|c| (backend.reference(), &c.day)),
                     extra: backend.extra(),
+                    store_kwh: derived::store(&out, &store_model).map(|(_, k)| k),
                 },
             ));
         }
@@ -542,6 +564,7 @@ fn run(o: &Options) -> Result<(), String> {
                 channels,
                 extra,
                 backend.passthrough(),
+                &derived::series(&out, &store_model),
                 class,
                 ts,
             ));

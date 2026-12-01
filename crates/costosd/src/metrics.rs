@@ -125,6 +125,7 @@ pub fn sample(
     channels: [u8; 5],
     extra: [(Option<Reading>, u8); 3],
     passthrough: &[(String, f64)],
+    derived: &[(&str, f64)],
     shadow: Option<Class>,
     ts: u64,
 ) -> String {
@@ -267,6 +268,11 @@ pub fn sample(
     );
     if let Some(class) = shadow {
         line(&mut s, "costos_shadow_class", class_code(class), ts);
+    }
+    // Values worked out from the readings and the settings
+    // (`crate::derived`): store content, …
+    for (name, value) in derived {
+        line(&mut s, &format!("costos_{name}"), value, ts);
     }
     // Shadow mode: the rest of vbus2influx's series, raw (the BX's
     // unused inputs), under the same names. Only names vbus2influx itself
@@ -510,6 +516,7 @@ mod tests {
             [1, 2, 3, 4, 5],
             extra,
             &[("temperature_09".into(), 999.9), ("bad name".into(), 1.0)],
+            &[("store_content_kwh", 27.9)],
             Some(Class::OnlyCostos),
             1_764_444_000_000,
         );
@@ -538,6 +545,7 @@ mod tests {
         assert!(s.contains("costos_PWM_0_10V_B 0 "));
         assert!(s.contains("costos_temperature_09 999.9 "));
         assert!(!s.contains("bad name"));
+        assert!(s.contains("costos_store_content_kwh 27.9 "));
         for l in s.lines() {
             assert_eq!(l.split(' ').count(), 3, "bad line {l}");
         }

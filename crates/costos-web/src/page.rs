@@ -79,6 +79,7 @@ pub fn live(s: &Snapshot) -> Markup {
                 (kv("ΔT control", &s.control.delta_t_status))
                 (kv("Speed control", &s.control.speed_status))
                 (kv("Anti-seize", &s.control.anti_seize))
+                (kv("Store content", s.control.store_kwh.map_or_else(|| "–".to_owned(), |k| format!("{k:.1} kWh"))))
                 (kv("Store maximum", if s.control.store_max_reached {
                     format!("reached ({:.0} °C)", s.control.store_max_c)
                 } else {

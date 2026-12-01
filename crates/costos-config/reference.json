@@ -85,5 +85,9 @@
     "flow_k": 0.0,
     "return_k": 0.0
   },
-  "flow_return_switch_off": true
+  "flow_return_switch_off": true,
+  "store": {
+    "volume_l": 800.0,
+    "reference_c": 20.0
+  }
 }

@@ -80,6 +80,49 @@ pub struct Settings {
     pub offsets: SensorOffsets,
     /// Use S4/S5 for the flow/return switch-off (like the reference BX).
     pub flow_return_switch_off: bool,
+    /// The store, for its energy content (display and metrics only; the
+    /// control doesn't use it). Added 1 Dec 2026: documents saved before
+    /// get the reference store.
+    #[serde(default)]
+    pub store: Store,
+}
+
+/// The store, for its energy content.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Store {
+    /// Water volume, litres (50–5000).
+    pub volume_l: f32,
+    /// Content counts from this temperature (typically the cold water),
+    /// °C (0–60).
+    pub reference_c: f32,
+}
+
+impl Default for Store {
+    /// The reference store: TWL KER-2 800 (installation.md), counted from
+    /// 20 °C.
+    fn default() -> Self {
+        Self {
+            volume_l: 800.0,
+            reference_c: 20.0,
+        }
+    }
+}
+
+impl Store {
+    /// kWh per K of the store's mean temperature (water, 4.18 MJ/m³K).
+    #[must_use]
+    pub fn kwh_per_k(&self) -> f64 {
+        f64::from(self.volume_l) * 4.18 / 3600.0
+    }
+
+    /// Energy content above the reference temperature, kWh, from the mean
+    /// of the store sensors (with only two sensors, S2 and S3, a coarse
+    /// estimate; good for trends and losses, not for exact balances).
+    #[must_use]
+    pub fn content_kwh(&self, mean_c: f64) -> f64 {
+        self.kwh_per_k() * (mean_c - f64::from(self.reference_c))
+    }
 }
 
 /// ΔT control.
@@ -483,6 +526,7 @@ impl Settings {
                 return_k: c.offsets.ret.get(),
             },
             flow_return_switch_off: c.flow_return_switch_off,
+            store: Store::default(),
         }
     }
 
@@ -493,6 +537,12 @@ impl Settings {
     pub fn to_cycle_config(&self) -> Result<CycleConfig, ConfigError> {
         if self.format != FORMAT {
             return Err(ConfigError::Format(self.format));
+        }
+        if !(50.0..=5000.0).contains(&self.store.volume_l) {
+            return Err(ConfigError::Value("store.volume_l"));
+        }
+        if !(0.0..=60.0).contains(&self.store.reference_c) {
+            return Err(ConfigError::Value("store.reference_c"));
         }
         let d = &self.delta_t;
         let delta_t = DeltaTConfig {
@@ -691,6 +741,25 @@ mod tests {
         let s: Settings = serde_json::from_value(v).unwrap();
         let c = s.to_cycle_config().unwrap();
         assert!((c.monitor.circulation_flow_rise.get() - 3.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn store_content() {
+        let st = Store::default();
+        assert!((st.kwh_per_k() - 0.9289).abs() < 1e-4);
+        assert!((st.content_kwh(50.0) - 27.87).abs() < 0.01);
+        let mut s = Settings::reference();
+        s.store.volume_l = 10.0;
+        assert_eq!(
+            s.to_cycle_config(),
+            Err(ConfigError::Value("store.volume_l"))
+        );
+        // An older document without the section gets the reference store.
+        let mut v: serde_json::Value =
+            serde_json::from_str(&Settings::reference().to_json().unwrap()).unwrap();
+        v.as_object_mut().unwrap().remove("store");
+        let s: Settings = serde_json::from_value(v).unwrap();
+        assert_eq!(s.store, Store::default());
     }
 
     #[test]

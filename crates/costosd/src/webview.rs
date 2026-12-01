@@ -26,6 +26,8 @@ pub struct Context<'a> {
     pub shadow: Option<(Option<Reference>, &'a Totals)>,
     /// S6..S8, measured only.
     pub extra: [Option<Reading>; 3],
+    /// Store content above its reference temperature, kWh.
+    pub store_kwh: Option<f64>,
 }
 
 fn sensor(label: &'static str, role: &'static str, r: Option<Reading>) -> Sensor {
@@ -130,6 +132,7 @@ pub fn snapshot(out: &CycleOutput, ctx: Context<'_>) -> Snapshot {
             anti_seize: format!("{:?}", out.solar.anti_seize),
             store_max_reached: !out.solar.store_max.allows_loading(),
             store_max_c: ctx.store_max.get(),
+            store_kwh: ctx.store_kwh,
         },
         interventions,
         alarms,
@@ -175,6 +178,7 @@ mod tests {
                 metrics: None,
                 shadow: Some((None, &day)),
                 extra: [Some(Ok(Celsius::from_const(35.0))), None, None],
+                store_kwh: Some(12.3),
             },
         );
         assert_eq!(s.sensors[0].celsius, Some(60.0));
