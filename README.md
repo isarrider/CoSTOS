@@ -100,7 +100,7 @@ So far:
 | `crates/costos-cycle` | One control second, `no_std`: sensor offsets, plausible ranges, control chain, inhibit, safety supervisor, plausibility checks, heat counter. The daemon and the simulation both call it | 🟢 |
 | `crates/costos-sim` | Thermal model of the reference solar loop and closed-loop scenario tests of the whole control second (sunny, cloudy, stagnation, sensor faults and offsets, stuck pump, restarts) | 🟢 milestone 2 done |
 | `crates/costos-pt1000` | Pt1000 measurement for the discrete HAT front end: GPIO pulse timestamps to °C (outlier rejection, exact comparator-ramp model, self-test calibration from two or three references, Callendar–Van Dusen), checked against the board's ngspice netlist; jitter example | 🟢 ready for the bench test |
-| `crates/costos-web` | The web interface: server-rendered pages (maud, axum), live system diagram over Server-Sent Events with htmx, JSON status API; assets embedded, no JavaScript build | 🟡 slice 1 of 7: live overview |
+| `crates/costos-web` | The web interface: server-rendered pages (maud, axum), live system diagram over Server-Sent Events with htmx, JSON status API, its own per-second history in memory (`--history`, `/api/history`); assets embedded, no JavaScript build | 🟡 slice 1 of 7: live overview |
 | `crates/costos-config` | The settings document (strict JSON, validated by the control crates' own checks), generic and reference defaults ([`reference.json`](crates/costos-config/reference.json)), revision store with atomic writes, restore and fallback | 🟡 milestone 4 started |
 | `crates/costosd` | The daemon: settings, counters and latched alarms from the state directory (an inhibited pump stays off across restarts until `--acknowledge-alarms`), the control loop against a backend (the simulator, or the BX's values from vbus2influx for **shadow mode** with a second-by-second comparison), status lines, logged interventions, alarms and differences to the BX; Docker image `ghcr.io/isarrider/costos` | 🟡 shadow mode ready, no hardware yet |
 | `tools/sim` | ngspice circuit simulations of the HAT, and the Python yield simulation (ARCHITECTURE 8.2) | 🟢 |
@@ -124,9 +124,11 @@ docker run -d --name costos --restart unless-stopped --network host \
   --metrics http://localhost:8428 --web 0.0.0.0:8080
 ```
 
-Then open `http://<pi>:8080/` for the live overview (read-only for now).
+Then open `http://<pi>:8080/` for the live overview (read-only for now);
+`http://<pi>:8080/api/history?seconds=3600` gives the last hour from
+CoSTOS's own memory (24 h kept by default, `--history HOURS`).
 
-`/data` must be mounted (settings and counters). vbus2influx elsewhere:
+`/data` must be mounted (settings, counters, latched alarms). vbus2influx elsewhere:
 its address in the URL. `--metrics` pushes the `costos_*` series to
 VictoriaMetrics, next to the `vbus2influx_*` ones
 ([ARCHITECTURE 6.5](docs/ARCHITECTURE.md#65-victoriametrics-push-and-buffering)).

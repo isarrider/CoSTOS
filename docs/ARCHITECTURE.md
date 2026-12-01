@@ -840,7 +840,7 @@ From its ESPHome configuration (`Software/hardware/interval.yaml` and friends):
 | Metrics | Every second to VictoriaMetrics, `costos_*` series, memory queue (6.5) | Disk buffer, clock check |
 | Stopping | SIGTERM (`docker stop`, systemd) or SIGINT ends the loop after the current second, saves the counters and prints the summary | — |
 | Settings by hand | `--export-settings` prints the settings in use, `--import-settings FILE --note TEXT` validates a file and saves it as the next revision (used after a restart) | The web interface (7) |
-| Web interface | `--web ADDR`: the live overview (7, slice 1), read-only | The other pages (7) |
+| Web interface | `--web ADDR`: the live overview (7, slice 1), read-only; `--history HOURS` of per-second history in memory with `GET /api/history` (7) | The other pages (7) |
 | Container | `Dockerfile`: static musl binary, image `FROM scratch`, amd64 and arm64, published by CI as `ghcr.io/isarrider/costos` | — |
 
 ```sh
@@ -1033,16 +1033,28 @@ in shadow mode.
 |---|---|---|---|
 | 1 Overview | Banners (alarms, safety interventions, inhibit, sensor faults); server-drawn system diagram (heating circuit with heat pump, house and S6–S8, measured only; the store to scale with both coils and its stratification on a cool-warm scale; the solar loop with collector, pipes with moving dashes while the pump runs and the pump with its speed; S1–S8 with values or faults; on a phone it scrolls sideways at a readable size); cards for pump, control, shadow comparison (BX pump and speed, this second, today's agreement) and counters; live every second over SSE, a 5 s refresh without JavaScript; `GET /api/status` (JSON), `GET /healthz` | **done** | 🟢 |
 | 2 Events | State changes, faults, interventions, shadow differences, settings changes | next | 🟡 |
-| 3 History | uPlot charts from VictoriaMetrics, CoSTOS next to the BX | | 🟡 |
+| 3 History | **Own history in memory: done** (`--history HOURS`, default 24 h, about 5.5 MB a day, `GET /api/history`, below). Charts next: from that history first, longer ranges from VictoriaMetrics, CoSTOS next to the BX | in progress | 🟡 |
 | 4 Login and security | 7.5 | before anything can be changed | 🟡 |
 | 5 Settings → System | Forms from the settings definitions, draft → diff → apply as a revision, restore | | 🟡 |
 | 6 Manual mode | With timeout; safety limits stay | useful with the HAT | 🟡 |
 | 7 Settings → Hardware, setup wizard | Sensor assignment with live readings, output test | waits for the HAT | 🔴 |
 
 Not yet as specified: the diagram is the reference installation's
-fixed layout (the store shape from the settings comes with slice 5),
-and the current heat output is not shown yet (it needs a flow value per
-second from the heat counter).
+fixed layout (the store shape from the settings comes with slice 5).
+
+**CoSTOS's own history** (`crates/costos-web/src/history.rs`). The
+daemon keeps every control second of the last `--history HOURS` in
+memory, independent of VictoriaMetrics, so the web interface can show
+"this afternoon" even when VictoriaMetrics is down or not set up:
+
+| Part | How | Rating |
+|---|---|---|
+| Content per second | S1–S8, pump speed commanded and requested, the BX's speed (shadow mode), ΔT, heat output, ΔT state, alarm / inhibit / intervention flags; 64 bytes | 🟢 |
+| Length and memory | `--history HOURS`, default 24 (≈ 5.5 MB); 6 h ≈ 1.4 MB, 7 days ≈ 39 MB, at most 744 h = 31 days ≈ 171 MB; 0 = off. Memory grows as it fills | 🟢 |
+| Time stamps | The same as the metrics: wall clock in shadow mode, the simulator's own time line otherwise; a clock step back clears it (it must stay sorted) | 🟢 |
+| `GET /api/history` | `?seconds=3600` (the last hour, counted back from the newest sample) or `?from=MS&to=MS` (Unix ms), `&points=N` (default 720, at most 5 000). Averaged down into equal buckets of whole seconds: means for temperatures, speeds and power (pump off = 0 W), the last state, flags true if set at any second (a one-second alarm never averages away). Columnar JSON: `step_seconds`, `t`, `temps` (S1…S8), `speed`, `requested`, `bx_speed`, `delta_t`, `heat_w`, `delta_t_status`, `alarm`, `inhibit`, `intervention`; `null` where a bucket had no valid value | 🟢 |
+| Restart | Not written to disk (SD wear), so it starts empty after a restart; VictoriaMetrics keeps the long view | 🟡 by design |
+| Cost to the control loop | One push per second under a write lock held for nanoseconds; a query reads under the read lock (a millisecond or two for a full day), so the loop never waits for a browser | 🟢 |
 
 ### 7.1 Pages
 
