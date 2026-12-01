@@ -9,3 +9,4 @@ works without internet access and without a JavaScript build
 | `htmx.min.js` | htmx | 2.0.4 | https://github.com/bigskysoftware/htmx/releases/download/v2.0.4/htmx.min.js | `e209dda5c8235479f3166defc7750e1dbcd5a5c1808b7792fc2e6733768fb447` | 0BSD |
 | `sse.js` | htmx Server-Sent Events extension | main, 1 Dec 2026 | https://github.com/bigskysoftware/htmx-extensions/blob/main/src/sse/sse.js | `3b5992a541619babefc4c169505af474df5c3039da51e59b96ccf9241ecd61d2` | 0BSD |
 | `style.css` | CoSTOS stylesheet | — | written here | — | as the repository |
+| `history.js` | History charts (`/history`) | — | written here | — | as the repository |
