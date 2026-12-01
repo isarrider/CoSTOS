@@ -537,7 +537,14 @@ fn run(o: &Options) -> Result<(), String> {
                 [0; 3]
             };
             let extra = [(x6, n6), (x7, n7), (x8, n8)];
-            m.push(metrics::sample(&out, channels, extra, class, ts));
+            m.push(metrics::sample(
+                &out,
+                channels,
+                extra,
+                backend.passthrough(),
+                class,
+                ts,
+            ));
         }
         if let Some(cmp) = comparison.as_mut() {
             let events = cmp.observe(

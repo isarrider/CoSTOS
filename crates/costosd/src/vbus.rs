@@ -128,6 +128,44 @@ pub fn parse_extra(body: Option<&str>, extra: ExtraMap, base: &Snapshot) -> [Opt
     })
 }
 
+/// Everything else vbus2influx delivers, raw: every numeric
+/// `temperature_NN`, `irradiation_NN`, `flow_rate_NN` and `pressure_NN`
+/// that isn't one of CoSTOS's own sensors (`used`), so the metrics can
+/// carry all of vbus2influx's series under `costos_` too. On the
+/// reference installation these are the BX's unused inputs (999.9 for an
+/// open temperature input, full scale on the open irradiation input, 0
+/// flow and pressure); they are mirrored as they are, not interpreted.
+/// Nothing while the answer is unusable (down, stale, placeholder).
+#[must_use]
+pub fn parse_passthrough(body: Option<&str>, used: &[u8], base: &Snapshot) -> Vec<(String, f64)> {
+    let whole = matches!(
+        base.readings.collector,
+        Err(SensorFault::ReadError | SensorFault::Stale)
+    ) && base.readings.collector == base.readings.store_bottom;
+    let Some(Ok(Value::Object(obj))) = (!whole)
+        .then(|| body.map(serde_json::from_str::<Value>))
+        .flatten()
+    else {
+        return Vec::new();
+    };
+    let mut out: Vec<(String, f64)> = obj
+        .iter()
+        .filter(|(k, _)| {
+            ["temperature_", "irradiation_", "flow_rate_", "pressure_"]
+                .iter()
+                .any(|p| k.starts_with(p))
+        })
+        .filter(|(k, _)| {
+            k.strip_prefix("temperature_")
+                .and_then(|n| n.parse::<u8>().ok())
+                .is_none_or(|n| !used.contains(&n))
+        })
+        .filter_map(|(k, v)| v.as_f64().map(|x| (k.clone(), x)))
+        .collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
 /// One answer of the endpoint, already turned into readings.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Snapshot {
@@ -249,6 +287,7 @@ pub struct Vbus2Influx {
     last: Option<Reference>,
     extra: ExtraMap,
     extra_last: [Option<Reading>; 3],
+    passthrough_last: Vec<(String, f64)>,
     duty: Duty,
     failures: u64,
 }
@@ -282,6 +321,7 @@ impl Vbus2Influx {
             last: None,
             extra,
             extra_last: [None; 3],
+            passthrough_last: Vec::new(),
             duty: Duty::OFF,
             failures: 0,
         }
@@ -337,6 +377,14 @@ impl Backend for Vbus2Influx {
             },
         };
         self.extra_last = parse_extra(body.as_deref(), self.extra, &snap);
+        let used: Vec<u8> = self
+            .map
+            .iter()
+            .chain(self.extra.iter())
+            .copied()
+            .filter(|&n| n != 0)
+            .collect();
+        self.passthrough_last = parse_passthrough(body.as_deref(), &used, &snap);
         if snap.reference.is_none() {
             self.failures = self.failures.saturating_add(1);
         }
@@ -355,6 +403,10 @@ impl Backend for Vbus2Influx {
 
     fn extra(&self) -> [Option<Reading>; 3] {
         self.extra_last
+    }
+
+    fn passthrough(&self) -> &[(String, f64)] {
+        &self.passthrough_last
     }
 
     fn status(&self) -> String {
@@ -468,6 +520,35 @@ mod tests {
         assert_eq!(e[0], Some(Err(SensorFault::Stale)));
         assert_eq!(parse_extra_map("6,7,8").unwrap(), DEFAULT_EXTRA);
         assert!(parse_extra_map("6,7").is_err());
+    }
+
+    #[test]
+    fn passthrough_of_the_unused_inputs() {
+        let st = Duration::from_secs(60);
+        let b = body(NOW, 55.0, 0.0, 0.0)
+            .replace(r#""temperature_09":0.0"#, r#""temperature_09":999.9"#);
+        let base = parse(&b, DEFAULT_MAP, now(), st);
+        let p = parse_passthrough(Some(&b), &[1, 2, 3, 4, 5, 6, 7, 8], &base);
+        let names: Vec<&str> = p.iter().map(|(k, _)| k.as_str()).collect();
+        assert!(names.contains(&"temperature_09"));
+        assert!(names.contains(&"irradiation_10"));
+        assert!(
+            !names.contains(&"temperature_01"),
+            "own sensors are not mirrored"
+        );
+        assert!(
+            !names
+                .iter()
+                .any(|n| n.starts_with("relay") || n.starts_with("PWM"))
+        );
+        assert!(
+            p.iter()
+                .any(|(k, v)| k == "temperature_09" && (*v - 999.9).abs() < 1e-9)
+        );
+        // Stale answer: nothing.
+        let old = body("2026-11-29T11:00:00Z", 55.0, 0.0, 0.0);
+        let base = parse(&old, DEFAULT_MAP, now(), st);
+        assert!(parse_passthrough(Some(&old), &[1], &base).is_empty());
     }
 
     #[test]

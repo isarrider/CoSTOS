@@ -22,6 +22,7 @@
 //! | `costos_alarm{kind="…"}` | 1 while active: `sensor`, `store_max`, `no_circulation`, `delta_t_too_high`, `night_circulation` |
 //! | `costos_heat_wh_total`, `costos_heat_loss_wh_total`, `costos_pump_seconds_total`, `costos_starts_total`, `costos_pump_wh_total`, `costos_collector_hot_seconds_total` | the counters |
 //! | `costos_shadow_class` | shadow mode only: 0 both off, 1 both on, 2 CoSTOS only, 3 BX only, 4 no BX data |
+//! | `costos_temperature_09`, `_11`, `_12`, `costos_irradiation_10`, `costos_flow_rate_NN`, `costos_pressure_NN` | shadow mode only: whatever else vbus2influx delivers, mirrored raw (on the reference installation the BX's unused inputs: 999.9, full scale, 0) |
 //!
 //! The prefix is always `costos`, so it never collides with
 //! `vbus2influx_*`; a chart of both is
@@ -122,6 +123,7 @@ pub fn sample(
     out: &CycleOutput,
     channels: [u8; 5],
     extra: [(Option<Reading>, u8); 3],
+    passthrough: &[(String, f64)],
     shadow: Option<Class>,
     ts: u64,
 ) -> String {
@@ -261,6 +263,14 @@ pub fn sample(
     );
     if let Some(class) = shadow {
         line(&mut s, "costos_shadow_class", class_code(class), ts);
+    }
+    // Shadow mode: the rest of vbus2influx's series, raw (the BX's
+    // unused inputs), under the same names. Only names vbus2influx itself
+    // uses get here (letters, digits, underscore).
+    for (name, value) in passthrough {
+        if name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            line(&mut s, &format!("costos_{name}"), value, ts);
+        }
     }
     s
 }
@@ -495,6 +505,7 @@ mod tests {
             &out,
             [1, 2, 3, 4, 5],
             extra,
+            &[("temperature_09".into(), 999.9), ("bad name".into(), 1.0)],
             Some(Class::OnlyCostos),
             1_764_444_000_000,
         );
@@ -521,6 +532,8 @@ mod tests {
         );
         assert!(s.contains("costos_relay_05 0 "));
         assert!(s.contains("costos_PWM_0_10V_B 0 "));
+        assert!(s.contains("costos_temperature_09 999.9 "));
+        assert!(!s.contains("bad name"));
         for l in s.lines() {
             assert_eq!(l.split(' ').count(), 3, "bad line {l}");
         }

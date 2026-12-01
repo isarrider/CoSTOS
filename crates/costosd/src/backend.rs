@@ -65,6 +65,11 @@ pub trait Backend {
     fn extra(&self) -> [Option<Reading>; 3] {
         [None, None, None]
     }
+    /// Shadow mode: the rest of what the source delivers (the BX's unused
+    /// inputs), raw, to be mirrored into the metrics under the same names.
+    fn passthrough(&self) -> &[(String, f64)] {
+        &[]
+    }
 }
 
 /// A temperature as a reading. The model always has a value; a NaN (which
