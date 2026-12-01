@@ -1,0 +1,67 @@
+# HAT check (tools/fab/fab.py, HAT-development 4.2).
+#
+# Runs when a push touches a HAT bundle: Gemini's uploads to the
+# CoSTOS_Hats… branches (folders CoSTOS_HAT_…), and on main the ordered
+# boards in hardware/ after the merge, or the script itself. Each run:
+#   - refills the zones and runs KiCad's own DRC (KiCad 7, Ubuntu 24.04),
+#   - checks the Pt1000 ground rules and the BOM against the board,
+#   - builds the JLCPCB files (Gerbers + drill zip, BOM, placement file),
+# shows the result in the job summary, and keeps everything as a build
+# artifact ("hat-fab", 30 days): those zips are what gets uploaded to
+# JLCPCB. Red means "not ready to order"; the summary says why.
+#
+# An upload branch made from main carries this file, so its first push
+# already runs the check. The script only reads the branch; it never
+# commits to it.
+
+name: HAT check
+
+on:
+  push:
+    branches: [main, "CoSTOS_Hats*"]
+    paths:
+      - "CoSTOS_HAT_*/**"
+      - "hardware/**"
+      - "tools/fab/**"
+      - ".github/workflows/hat-check.yml"
+  # By hand (Actions → HAT check → Run workflow): check any branch with
+  # this script from main, e.g. an upload made before this file existed.
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch to check (empty = the branch the run starts on)"
+        required: false
+        default: ""
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      # The bundles from the branch asked for; the script from this run's
+      # own checkout above, kept aside first.
+      - name: Check out the branch to check
+        if: github.event_name == 'workflow_dispatch' && inputs.ref != ''
+        # Passed through the environment, never pasted into the script.
+        env:
+          REF: ${{ inputs.ref }}
+        run: |
+          cp -r tools/fab /tmp/fab
+          git fetch --depth 1 origin "$REF"
+          git checkout --detach FETCH_HEAD
+          mkdir -p tools && rm -rf tools/fab && cp -r /tmp/fab tools/fab
+      - name: Install KiCad 7
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends kicad
+          kicad-cli version
+      # --allow-none: main has no board until the ordered one is merged.
+      - name: Check and build the order files
+        run: python3 tools/fab/fab.py --out fab-out --allow-none
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hat-fab
+          path: fab-out/
+          if-no-files-found: ignore
+          retention-days: 30
