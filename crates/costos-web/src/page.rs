@@ -65,6 +65,10 @@ pub fn live(s: &Snapshot) -> Markup {
                 h2 { "Pump" }
                 (kv("State", if running { "running" } else { "off" }))
                 (kv("Speed", format!("{} %", s.pump.percent)))
+                (kv("Heat output", s.pump.heat_w.map_or_else(
+                    || "–".to_owned(),
+                    |w| if w.abs() >= 1000.0 { format!("{:.2} kW", w / 1000.0) } else { format!("{w:.0} W") },
+                )))
                 @if s.pump.requested_percent != s.pump.percent {
                     (kv("Requested", format!("{} % (reduced by the supervisor)", s.pump.requested_percent)))
                 }
@@ -190,6 +194,7 @@ mod tests {
         assert!(page.contains(r#"sse-connect="/events""#));
         assert!(page.contains("Simulator · day 0"));
         assert!(page.contains("1234.5 kWh"));
+        assert!(page.contains("2.48 kW"));
         assert!(
             !page.contains("class=\"banner "),
             "no banners when all is well"

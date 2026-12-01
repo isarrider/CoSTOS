@@ -20,6 +20,7 @@
 //! | `costos_safety_*` | supervisor flags: `collector_emergency`, `store_emergency`, `min_off_time`, `sensor_unknown`; 1 while active |
 //! | `costos_inhibit` | 1 while the monitor inhibits the pump |
 //! | `costos_alarm{kind="…"}` | 1 while active: `sensor`, `store_max`, `no_circulation`, `delta_t_too_high`, `night_circulation` |
+//! | `costos_heat_power_w` | heat output into the store now, W (flow from the duty × ρc × (S4 − S5)); not written with the pump off |
 //! | `costos_heat_wh_total`, `costos_heat_loss_wh_total`, `costos_pump_seconds_total`, `costos_starts_total`, `costos_pump_wh_total`, `costos_collector_hot_seconds_total` | the counters |
 //! | `costos_shadow_class` | shadow mode only: 0 both off, 1 both on, 2 CoSTOS only, 3 BX only, 4 no BX data |
 //! | `costos_temperature_09`, `_11`, `_12`, `costos_irradiation_10`, `costos_flow_rate_NN`, `costos_pressure_NN` | shadow mode only: whatever else vbus2influx delivers, mirrored raw (on the reference installation the BX's unused inputs: 999.9, full scale, 0) |
@@ -248,6 +249,9 @@ pub fn sample(
             flag(on),
             ts,
         );
+    }
+    if let Some(w) = out.heat_power_w {
+        line(&mut s, "costos_heat_power_w", w, ts);
     }
     let c = out.counters;
     line(&mut s, "costos_heat_wh_total", c.heat_wh, ts);

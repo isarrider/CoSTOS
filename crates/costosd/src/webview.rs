@@ -121,6 +121,7 @@ pub fn snapshot(out: &CycleOutput, ctx: Context<'_>) -> Snapshot {
         pump: Pump {
             percent: out.duty.percent(),
             requested_percent: out.solar.requested.percent(),
+            heat_w: out.heat_power_w,
         },
         control: Control {
             delta_t: out.solar.delta_t.delta_t.map(costos_core::Kelvin::get),

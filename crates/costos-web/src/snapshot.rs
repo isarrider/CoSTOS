@@ -42,12 +42,14 @@ pub struct Sensor {
 }
 
 /// The solar pump.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Pump {
     /// Applied duty, % (0 = off).
     pub percent: u8,
     /// What the control chain asked for before the supervisor, %.
     pub requested_percent: u8,
+    /// Heat output into the store now, W.
+    pub heat_w: Option<f32>,
 }
 
 /// The control functions' states, in words.
@@ -157,6 +159,7 @@ impl Snapshot {
             pump: Pump {
                 percent: 42,
                 requested_percent: 42,
+                heat_w: Some(2480.0),
             },
             control: Control {
                 delta_t: Some(27.2),

@@ -213,6 +213,9 @@ pub struct CycleOutput {
     pub inhibit: bool,
     /// The counters after this second.
     pub counters: Counters,
+    /// Heat output into the store this second, W (`None` with the pump
+    /// off or without flow and return).
+    pub heat_power_w: Option<f32>,
 }
 
 /// A reading corrected by `offset` and checked against `range`.
@@ -324,6 +327,7 @@ pub fn step(
             alarms,
             inhibit,
             counters: heat.counters,
+            heat_power_w: heat::power_w(&config.heat, duty, r.flow, r.ret),
         },
     )
 }

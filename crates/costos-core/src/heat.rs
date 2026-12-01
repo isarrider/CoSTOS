@@ -195,6 +195,29 @@ fn carry(joules: &mut f32, counter: &mut u64) {
     }
 }
 
+/// Heat output into the store right now, W: flow (from the duty) ×
+/// ρc × (flow − return). Negative when the loop takes heat out of the
+/// store (a cold collector at a start). `None` with the pump off or
+/// without valid flow and return readings.
+#[must_use]
+pub fn power_w(
+    config: &HeatConfig,
+    duty: Duty,
+    flow: Option<Reading>,
+    ret: Option<Reading>,
+) -> Option<f32> {
+    if duty.is_off() {
+        return None;
+    }
+    match (flow, ret) {
+        (Some(Ok(f)), Some(Ok(r))) => {
+            let w = config.flow.flow(duty) / 60.0 * rho_c(config.glycol_percent); // W/K
+            Some(w * (f.get() - r.get()))
+        }
+        _ => None,
+    }
+}
+
 /// One second: `duty` is the duty actually applied (after the
 /// supervisor). Flow and return are needed for the heat; without either
 /// (not configured or faulty) the heat of that second is not counted,
@@ -220,9 +243,8 @@ pub fn step(
         s.pump_j += config.pump_power.0 + config.pump_power.1 * d * d;
         carry(&mut s.pump_j, &mut c.pump_wh);
 
-        if let (Some(Ok(f)), Some(Ok(r))) = (flow, ret) {
-            let w = config.flow.flow(duty) / 60.0 * rho_c(config.glycol_percent); // W/K
-            let p = w * (f.get() - r.get()); // W, for one second = J
+        if let Some(p) = power_w(config, duty, flow, ret) {
+            // W, for one second = J.
             if p >= 0.0 {
                 s.heat_j += p;
                 carry(&mut s.heat_j, &mut c.heat_wh);
@@ -258,6 +280,22 @@ mod tests {
         assert!((f.flow(Duty::clamped(35)) - 1.285).abs() < 1e-4);
         assert!((f.flow(Duty::FULL) - 2.66).abs() < 1e-6);
         assert!((FlowSource::Fixed(4.0).flow(Duty::clamped(1)) - 4.0).abs() < 1e-6);
+    }
+
+    /// 2.5 l/min, flow 10 K above return, 40 % glycol: 1520.8 W; off or
+    /// without a return reading: none.
+    #[test]
+    fn power_now() {
+        let cfg = HeatConfig {
+            flow: FlowSource::Fixed(2.5),
+            ..HeatConfig::REFERENCE
+        };
+        let on = Duty::clamped(50);
+        let p = power_w(&cfg, on, Some(c(50.0)), Some(c(40.0))).unwrap();
+        assert!((p - 1520.83).abs() < 0.1, "{p}");
+        assert!(power_w(&cfg, Duty::OFF, Some(c(50.0)), Some(c(40.0))).is_none());
+        assert!(power_w(&cfg, on, Some(c(50.0)), None).is_none());
+        assert!(power_w(&cfg, on, Some(c(30.0)), Some(c(40.0))).unwrap() < 0.0);
     }
 
     #[test]
