@@ -98,6 +98,9 @@ struct Options {
     web: Option<std::net::SocketAddr>,
     /// Clear the saved latched alarms and the inhibit at the start.
     acknowledge: bool,
+    /// Hours of per-second history kept in memory for the web interface
+    /// (`--history`; 0 = none).
+    history_hours: u32,
 }
 
 /// One-off settings commands (until the web interface exists).
@@ -139,6 +142,10 @@ metrics (ARCHITECTURE 6.5):
   --metrics-token T    sent as Authorization: Bearer T
   --web ADDR           serve the web interface, e.g. 0.0.0.0:8080
                        (read-only overview for now, ARCHITECTURE 7)
+  --history HOURS      per-second history kept in memory for the web
+                       interface and /api/history, independent of
+                       VictoriaMetrics; about 5.5 MB a day, lost on restart
+                       (default 24, 0 = off, at most 744 = 31 days)
   --metrics-buffer N   samples kept while VictoriaMetrics is unreachable
                        (memory only, default 21600 = 6 h)
 
@@ -177,6 +184,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String>
         metrics_buffer: 21_600,
         web: None,
         acknowledge: false,
+        history_hours: 24,
     };
     let mut note = String::from("imported");
     let mut it = args.into_iter();
@@ -237,6 +245,14 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String>
                     v.parse()
                         .map_err(|e| format!("--web {v}: {e} (e.g. 0.0.0.0:8080)"))?,
                 );
+            }
+            "--history" => {
+                let v = value("--history")?;
+                let h: u32 = v.parse().map_err(|e| format!("--history {v}: {e}"))?;
+                if h > 744 {
+                    return Err(format!("--history {h}: at most 744 hours (31 days)"));
+                }
+                o.history_hours = h;
             }
             "--metrics" => {
                 let v = value("--metrics")?;
@@ -540,7 +556,15 @@ fn run(o: &Options) -> Result<(), String> {
     let sim_start_ms = metrics::now_ms();
     let web = match o.web {
         Some(addr) => {
-            let w = costos_web::Web::start(addr).map_err(|e| format!("--web {addr}: {e}"))?;
+            let w = costos_web::Web::start(addr, u64::from(o.history_hours).saturating_mul(3600))
+                .map_err(|e| format!("--web {addr}: {e}"))?;
+            if o.history_hours > 0 {
+                eprintln!(
+                    "history: {} h in memory (about {:.1} MB when full)",
+                    o.history_hours,
+                    f64::from(o.history_hours) * 3600.0 * 64.0 / 1e6
+                );
+            }
             eprintln!("web: http://{}/", w.addr());
             Some(w)
         }
@@ -568,38 +592,42 @@ fn run(o: &Options) -> Result<(), String> {
         backend.apply(out.duty);
 
         let tod = tick.time_of_day.get();
+        // This second's time stamp for the metrics and the history. Shadow
+        // mode runs in real time: the wall clock. The simulator may run
+        // accelerated: its own seconds from the start, so a simulated day
+        // lands as a day in VictoriaMetrics and in the history.
+        let ts = if o.vbus.is_some() {
+            metrics::now_ms()
+        } else {
+            sim_start_ms.saturating_add(tick.now.get().saturating_mul(1000))
+        };
         if let Some(w) = &web {
             let mode = match &o.vbus {
                 Some(url) => costos_web::snapshot::Mode::Shadow { url: url.clone() },
                 None => costos_web::snapshot::Mode::Simulator { day: tick.day },
             };
-            w.publish(webview::snapshot(
-                &out,
-                webview::Context {
-                    time: format!("{}:{:02}", hm(tod), tod % 60),
-                    mode,
-                    store_max: config.solar.store_max.max,
-                    settings: &settings_label,
-                    metrics: metrics.as_ref().map(metrics::Metrics::status),
-                    shadow: comparison.as_ref().map(|c| (backend.reference(), &c.day)),
-                    extra: backend.extra(),
-                    store_kwh: derived::store(&out, &store_model).map(|(_, k)| k),
-                    upper_coil_dt: derived::upper_coil_delta_t(&backend.extra()),
-                },
-            ));
+            w.publish(
+                webview::snapshot(
+                    &out,
+                    webview::Context {
+                        time: format!("{}:{:02}", hm(tod), tod % 60),
+                        mode,
+                        store_max: config.solar.store_max.max,
+                        settings: &settings_label,
+                        metrics: metrics.as_ref().map(metrics::Metrics::status),
+                        shadow: comparison.as_ref().map(|c| (backend.reference(), &c.day)),
+                        extra: backend.extra(),
+                        store_kwh: derived::store(&out, &store_model).map(|(_, k)| k),
+                        upper_coil_dt: derived::upper_coil_delta_t(&backend.extra()),
+                    },
+                ),
+                i64::try_from(ts).unwrap_or(i64::MAX),
+            );
         }
         if let Some(m) = &metrics {
             let class = comparison
                 .is_some()
                 .then(|| shadow::Class::of(out.duty.percent() > 0, backend.reference()));
-            // Shadow mode runs in real time: the wall clock. The simulator
-            // may run accelerated: its own seconds from the start, so a
-            // simulated day lands as a day in VictoriaMetrics.
-            let ts = if o.vbus.is_some() {
-                metrics::now_ms()
-            } else {
-                sim_start_ms.saturating_add(tick.now.get().saturating_mul(1000))
-            };
             let [x6, x7, x8] = backend.extra();
             let [n6, n7, n8] = if o.vbus.is_some() {
                 o.vbus_extra

@@ -7,6 +7,7 @@
 //! | `GET /` | The overview page ([`page`]): banners, system diagram ([`diagram`]), pump, control, shadow comparison, counters |
 //! | `GET /events` | Server-Sent Events: event `live` with the rendered `#live` fragment after every control second; htmx swaps it in |
 //! | `GET /api/status` | The latest [`Snapshot`] as JSON, for scripts and Home Assistant |
+//! | `GET /api/history` | CoSTOS's own short-term history ([`history`]), averaged down: `?seconds=3600` (the last hour; default: all kept) or `?from=MS&to=MS` (Unix ms), and `&points=N` (default 720, at most 5000). Columnar JSON |
 //! | `GET /healthz` | `ok` once the first control second has arrived, else 503 |
 //! | `GET /assets/…` | htmx, its SSE extension and the stylesheet, embedded in the binary |
 //!
@@ -21,20 +22,22 @@
 //! the web side: after each second it calls [`Web::publish`], which only
 //! replaces the latest snapshot in a `watch` channel. Every open page
 //! receives the newest one; a slow browser skips seconds instead of
-//! holding anything up.
+//! holding anything up. The same call adds the second to the in-memory
+//! history (`--history`), which the web side reads under a lock.
 
 pub mod diagram;
+pub mod history;
 pub mod page;
 pub mod snapshot;
 
 use std::convert::Infallible;
 use std::io;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use axum::Router;
-use axum::extract::{Path, State};
+use axum::extract::{FromRef, Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Json, Response};
@@ -43,24 +46,57 @@ use tokio::sync::watch;
 use tokio_stream::StreamExt as _;
 use tokio_stream::wrappers::WatchStream;
 
+pub use history::History;
 pub use snapshot::Snapshot;
 
 /// The latest snapshot (`None` before the first control second).
 type Latest = Option<Arc<Snapshot>>;
 
+/// The history, shared between the control loop (writes) and the web
+/// side (reads).
+pub type SharedHistory = Arc<RwLock<History>>;
+
+/// What every handler can reach.
+#[derive(Clone)]
+pub struct AppState {
+    /// The latest snapshot.
+    pub latest: watch::Receiver<Latest>,
+    /// The short-term history.
+    pub history: SharedHistory,
+}
+
+impl FromRef<AppState> for watch::Receiver<Latest> {
+    fn from_ref(s: &AppState) -> Self {
+        s.latest.clone()
+    }
+}
+
+impl FromRef<AppState> for SharedHistory {
+    fn from_ref(s: &AppState) -> Self {
+        Arc::clone(&s.history)
+    }
+}
+
 /// The running web interface.
 pub struct Web {
     tx: watch::Sender<Latest>,
+    history: SharedHistory,
     addr: SocketAddr,
 }
 
 impl Web {
-    /// Binds `addr` and starts serving in a background thread.
-    pub fn start(addr: SocketAddr) -> io::Result<Self> {
+    /// Binds `addr` and starts serving in a background thread, keeping
+    /// `history_seconds` of history in memory (0 = none).
+    pub fn start(addr: SocketAddr, history_seconds: u64) -> io::Result<Self> {
         let std_listener = std::net::TcpListener::bind(addr)?;
         std_listener.set_nonblocking(true)?;
         let bound = std_listener.local_addr()?;
         let (tx, rx) = watch::channel::<Latest>(None);
+        let history: SharedHistory = Arc::new(RwLock::new(History::new(history_seconds)));
+        let state = AppState {
+            latest: rx,
+            history: Arc::clone(&history),
+        };
         std::thread::Builder::new()
             .name("costos-web".into())
             .spawn(move || {
@@ -82,12 +118,16 @@ impl Web {
                             return;
                         }
                     };
-                    if let Err(e) = axum::serve(listener, router(rx)).await {
+                    if let Err(e) = axum::serve(listener, router(state)).await {
                         eprintln!("web: {e}");
                     }
                 });
             })?;
-        Ok(Self { tx, addr: bound })
+        Ok(Self {
+            tx,
+            history,
+            addr: bound,
+        })
     }
 
     /// The address actually bound (port 0 resolved).
@@ -96,21 +136,82 @@ impl Web {
         self.addr
     }
 
-    /// Replaces the latest snapshot; never blocks.
-    pub fn publish(&self, snapshot: Snapshot) {
+    /// Replaces the latest snapshot and adds it to the history at `t_ms`
+    /// (Unix ms). Never waits for a browser; at most for one history query
+    /// to finish averaging.
+    pub fn publish(&self, snapshot: Snapshot, t_ms: i64) {
+        let sample = history::Sample::from_snapshot(&snapshot, t_ms);
+        // A poisoned lock (a panic while holding it) still holds valid
+        // samples: keep using it rather than stopping the history.
+        self.history
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(sample);
         self.tx.send_replace(Some(Arc::new(snapshot)));
+    }
+
+    /// Samples in the history now, and at most (for the status line).
+    #[must_use]
+    pub fn history_len(&self) -> (usize, usize) {
+        let h = self.history.read().unwrap_or_else(PoisonError::into_inner);
+        (h.len(), h.capacity())
     }
 }
 
 /// The routes (public for the tests).
-pub fn router(rx: watch::Receiver<Latest>) -> Router {
+pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/", get(index))
         .route("/events", get(events))
         .route("/api/status", get(status))
+        .route("/api/history", get(history_api))
         .route("/healthz", get(healthz))
         .route("/assets/{file}", get(asset))
-        .with_state(rx)
+        .with_state(state)
+}
+
+/// Query parameters of `/api/history`.
+#[derive(Debug, Default, serde::Deserialize)]
+struct HistoryQuery {
+    /// The last N seconds (relative to the newest sample).
+    seconds: Option<u64>,
+    /// From, Unix ms.
+    from: Option<i64>,
+    /// To, Unix ms.
+    to: Option<i64>,
+    /// At most this many points (default 720).
+    points: Option<usize>,
+}
+
+/// Default points of a history query: a day in 2-minute steps.
+const DEFAULT_POINTS: usize = 720;
+
+/// Resolves the query against the history and averages it down.
+fn read_history(h: &History, q: &HistoryQuery) -> history::Series {
+    let from_ms = match (q.from, q.seconds) {
+        (Some(f), _) => Some(f),
+        (None, Some(sec)) => {
+            // Relative to the newest sample, not the wall clock: the
+            // simulator's time line runs ahead of it.
+            let span = i64::try_from(sec.saturating_mul(1000)).unwrap_or(i64::MAX);
+            h.newest_ms()
+                .map(|t| t.saturating_sub(span).saturating_add(1000))
+        }
+        (None, None) => None,
+    };
+    h.query(history::Window {
+        from_ms,
+        to_ms: q.to,
+        points: q.points.unwrap_or(DEFAULT_POINTS),
+    })
+}
+
+async fn history_api(State(h): State<SharedHistory>, Query(q): Query<HistoryQuery>) -> Response {
+    let series = {
+        let guard = h.read().unwrap_or_else(PoisonError::into_inner);
+        read_history(&guard, &q)
+    };
+    Json(series).into_response()
 }
 
 async fn index(State(rx): State<watch::Receiver<Latest>>) -> Html<String> {
@@ -190,7 +291,7 @@ mod tests {
     #[tokio::test]
     async fn routes() {
         let (tx, rx) = watch::channel::<Latest>(None);
-        let app = router(rx);
+        let app = router(state(rx, 0));
         assert_eq!(
             get_text(app.clone(), "/healthz").await.0,
             StatusCode::SERVICE_UNAVAILABLE
@@ -227,7 +328,7 @@ mod tests {
     async fn events_stream() {
         let (tx, rx) = watch::channel::<Latest>(None);
         tx.send_replace(Some(Arc::new(Snapshot::example())));
-        let resp = router(rx)
+        let resp = router(state(rx, 0))
             .oneshot(Request::get("/events").body(Body::empty()).unwrap())
             .await
             .unwrap();
@@ -246,8 +347,47 @@ mod tests {
 
     #[test]
     fn start_binds_and_reports_busy_port() {
-        let web = Web::start("127.0.0.1:0".parse().unwrap()).unwrap();
-        assert!(Web::start(web.addr()).is_err());
-        web.publish(Snapshot::example());
+        let web = Web::start("127.0.0.1:0".parse().unwrap(), 60).unwrap();
+        assert!(Web::start(web.addr(), 0).is_err());
+        web.publish(Snapshot::example(), 1000);
+        assert_eq!(web.history_len(), (1, 60));
+    }
+
+    fn state(rx: watch::Receiver<Latest>, seconds: u64) -> AppState {
+        AppState {
+            latest: rx,
+            history: Arc::new(RwLock::new(History::new(seconds))),
+        }
+    }
+
+    /// `/api/history`: the last N seconds, averaged to the points asked
+    /// for; an empty history gives empty arrays, not an error.
+    #[tokio::test]
+    async fn history_route() {
+        let (_tx, rx) = watch::channel::<Latest>(None);
+        let st = state(rx, 3600);
+        let app = router(st.clone());
+        let (code, body) = get_text(app.clone(), "/api/history").await;
+        assert_eq!(code, StatusCode::OK);
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["t"].as_array().unwrap().len(), 0);
+        {
+            let mut h = st.history.write().unwrap();
+            for k in 0..3600_i64 {
+                let mut s = Snapshot::example();
+                s.pump.percent = u8::try_from(k % 100).unwrap();
+                h.push(history::Sample::from_snapshot(&s, 1_000_000 + k * 1000));
+            }
+        }
+        let (_, body) = get_text(app.clone(), "/api/history?seconds=600&points=60").await;
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["step_seconds"], 10);
+        assert_eq!(v["t"].as_array().unwrap().len(), 60);
+        // The window ends at the newest sample.
+        assert_eq!(v["t"][59], 1_000_000 + 3590 * 1000);
+        assert_eq!(v["temps"].as_array().unwrap().len(), 8);
+        let (_, body) = get_text(app, "/api/history?from=1000000&to=1009000").await;
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["t"].as_array().unwrap().len(), 10);
     }
 }
