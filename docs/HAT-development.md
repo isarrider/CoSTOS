@@ -507,6 +507,25 @@ re-run):
 | GPIO use | all_pt1000 uses GPIO 9, 10, 11 (SPI0) for channel and reference selection, so SPI0 is no longer free there (earlier notes said it was) | 🟡 fine if nothing needs SPI0 |
 | DRC report | 0 violations, 0 unconnected, 0 footprint errors for both; the all_pt1000 report names `CoSTOS_HAT_AllPt1000_RevB.kicad_pcb`, the file is `CoSTOS_HAT_AllPt1000.kicad_pcb`. Track counts in the files (3 818 / 5 062 segments) differ from the 3 948 / 5 323 quoted | 🟡 confirm the report is from these files |
 
+**Re-check of Gemini's fix of 1 Dec 2026, evening** (branches
+`CoSTOS_Hats_2026_12` and `Workbench_2026_12`; netlists and routed
+boards checked here with our own copper-connectivity script, KiCad not
+run here):
+
+| Point | Found | Rating |
+|---|---|---|
+| Reference returns | Q2 and Q3 sources moved to AGND in the netlist, the schematic and the routed board of both editions. Copper check: one single AGND island on each board, holding U1 pin 4, Q1 (onewire) or Q1, Q1B–H (all_pt1000), Q2, Q3, Q24, the ramp capacitors and NT1; GND is likewise one connected net. The netlist diff against `CoSTOS_Hats_2026_12_01` is exactly these two pins | 🟢 fixed |
+| Pi ground pins | J1 pins 9 and 14 sit on AGND, so the Pi ties AGND to GND a second time besides NT1, and part of the Pi's supply return flows into AGND. Both pins and NT1 are at the header end of the island (y 82–87 mm), 16 mm from the reference transistors and U1 (y 100–104 mm), so that current does not pass them | 🟢 harmless as routed; keep it so in later edits |
+| Q24 on onewire | Outside the AGND pour (about 146.7 / 133.0 mm), reached by its own track that carries only its own ≈ 3 mA: a constant drop in series with the 1.5 kΩ reference, taken out by the calibration (S11) | 🟢 |
+| DRC report | Now names the shipped files (`CoSTOS_HAT_RevB.kicad_pcb`, `CoSTOS_HAT_AllPt1000.kicad_pcb`): 0 violations, 0 unconnected, 0 footprint errors | 🟢 |
+| Segment counts | 3 814 segments / 481 vias (onewire), 5 096 / 608 (all_pt1000), counted in the files: match Gemini's tables | 🟢 |
+| SPI0 | all_pt1000: GPIO 10 (pin 19) PT_SEL7, GPIO 9 (pin 21) PT_SEL8, GPIO 11 (pin 23) REF_MID_SEL, now stated in the README; I²C1 free on both | 🟢 documented |
+| BOM | Unchanged against the afternoon upload: no cost change | 🟢 |
+
+Ready for the two prototypes from our side. Before ordering, open both
+boards once in KiCad and run DRC there yourself (a minute), so the
+report does not come from the generator alone.
+
 ## 5. Assembly services compared (D7, D20)
 
 The estimates in 8.2 use JLCPCB. Other services, as published in
