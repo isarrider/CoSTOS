@@ -492,6 +492,21 @@ ngspice with Gemini's own netlist (29 Nov 2026):
 | Protection | 100 nF on every wire, 2 × 100 Ω, clamp diodes; ESD (8 kV, 150 pF) ends near 12 V. The roof cable is about 25 m one way (about 3 m outdoors), not "3 m". 24 V on a return wire burns the 2 × 100 Ω open (acting as a fuse) | TVS footprints, not populated (D29); external SP10 for the collector line | 🟢 decided |
 | Header | Plain 11 mm female header instead of the stacking header (D16) | Fine for now: shadow mode starts without a HAT (D11). Check the height against a Pi 5 Active Cooler | 🟡 |
 
+**Check of Gemini's upload of 1 Dec 2026** (branch `CoSTOS_Hats_2026_12_01`;
+netlists, BOMs and Gemini's ngspice suite run here, KiCad DRC not
+re-run):
+
+| Point | Found | Rating |
+|---|---|---|
+| D27 | R101A–D on C17513 (1 %), R102, R103A/B and R116A–C on C110774 (0.1 %), still the only fee part | 🟢 |
+| D30 | R116A in series with R116B ∥ R116C = 1.50 kΩ, switched by Q24 (10 kΩ gate pull-down), GPIO 16 (onewire) / GPIO 11 (all_pt1000); ngspice: the three references give 0.648 / 0.885 / 1.082 V, as the divider predicts | 🟢 |
+| D28 | Q1S…Q1HS in every first wire, source on the terminal, drain on the shared node, gate on the channel's select line. ngspice: a dead short on an unselected first wire moves the reading by 0.3 µV; the transistor drops 44 µV (≈ 0.12 Ω, about 0.03 K, constant) | 🟢 |
+| D29 | 2 (onewire) / 16 (all_pt1000) SOD-323 footprints on the terminal side, DNP | 🟢 |
+| 50 Ω | Noted in the SPICE file for the software | 🟢 |
+| **Reference returns** | Q1 (sensor) and Q24 (1.5 kΩ) return to **AGND**, but Q2 (1 kΩ) and Q3 (2 kΩ) to **GND**. Any voltage between the two grounds at those transistors (pump driver and relay currents flow in GND; the grounds meet only at NT1 and the Pi) adds to two of the three references but not to the sensors: 1 mV ≈ 0.5 K | 🔴 move Q2 and Q3 sources to AGND |
+| GPIO use | all_pt1000 uses GPIO 9, 10, 11 (SPI0) for channel and reference selection, so SPI0 is no longer free there (earlier notes said it was) | 🟡 fine if nothing needs SPI0 |
+| DRC report | 0 violations, 0 unconnected, 0 footprint errors for both; the all_pt1000 report names `CoSTOS_HAT_AllPt1000_RevB.kicad_pcb`, the file is `CoSTOS_HAT_AllPt1000.kicad_pcb`. Track counts in the files (3 818 / 5 062 segments) differ from the 3 948 / 5 323 quoted | 🟡 confirm the report is from these files |
+
 ## 5. Assembly services compared (D7, D20)
 
 The estimates in 8.2 use JLCPCB. Other services, as published in
