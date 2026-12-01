@@ -3,13 +3,17 @@
 //! **Layout** (first version: the reference installation, fixed):
 //!
 //! ```text
-//!   S1 ●┐ collector ───── flow ──┐
-//!      ╱▔▔▔▔▔▔▔╱                 │       ┌────────┐ ← S3 (1270 mm)
-//!     ╱_______╱                  └─(S4)─►│ ~coil~ │ ← S2 (560 mm)
-//!      ▲                                 │ ~coil~ │
-//!      └──── return ◄─(pump)─────(S5)────┘        │
-//!                                        └────────┘
+//!                                  ┌── flow ── collector ●S1
+//!  S3 (1270 mm) → ┌────────┐      │          ╱▔▔▔▔▔▔▔╱
+//!  S2 (560 mm)  → │ ~coil~ │◄(S4)─┘         ╱_______╱
+//!                 │ ~coil~ │                    ▲
+//!                 │        │──(S5)───(pump)►────┘ return
+//!                 └────────┘
 //! ```
+//!
+//! The store stands on the left, the collector on the right, so the pump
+//! on the return points the way the fluid goes: from the store towards
+//! the collector.
 //!
 //! The store is drawn to scale (1845 mm high, Ø 790 mm, solar coil
 //! 300–810 mm, sensors at their sleeves, installation.md); later the
@@ -39,7 +43,7 @@ const COIL_TOP_MM: f64 = 810.0;
 const COIL_BOTTOM_MM: f64 = 300.0;
 
 /// Store drawing: x, width, top and bottom in SVG units.
-const ST_X: f64 = 410.0;
+const ST_X: f64 = 150.0;
 const ST_W: f64 = 130.0;
 const ST_TOP: f64 = 50.0;
 const ST_BOTTOM: f64 = 350.0;
@@ -122,22 +126,22 @@ pub fn render(snap: &Snapshot) -> Markup {
     let (y_s2, y_s3) = (y_of(S2_MM), y_of(S3_MM));
     let off = |y: f64| (y - ST_TOP) / (ST_BOTTOM - ST_TOP);
 
-    // Solar coil: zigzag from the inlet (top) down to the outlet.
-    let mut coil = format!("M{ST_X} {y_in:.1}");
+    // Solar coil: zigzag from the inlet (top, right side, where the pipes
+    // come in) down to the outlet.
+    let st_r = ST_X + ST_W;
+    let mut coil = format!("M{st_r} {y_in:.1}");
     let turns = 7;
     for i in 1..=turns {
         let y = y_in + (y_out - y_in) * f64::from(i) / f64::from(turns);
-        let x = if i % 2 == 1 {
-            ST_X + ST_W - 14.0
-        } else {
-            ST_X + 14.0
-        };
+        let x = if i % 2 == 1 { ST_X + 14.0 } else { st_r - 14.0 };
         coil.push_str(&format!(" L{x:.1} {y:.1}"));
     }
-    coil.push_str(&format!(" L{ST_X} {y_out:.1}"));
+    coil.push_str(&format!(" L{st_r} {y_out:.1}"));
 
-    let flow = format!("M220 50 H255 V{y_in:.1} H{ST_X}");
-    let ret = format!("M{ST_X} {y_out:.1} H100 V110");
+    // Flow: collector outlet (top left of the panel) → store coil inlet.
+    let flow = format!("M470 50 H435 V{y_in:.1} H{st_r}");
+    // Return: coil outlet → pump → collector inlet (bottom right).
+    let ret = format!("M{st_r} {y_out:.1} H610 V110");
 
     html! {
         svg class="diagram" viewBox="0 -12 690 392" role="img"
@@ -152,12 +156,12 @@ pub fn render(snap: &Snapshot) -> Markup {
             }
             // Collector: a tilted panel of tubes.
             g class="collector" {
-                path class="panel" d="M40 40 H220 L200 110 H20 Z" {}
+                path class="panel" d="M470 40 H650 L630 110 H450 Z" {}
                 @for i in 0..8 {
-                    @let x = 50.0 + 20.0 * f64::from(i);
+                    @let x = 480.0 + 20.0 * f64::from(i);
                     path class="tube" d=(format!("M{x} 44 L{:.1} 106", x - 18.0)) {}
                 }
-                text class="name" x="30" y="132" { "Collector" }
+                text class="name" x="540" y="132" text-anchor="middle" { "Collector" }
             }
             // Pipes, with moving dashes while the pump runs.
             path class=(format!("pipe hot{run}")) d=(flow) {}
@@ -177,21 +181,22 @@ pub fn render(snap: &Snapshot) -> Markup {
             // Pump on the return.
             g class=(if running { "pump on" } else { "pump" }) {
                 title { "Solar pump: " (snap.pump.percent) " %" }
-                circle cx="200" cy=(y_out) r="16" {}
-                path d=(format!("M193 {:.1} L210 {y_out:.1} L193 {:.1} Z", y_out - 9.0, y_out + 9.0)) {}
-                text class="val" x="200" y=(y_out + 40.0) text-anchor="middle" {
+                circle cx="500" cy=(y_out) r="16" {}
+                path d=(format!("M493 {:.1} L510 {y_out:.1} L493 {:.1} Z", y_out - 9.0, y_out + 9.0)) {}
+                text class="val" x="500" y=(y_out + 40.0) text-anchor="middle" {
                     @if running { (snap.pump.percent) " %" } @else { "off" }
                 }
             }
             // Sensors.
-            (sensor(s1, (222.0, 50.0), (236.0, -2.0)))
+            (sensor(s1, (470.0, 50.0), (330.0, -2.0)))
             // S4 and S5 sit at the store (installation.md), so they are
             // drawn just in front of the coil's inlet and outlet, one above
             // the other.
-            (sensor(s4, (ST_X - 22.0, y_in), (ST_X - 140.0, y_in - 52.0)))
-            (sensor(s5, (ST_X - 22.0, y_out), (ST_X - 140.0, y_out + 10.0)))
-            (sensor(s2, (ST_X + 10.0, y_s2), (ST_X + ST_W + 12.0, y_s2 - 22.0)))
-            (sensor(s3, (ST_X + 10.0, y_s3), (ST_X + ST_W + 12.0, y_s3 - 22.0)))
+            (sensor(s4, (st_r + 22.0, y_in), (st_r + 22.0, y_in - 52.0)))
+            (sensor(s5, (st_r + 22.0, y_out), (st_r + 22.0, y_out + 10.0)))
+            // S2 and S3 sit in the left-hand sleeves (installation.md).
+            (sensor(s2, (ST_X + 10.0, y_s2), (ST_X - 130.0, y_s2 - 22.0)))
+            (sensor(s3, (ST_X + 10.0, y_s3), (ST_X - 130.0, y_s3 - 22.0)))
             text class="clock" x="684" y="376" text-anchor="end" { (snap.time) }
         }
     }
