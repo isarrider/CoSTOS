@@ -22,6 +22,7 @@
 //! | `costos_alarm{kind="…"}` | 1 while active: `sensor`, `store_max`, `no_circulation`, `delta_t_too_high`, `night_circulation` |
 //! | `costos_heat_power_w` | heat output into the store now, W (flow from the duty × ρc × (S4 − S5)); not written with the pump off |
 //! | `costos_heat_wh_total`, `costos_heat_loss_wh_total`, `costos_pump_seconds_total`, `costos_starts_total`, `costos_pump_wh_total`, `costos_collector_hot_seconds_total` | the counters |
+//! | `costos_speed_level_percent` | the speed control's inner level: the PI controller's integral part (BX-like steps: the current step speed); with `costos_PWM_0_10V_A` and `costos_delta_t` against `costos_setting_speed_setpoint_k` it shows how the controller works |
 //! | `costos_uptime_seconds`, `costos_cycle_ms` (time the control second took, reading to decision), `costos_tick_late_ms` (how late the second started against its schedule) | daemon health: alert when it stalls or the Pi is overloaded |
 //! | `costos_vbus_data_age_seconds`, `costos_vbus_unusable_seconds_total` | shadow mode: how old vbus2influx's data is, and how many seconds had none usable |
 //! | `costos_metrics_waiting`, `costos_metrics_sent_total`, `costos_metrics_dropped_total` | the push itself |

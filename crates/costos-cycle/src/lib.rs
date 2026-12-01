@@ -160,6 +160,13 @@ impl CycleState {
         }
     }
 
+    /// The speed control's inner level, % (diagnostics: the PI
+    /// controller's integral part, or the current step speed).
+    #[must_use]
+    pub const fn speed_level(&self) -> f32 {
+        self.solar.speed_level()
+    }
+
     /// The counters, for saving.
     #[must_use]
     pub const fn counters(&self) -> Counters {

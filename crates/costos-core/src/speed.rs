@@ -213,6 +213,15 @@ pub struct SpeedState {
     last: Seconds,
 }
 
+impl SpeedState {
+    /// The controller's inner level, % (read-only, for diagnostics): the
+    /// PI controller's integral part, or the current step speed.
+    #[must_use]
+    pub const fn level(&self) -> f32 {
+        self.level
+    }
+}
+
 /// What the speed control is doing, for the interface and the log.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpeedStatus {

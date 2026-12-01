@@ -577,6 +577,8 @@ fn run(o: &Options) -> Result<(), String> {
                     if let Some(cmp) = &comparison {
                         d.extend(cmp.day.series());
                     }
+                    // Speed control internals, for tuning.
+                    d.push(("speed_level_percent", f64::from(state.speed_level())));
                     // Health: of the daemon, the source and the push.
                     d.push(("uptime_seconds", started.elapsed().as_secs_f64()));
                     d.push(("cycle_ms", cycle_start.elapsed().as_secs_f64() * 1000.0));

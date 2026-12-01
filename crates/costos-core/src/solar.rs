@@ -142,6 +142,15 @@ pub struct SolarState {
     anti_seize: AntiSeizeState,
 }
 
+impl SolarState {
+    /// The speed control's inner level, % (see
+    /// [`crate::speed::SpeedState::level`]).
+    #[must_use]
+    pub const fn speed_level(&self) -> f32 {
+        self.speed.level()
+    }
+}
+
 /// What one cycle decided, and why, function by function.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SolarOutput {
