@@ -3,12 +3,12 @@
 //! **Layout** (first version: the reference installation, fixed):
 //!
 //! ```text
-//!   S1 ●┐ collector ───── flow (S4) ──┐
-//!      ╱▔▔▔▔▔▔▔╱                      │   ┌────────┐ ← S3 (1270 mm)
-//!     ╱_______╱                       └──►│ ~coil~ │ ← S2 (560 mm)
-//!      ▲                                  │ ~coil~ │
-//!      └────── return ◄─(pump)─ (S5) ─────┘        │
-//!                                         └────────┘
+//!   S1 ●┐ collector ───── flow ──┐
+//!      ╱▔▔▔▔▔▔▔╱                 │       ┌────────┐ ← S3 (1270 mm)
+//!     ╱_______╱                  └─(S4)─►│ ~coil~ │ ← S2 (560 mm)
+//!      ▲                                 │ ~coil~ │
+//!      └──── return ◄─(pump)─────(S5)────┘        │
+//!                                        └────────┘
 //! ```
 //!
 //! The store is drawn to scale (1845 mm high, Ø 790 mm, solar coil
@@ -136,7 +136,7 @@ pub fn render(snap: &Snapshot) -> Markup {
     }
     coil.push_str(&format!(" L{ST_X} {y_out:.1}"));
 
-    let flow = format!("M220 50 H340 V{y_in:.1} H{ST_X}");
+    let flow = format!("M220 50 H255 V{y_in:.1} H{ST_X}");
     let ret = format!("M{ST_X} {y_out:.1} H100 V110");
 
     html! {
@@ -177,16 +177,19 @@ pub fn render(snap: &Snapshot) -> Markup {
             // Pump on the return.
             g class=(if running { "pump on" } else { "pump" }) {
                 title { "Solar pump: " (snap.pump.percent) " %" }
-                circle cx="250" cy=(y_out) r="16" {}
-                path d=(format!("M243 {:.1} L260 {y_out:.1} L243 {:.1} Z", y_out - 9.0, y_out + 9.0)) {}
-                text class="val" x="250" y=(y_out + 40.0) text-anchor="middle" {
+                circle cx="200" cy=(y_out) r="16" {}
+                path d=(format!("M193 {:.1} L210 {y_out:.1} L193 {:.1} Z", y_out - 9.0, y_out + 9.0)) {}
+                text class="val" x="200" y=(y_out + 40.0) text-anchor="middle" {
                     @if running { (snap.pump.percent) " %" } @else { "off" }
                 }
             }
             // Sensors.
             (sensor(s1, (222.0, 50.0), (236.0, -2.0)))
-            (sensor(s4, (340.0, 160.0), (212.0, 140.0)))
-            (sensor(s5, (365.0, y_out), (275.0, y_out + 13.0)))
+            // S4 and S5 sit at the store (installation.md), so they are
+            // drawn just in front of the coil's inlet and outlet, one above
+            // the other.
+            (sensor(s4, (ST_X - 22.0, y_in), (ST_X - 140.0, y_in - 52.0)))
+            (sensor(s5, (ST_X - 22.0, y_out), (ST_X - 140.0, y_out + 10.0)))
             (sensor(s2, (ST_X + 10.0, y_s2), (ST_X + ST_W + 12.0, y_s2 - 22.0)))
             (sensor(s3, (ST_X + 10.0, y_s3), (ST_X + ST_W + 12.0, y_s3 - 22.0)))
             text class="clock" x="684" y="376" text-anchor="end" { (snap.time) }
