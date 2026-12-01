@@ -43,6 +43,7 @@
     "circulation_window_s": 600,
     "circulation_collector_drop_k": 3.0,
     "circulation_flow_over_store_k": 2.0,
+    "circulation_flow_rise_k": 3.0,
     "circulation_flow_over_return_k": 2.0,
     "circulation_collector_over_flow_k": 10.0,
     "circulation_failures_to_inhibit": 3,

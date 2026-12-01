@@ -223,6 +223,10 @@ pub struct Monitor {
     pub circulation_window_s: u64,
     pub circulation_collector_drop_k: f32,
     pub circulation_flow_over_store_k: f32,
+    /// Added 1 Dec 2026; documents saved before have no such field and
+    /// get the default (3 K) when read, so they stay valid.
+    #[serde(default = "default_flow_rise")]
+    pub circulation_flow_rise_k: f32,
     pub circulation_flow_over_return_k: f32,
     pub circulation_collector_over_flow_k: f32,
     pub circulation_failures_to_inhibit: u8,
@@ -280,6 +284,12 @@ pub struct SensorOffsets {
     pub store_top_k: f32,
     pub flow_k: f32,
     pub return_k: f32,
+}
+
+/// Default of [`Monitor::circulation_flow_rise_k`] for documents saved
+/// before it existed.
+const fn default_flow_rise() -> f32 {
+    3.0
 }
 
 /// Why a settings document can't be used. Names the field, so the web
@@ -442,6 +452,7 @@ impl Settings {
                 circulation_window_s: m.circulation_window.get(),
                 circulation_collector_drop_k: m.circulation_collector_drop.get(),
                 circulation_flow_over_store_k: m.circulation_flow_over_store.get(),
+                circulation_flow_rise_k: m.circulation_flow_rise.get(),
                 circulation_flow_over_return_k: m.circulation_flow_over_return.get(),
                 circulation_collector_over_flow_k: m.circulation_collector_over_flow.get(),
                 circulation_failures_to_inhibit: m.circulation_failures_to_inhibit,
@@ -552,6 +563,10 @@ impl Settings {
                 m.circulation_flow_over_store_k,
                 "monitor.circulation_flow_over_store_k",
             )?,
+            circulation_flow_rise: kelvin(
+                m.circulation_flow_rise_k,
+                "monitor.circulation_flow_rise_k",
+            )?,
             circulation_flow_over_return: kelvin(
                 m.circulation_flow_over_return_k,
                 "monitor.circulation_flow_over_return_k",
@@ -661,6 +676,21 @@ mod tests {
         assert_eq!(back, s);
         let again = Settings::from_cycle_config(&back.to_cycle_config().unwrap());
         assert_eq!(again, s);
+    }
+
+    /// A document saved before `circulation_flow_rise_k` existed loads,
+    /// with the default.
+    #[test]
+    fn older_document_without_flow_rise_loads() {
+        let text = Settings::reference().to_json().unwrap();
+        let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        v["monitor"]
+            .as_object_mut()
+            .unwrap()
+            .remove("circulation_flow_rise_k");
+        let s: Settings = serde_json::from_value(v).unwrap();
+        let c = s.to_cycle_config().unwrap();
+        assert!((c.monitor.circulation_flow_rise.get() - 3.0).abs() < 1e-6);
     }
 
     #[test]

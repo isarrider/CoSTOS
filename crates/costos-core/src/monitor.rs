@@ -11,7 +11,7 @@
 //! |---|---|---|---|
 //! | Sensor fault | Any configured sensor has no valid value | Cable, connector, sensor, hung bus | Alarm at once; clears after 60 s valid |
 //! | Store maximum | The store maximum is reached | Full store in summer | Notice |
-//! | No circulation | **At a start:** within 10 min, neither has the collector cooled by 3 K below its start value, nor (with a flow sensor) has the flow got 2 K warmer than the store bottom. **While running** (with flow and return sensors): in each further 10 min, there was no moment with the flow at least 2 K warmer than the return **and** the collector at most 10 K warmer than the flow | Dead or unpowered pump, stuck rotor, air lock, broken PWM line | Alarm; after 3 failed checks in a row the pump is inhibited until the alarm is acknowledged |
+//! | No circulation | **At a start:** within 10 min, neither has the collector cooled by 3 K below its start value, nor (with a flow sensor) has the flow got 2 K warmer than the store bottom or 3 K warmer than at the start. **While running** (with flow and return sensors): in each further 10 min, there was no moment with the flow at least 2 K warmer than the return **and** the collector at most 10 K warmer than the flow | Dead or unpowered pump, stuck rotor, air lock, broken PWM line | Alarm; after 3 failed checks in a row the pump is inhibited until the alarm is acknowledged |
 //! | ΔT too high | Running, ΔT above 50 K for 20 min, and the store bottom warmed by less than 1 K meanwhile | Air in the loop, closed valve, scaled coil, pump far too slow | Alarm |
 //! | Night circulation | Pump off between 23:00 and 05:00, and within 30 min the collector warmed by 3 K while the store bottom cooled by 0.5 K | Faulty non-return valve (gravity circulation) | Alarm |
 //!
@@ -40,6 +40,23 @@
 //! collector was never more than 7.6 K above the flow for a whole window).
 //! The other checks raised nothing either over the 147 days.
 //!
+//! **Weak starts (added 1 Dec 2026).** With the S1 offset of +8 K the
+//! pump starts at a *real* ΔT of 5 K (the BX, deciding on the uncorrected
+//! reading, started at about 13 K). On a warm store in the morning the
+//! collector is then only 4–5 K above the store bottom, the pump runs at
+//! its 30 % minimum, and the hot fluid needs over 7 minutes through the
+//! 25 m pipe: the collector settles instead of cooling by 3 K, and the
+//! flow never gets 2 K above the store. The simulation raised the alarm
+//! (and would have inhibited the pump after three such starts) although
+//! the loop circulated. What does show it is the flow sensor itself: it
+//! warms steadily as the hot fluid arrives. So a start also counts as
+//! circulating when the flow has warmed by 3 K since the start. In the
+//! recording, of the 160 starts that ran 10 min or longer, 148 showed
+//! that rise (median after 189 s, at the latest after 319 s); the other
+//! 12 had a pre-warmed pipe and were already caught by the two original
+//! criteria, so none of them gets the alarm. A dead pump moves no fluid,
+//! and the flow sensor at the store doesn't warm.
+//!
 //! **Not here yet:** "flow and return swapped". In the recording the
 //! return sensor (S5) responds *first* after a normal start (the store's
 //! coil contents pass it), so the obvious rule would misfire; it needs a
@@ -60,6 +77,9 @@ pub struct MonitorConfig {
     pub circulation_collector_drop: Kelvin,
     /// No circulation: or the flow must get this much warmer than the store bottom.
     pub circulation_flow_over_store: Kelvin,
+    /// No circulation: or the flow must have warmed this much since the
+    /// start. Added 1 Dec 2026 for weak starts (see the module docs).
+    pub circulation_flow_rise: Kelvin,
     /// No circulation while running: the flow must get this much warmer
     /// than the return at least once per window ...
     pub circulation_flow_over_return: Kelvin,
@@ -93,6 +113,7 @@ impl MonitorConfig {
         circulation_window: Seconds::new(600),
         circulation_collector_drop: Kelvin::from_const(3.0),
         circulation_flow_over_store: Kelvin::from_const(2.0),
+        circulation_flow_rise: Kelvin::from_const(3.0),
         circulation_flow_over_return: Kelvin::from_const(2.0),
         circulation_collector_over_flow: Kelvin::from_const(10.0),
         circulation_failures_to_inhibit: 3,
@@ -189,6 +210,8 @@ pub struct MonitorState {
     sensor_bad_at: Seconds,
     /// Current run: start time and collector at the start.
     run_start: Option<Mark>,
+    /// Current run: the flow at the start, if it had a value.
+    run_flow_start: Option<f32>,
     /// Whether the current run already showed circulation (or got its verdict).
     run_judged: bool,
     /// While running: start of the current window, and whether it showed
@@ -269,16 +292,24 @@ pub fn step(
             if s.run_start.is_none() {
                 // A start: remember the collector, judge this run later.
                 s.run_start = collector.map(|value| Mark { at: now, value });
+                s.run_flow_start = inputs.flow.and_then(|r| r.ok()).map(Celsius::get);
                 s.run_judged = false;
             }
             if let (Some(start), false) = (s.run_start, s.run_judged) {
                 let cooled = collector
                     .is_some_and(|c| c <= start.value - config.circulation_collector_drop.get());
-                let flow_warm = match (inputs.flow.and_then(|r| r.ok()), store) {
-                    (Some(f), Some(st)) => f.get() >= st + config.circulation_flow_over_store.get(),
+                let flow_now = inputs.flow.and_then(|r| r.ok()).map(Celsius::get);
+                let flow_warm = match (flow_now, store) {
+                    (Some(f), Some(st)) => f >= st + config.circulation_flow_over_store.get(),
                     _ => false,
                 };
-                if cooled || flow_warm {
+                // The hot fluid arriving at the store warms the flow
+                // sensor, even when it can't get 2 K above a warm store.
+                let flow_rose = match (flow_now, s.run_flow_start) {
+                    (Some(f), Some(f0)) => f >= f0 + config.circulation_flow_rise.get(),
+                    _ => false,
+                };
+                if cooled || flow_warm || flow_rose {
                     // The loop reacts: this start is fine, the streak ends.
                     s.run_judged = true;
                     s.circulation_failures = 0;
@@ -319,6 +350,7 @@ pub fn step(
             // Pump off: the next "on" is a new start. A run shorter than
             // the window (anti-seize, a short cloud gap) gets no verdict.
             s.run_start = None;
+            s.run_flow_start = None;
             s.run_judged = false;
         }
     }
@@ -447,6 +479,42 @@ mod tests {
             s = ns;
             assert!(!a.no_circulation);
         }
+    }
+
+    /// A weak start on a warm store: the collector settles 2 K above the
+    /// store instead of cooling by 3 K, the flow never gets 2 K above the
+    /// store, but it warms from 40.8 to 45.5 °C as the hot fluid arrives
+    /// (the daemon's simulator, 1 Dec 2026). That is circulation.
+    #[test]
+    fn circulation_seen_when_the_flow_warms() {
+        let cfg = MonitorConfig::DEFAULT;
+        let mut s = MonitorState::default();
+        for t in 0..900_u64 {
+            #[allow(clippy::cast_precision_loss)]
+            let x = (t as f32 / 600.0).min(1.0);
+            let mut i = base(t, true, 50.4 - 1.9 * x, 46.2);
+            i.flow = Some(c(40.8 + 4.7 * x));
+            let (ns, a, _) = step(&cfg, s, &i);
+            s = ns;
+            assert!(!a.no_circulation, "alarm at {t} s");
+        }
+        // Without the new criterion the same start would fail.
+        let old = MonitorConfig {
+            circulation_flow_rise: Kelvin::from_const(100.0),
+            ..cfg
+        };
+        let mut s = MonitorState::default();
+        let mut alarm = false;
+        for t in 0..900_u64 {
+            #[allow(clippy::cast_precision_loss)]
+            let x = (t as f32 / 600.0).min(1.0);
+            let mut i = base(t, true, 50.4 - 1.9 * x, 46.2);
+            i.flow = Some(c(40.8 + 4.7 * x));
+            let (ns, a, _) = step(&old, s, &i);
+            s = ns;
+            alarm |= a.no_circulation;
+        }
+        assert!(alarm);
     }
 
     /// A stuck pump: the collector keeps rising, the flow stays cold. The
