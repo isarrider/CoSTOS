@@ -839,6 +839,7 @@ From its ESPHome configuration (`Software/hardware/interval.yaml` and friends):
 | Metrics | Every second to VictoriaMetrics, `costos_*` series, memory queue (6.5) | Disk buffer, clock check |
 | Stopping | SIGTERM (`docker stop`, systemd) or SIGINT ends the loop after the current second, saves the counters and prints the summary | — |
 | Settings by hand | `--export-settings` prints the settings in use, `--import-settings FILE --note TEXT` validates a file and saves it as the next revision (used after a restart) | The web interface (7) |
+| Web interface | `--web ADDR`: the live overview (7, slice 1), read-only | The other pages (7) |
 | Container | `Dockerfile`: static musl binary, image `FROM scratch`, amd64 and arm64, published by CI as `ghcr.io/isarrider/costos` | — |
 
 ```sh
@@ -1017,6 +1018,26 @@ The web interface is the only user interface. It shows the live state of the
 system and is where **everything** is configured: from first setup (which
 sensor is on which input) to control parameters and integrations. Nobody
 should ever need to edit a file or open a shell to run CoSTOS.
+
+**Implemented so far: slice 1, the live overview (read-only)**, in
+`crates/costos-web`, served by `costosd --web 0.0.0.0:8080`. Tested in
+light and dark mode, on desktop and phone widths, with the simulator and
+in shadow mode.
+
+| Slice | Content | Status | Rating |
+|---|---|---|---|
+| 1 Overview | Banners (alarms, safety interventions, inhibit, sensor faults); server-drawn system diagram (collector, pipes with moving dashes while the pump runs, pump with speed, the store to scale with its stratification on a cool-warm scale, S1–S5 with values or faults); cards for pump, control, shadow comparison (BX pump and speed, this second, today's agreement) and counters; live every second over SSE, a 5 s refresh without JavaScript; `GET /api/status` (JSON), `GET /healthz` | **done** | 🟢 |
+| 2 Events | State changes, faults, interventions, shadow differences, settings changes | next | 🟡 |
+| 3 History | uPlot charts from VictoriaMetrics, CoSTOS next to the BX | | 🟡 |
+| 4 Login and security | 7.5 | before anything can be changed | 🟡 |
+| 5 Settings → System | Forms from the settings definitions, draft → diff → apply as a revision, restore | | 🟡 |
+| 6 Manual mode | With timeout; safety limits stay | useful with the HAT | 🟡 |
+| 7 Settings → Hardware, setup wizard | Sensor assignment with live readings, output test | waits for the HAT | 🔴 |
+
+Not yet as specified: the diagram is the reference installation's
+fixed layout (the store shape from the settings comes with slice 5),
+and the current heat output is not shown yet (it needs a flow value per
+second from the heat counter).
 
 ### 7.1 Pages
 
@@ -1754,7 +1775,7 @@ has two free ½" sleeves) once the HAT exists.
 docker run -d --name costos --restart unless-stopped --network host \
   -v /srv/costos:/data -e TZ=Europe/Berlin \
   ghcr.io/isarrider/costos --shadow http://localhost:11110/ \
-  --metrics http://localhost:8428
+  --metrics http://localhost:8428 --web 0.0.0.0:8080
 docker logs -f costos
 ```
 
