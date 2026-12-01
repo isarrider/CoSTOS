@@ -6,10 +6,11 @@
 //!
 //! | Series | Value |
 //! |---|---|
-//! | `costos_temperature_NN` | each sensor, °C, numbered like its VBus channel (S1 → `01`, as `vbus2influx_temperature_01`). **Not written while faulty**: a gap, not a fake value |
+//! | `costos_temperature_NN` | each sensor, °C, numbered like its VBus channel (S1 → `01`, as `vbus2influx_temperature_01`), S1–S5 and the measured-only S6–S8. **Not written while faulty**: a gap, not a fake value |
 //! | `costos_sensor_fault_NN` | 1 while that sensor is faulty, else 0 |
 //! | `costos_relay_01` | 100 while the pump runs, else 0 (like the BX's R1 in `vbus2influx_relay_01`) |
 //! | `costos_PWM_0_10V_A` | pump speed, % (like `vbus2influx_PWM_0_10V_A`) |
+//! | `costos_relay_02` … `_05`, `costos_PWM_0_10V_B` | 0: not in use, written so every series vbus2influx has today exists under `costos_` too |
 //! | `costos_requested_percent` | what the control chain asked for before the supervisor |
 //! | `costos_delta_t` | collector − store bottom, K (with offsets) |
 //! | `costos_delta_t_status` | 0 idle, 1 started, 2 running, 3 held by flow/return, 4 held by minimum run, 5 stopped, 6 below collector minimum, 7 sensor fault |
@@ -114,19 +115,32 @@ const fn class_code(c: Class) -> u8 {
 }
 
 /// One control second as Prometheus text. `channels` are the VBus channel
-/// numbers of S1..S5 (0 = not configured).
+/// numbers of S1..S5 (0 = not configured); `extra` the measured-only
+/// sensors S6..S8 with theirs.
 #[must_use]
-pub fn sample(out: &CycleOutput, channels: [u8; 5], shadow: Option<Class>, ts: u64) -> String {
-    let mut s = String::with_capacity(1600);
+pub fn sample(
+    out: &CycleOutput,
+    channels: [u8; 5],
+    extra: [(Option<Reading>, u8); 3],
+    shadow: Option<Class>,
+    ts: u64,
+) -> String {
+    let mut s = String::with_capacity(1800);
     let r = &out.readings;
-    let roles: [Option<Reading>; 5] = [
-        Some(r.collector),
-        Some(r.store_bottom),
-        r.store_top,
-        r.flow,
-        r.ret,
+    let [c1, c2, c3, c4, c5] = channels;
+    let [e6, e7, e8] = extra;
+    let roles: [(Option<Reading>, u8); 8] = [
+        (Some(r.collector), c1),
+        (Some(r.store_bottom), c2),
+        (r.store_top, c3),
+        (r.flow, c4),
+        (r.ret, c5),
+        e6,
+        e7,
+        e8,
     ];
-    for (reading, ch) in roles.iter().zip(channels) {
+    for (reading, ch) in &roles {
+        let ch = *ch;
         let Some(reading) = reading else { continue };
         if ch == 0 {
             continue;
@@ -147,6 +161,18 @@ pub fn sample(out: &CycleOutput, channels: [u8; 5], shadow: Option<Class>, ts: u
         ts,
     );
     line(&mut s, "costos_PWM_0_10V_A", duty, ts);
+    // The BX's other outputs, as vbus2influx writes them: CoSTOS has no
+    // second relay or PWM in use, so they are 0, and a dashboard built on
+    // the vbus2influx series finds every one of them.
+    for name in [
+        "costos_relay_02",
+        "costos_relay_03",
+        "costos_relay_04",
+        "costos_relay_05",
+        "costos_PWM_0_10V_B",
+    ] {
+        line(&mut s, name, 0, ts);
+    }
     line(
         &mut s,
         "costos_requested_percent",
@@ -460,9 +486,15 @@ mod tests {
             costos_core::TimeOfDay::MIDNIGHT,
             &raw,
         );
+        let extra = [
+            (Some(Ok(costos_core::Celsius::from_const(35.5))), 6),
+            (Some(Err(costos_core::SensorFault::Stale)), 7),
+            (None, 8),
+        ];
         let s = sample(
             &out,
             [1, 2, 3, 4, 5],
+            extra,
             Some(Class::OnlyCostos),
             1_764_444_000_000,
         );
@@ -475,9 +507,20 @@ mod tests {
             !s.contains("costos_temperature_04"),
             "faulty sensor written"
         );
-        assert!(!s.contains("_05 "), "unconfigured sensor written");
+        assert!(
+            !s.contains("costos_temperature_05") && !s.contains("costos_sensor_fault_05"),
+            "unconfigured sensor written"
+        );
         assert!(s.contains("costos_alarm{kind=\"sensor\"} 1 "));
         assert!(s.contains("costos_shadow_class 2 "));
+        assert!(s.contains("costos_temperature_06 35.5 "));
+        assert!(s.contains("costos_sensor_fault_07 1 "));
+        assert!(
+            !s.contains("costos_temperature_08") && !s.contains("costos_sensor_fault_08"),
+            "S8 not configured"
+        );
+        assert!(s.contains("costos_relay_05 0 "));
+        assert!(s.contains("costos_PWM_0_10V_B 0 "));
         for l in s.lines() {
             assert_eq!(l.split(' ').count(), 3, "bad line {l}");
         }

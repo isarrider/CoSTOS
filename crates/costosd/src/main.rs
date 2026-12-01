@@ -530,7 +530,14 @@ fn run(o: &Options) -> Result<(), String> {
             } else {
                 sim_start_ms.saturating_add(tick.now.get().saturating_mul(1000))
             };
-            m.push(metrics::sample(&out, channels, class, ts));
+            let [x6, x7, x8] = backend.extra();
+            let [n6, n7, n8] = if o.vbus.is_some() {
+                o.vbus_extra
+            } else {
+                [0; 3]
+            };
+            let extra = [(x6, n6), (x7, n7), (x8, n8)];
+            m.push(metrics::sample(&out, channels, extra, class, ts));
         }
         if let Some(cmp) = comparison.as_mut() {
             let events = cmp.observe(
