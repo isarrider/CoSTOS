@@ -42,6 +42,7 @@
 
 mod backend;
 mod derived;
+mod host;
 mod metrics;
 mod persist;
 mod shadow;
@@ -586,6 +587,8 @@ fn run(o: &Options) -> Result<(), String> {
                         d.push(("tick_late_ms", late.as_secs_f64() * 1000.0));
                     }
                     d.extend(backend.health());
+                    // Health of the Pi itself (left out where /sys lacks it).
+                    d.extend(host::series());
                     d.extend(m.series());
                     d
                 },
