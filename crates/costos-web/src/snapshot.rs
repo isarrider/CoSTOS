@@ -1,0 +1,175 @@
+//! What the web interface shows: one control second, as plain data.
+//!
+//! The daemon fills a [`Snapshot`] after every control second and hands it
+//! to [`crate::Web::publish`]. The web side never touches the control
+//! state itself: it only renders the latest snapshot. That keeps the
+//! interface read-only by construction (slice 1, ARCHITECTURE 7.1) and
+//! the control loop free of anything web-related. The same struct is the
+//! JSON of `GET /api/status`.
+
+use serde::Serialize;
+
+/// Where the readings come from.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Mode {
+    /// The thermal model (`--sim`).
+    Simulator {
+        /// Simulated day of the run, from 0.
+        day: u32,
+    },
+    /// Shadow mode: the BX Plus's readings, CoSTOS only decides.
+    Shadow {
+        /// vbus2influx endpoint.
+        url: String,
+    },
+}
+
+/// One sensor.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Sensor {
+    /// `S1` …
+    pub label: &'static str,
+    /// Its role (`collector`, `store bottom`, …).
+    pub role: &'static str,
+    /// °C, after the configured offset; `None` while faulty or not
+    /// configured.
+    pub celsius: Option<f32>,
+    /// The fault, if any (`OpenCircuit`, `Stale`, …).
+    pub fault: Option<String>,
+    /// `false` if the sensor is not configured at all.
+    pub configured: bool,
+}
+
+/// The solar pump.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Pump {
+    /// Applied duty, % (0 = off).
+    pub percent: u8,
+    /// What the control chain asked for before the supervisor, %.
+    pub requested_percent: u8,
+}
+
+/// The control functions' states, in words.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Control {
+    /// Collector − store bottom, K.
+    pub delta_t: Option<f32>,
+    /// ΔT control status (`Running`, `Idle`, …).
+    pub delta_t_status: String,
+    /// Speed control status.
+    pub speed_status: String,
+    /// Anti-seize / purge status.
+    pub anti_seize: String,
+    /// The store maximum stops loading.
+    pub store_max_reached: bool,
+    /// Configured store maximum, °C.
+    pub store_max_c: f32,
+}
+
+/// Counters since the start of the statistics.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Counters {
+    /// Heat into the store, kWh.
+    pub heat_kwh: f64,
+    /// Pump running time, h.
+    pub pump_hours: f64,
+    /// Pump starts.
+    pub starts: u64,
+    /// Pump electricity, kWh.
+    pub pump_kwh: f64,
+}
+
+/// Shadow mode only: the BX's own decision and the agreement so far.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Shadow {
+    /// The BX's pump relay.
+    pub bx_pump_on: Option<bool>,
+    /// The BX's PWM speed, %.
+    pub bx_percent: Option<u8>,
+    /// Agreement today (on/off), %.
+    pub agree_today_percent: f64,
+    /// Differences today.
+    pub differences_today: u64,
+    /// This second: `BothOff`, `BothOn`, `OnlyCostos`, `OnlyBx`,
+    /// `NoReference`.
+    pub class: String,
+}
+
+/// One control second for the interface.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Snapshot {
+    /// Local time of day, `HH:MM:SS`.
+    pub time: String,
+    /// Simulator or shadow mode.
+    pub mode: Mode,
+    /// S1 collector, S2 store bottom, S3 store top, S4 flow, S5 return.
+    pub sensors: [Sensor; 5],
+    /// The pump.
+    pub pump: Pump,
+    /// Control states.
+    pub control: Control,
+    /// Active safety interventions (supervisor), in words; empty = none.
+    pub interventions: Vec<String>,
+    /// Active alarms, in words; empty = none.
+    pub alarms: Vec<String>,
+    /// The monitor inhibits the pump (repeated "no circulation").
+    pub inhibit: bool,
+    /// The counters.
+    pub counters: Counters,
+    /// Shadow mode only.
+    pub shadow: Option<Shadow>,
+    /// Settings in use: revision and note.
+    pub settings: String,
+    /// Metrics push state, if enabled.
+    pub metrics: Option<String>,
+}
+
+impl Snapshot {
+    /// A plausible example (for tests and before the first second).
+    #[must_use]
+    pub fn example() -> Self {
+        let s = |label, role, c: Option<f32>| Sensor {
+            label,
+            role,
+            celsius: c,
+            fault: None,
+            configured: true,
+        };
+        Self {
+            time: "12:00:00".into(),
+            mode: Mode::Simulator { day: 0 },
+            sensors: [
+                s("S1", "collector", Some(68.4)),
+                s("S2", "store bottom", Some(41.2)),
+                s("S3", "store top", Some(55.0)),
+                s("S4", "flow", Some(58.1)),
+                s("S5", "return", Some(39.6)),
+            ],
+            pump: Pump {
+                percent: 42,
+                requested_percent: 42,
+            },
+            control: Control {
+                delta_t: Some(27.2),
+                delta_t_status: "Running".into(),
+                speed_status: "Controlling".into(),
+                anti_seize: "Pass".into(),
+                store_max_reached: false,
+                store_max_c: 90.0,
+            },
+            interventions: Vec::new(),
+            alarms: Vec::new(),
+            inhibit: false,
+            counters: Counters {
+                heat_kwh: 1234.5,
+                pump_hours: 812.3,
+                starts: 2051,
+                pump_kwh: 21.4,
+            },
+            shadow: None,
+            settings: "revision 1 (first start: reference installation)".into(),
+            metrics: None,
+        }
+    }
+}

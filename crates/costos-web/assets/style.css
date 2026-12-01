@@ -1,0 +1,156 @@
+/* CoSTOS web interface: one small stylesheet, mobile first, light and
+   dark from the system setting. No framework, no build step
+   (ARCHITECTURE 7.4). The system diagram (an inline SVG) is styled here
+   too, through its classes. */
+
+:root {
+  --bg: #f5f6f8;
+  --card: #ffffff;
+  --ink: #1d2330;
+  --muted: #5f6878;
+  --line: #d9dde4;
+  --accent: #2e7d32;
+  --hot: #d84315;
+  --cold: #1565c0;
+  --fault: #9aa0a6;
+  --alarm: #c62828;
+  --safety: #ef6c00;
+  --panel: #2b3a55;
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #12151b;
+    --card: #1b2029;
+    --ink: #e6e9ef;
+    --muted: #9aa3b2;
+    --line: #2c3340;
+    --accent: #66bb6a;
+    --hot: #ff7043;
+    --cold: #64b5f6;
+    --fault: #6b7280;
+    --panel: #8fa3c7;
+  }
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  background: var(--bg);
+  color: var(--ink);
+}
+
+header {
+  display: flex;
+  gap: 0.75rem;
+  align-items: baseline;
+  flex-wrap: wrap;
+  padding: 0.75rem 1rem;
+  border-bottom: 1px solid var(--line);
+  background: var(--card);
+}
+
+.brand { font-weight: 700; font-size: 1.1rem; }
+.mode { color: var(--muted); font-size: 0.9rem; }
+
+main { padding: 0.75rem; max-width: 1100px; margin: 0 auto; }
+
+.waiting { color: var(--muted); padding: 2rem 0; text-align: center; }
+
+.banners { display: grid; gap: 0.4rem; margin-bottom: 0.6rem; }
+.banner {
+  padding: 0.5rem 0.75rem;
+  border-radius: 8px;
+  color: #fff;
+  font-weight: 600;
+}
+.banner.alarm { background: var(--alarm); }
+.banner.safety { background: var(--safety); }
+.banner.fault { background: var(--fault); }
+
+.layout { display: grid; gap: 0.75rem; grid-template-columns: 1fr; }
+
+/* Tablet: diagram across, cards in two columns below. */
+@media (min-width: 700px) {
+  .layout { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .card.wide { grid-column: 1 / -1; }
+}
+
+/* Desktop: diagram on the left, the cards stacked on the right. */
+@media (min-width: 1000px) {
+  .layout { grid-template-columns: minmax(0, 2.2fr) minmax(0, 1fr); align-items: start; }
+  .card.wide { grid-column: 1; grid-row: 1 / span 4; }
+}
+
+.card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 0.75rem 0.9rem;
+}
+
+.card h2 {
+  margin: 0 0 0.5rem;
+  font-size: 0.85rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.kv {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.2rem 0;
+  border-bottom: 1px dashed var(--line);
+}
+.kv:last-child { border-bottom: 0; }
+.kv .k { color: var(--muted); }
+.kv .v { font-variant-numeric: tabular-nums; text-align: right; }
+
+footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1.2rem;
+  margin-top: 0.75rem;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+/* ---- System diagram ---------------------------------------------------- */
+
+svg.diagram { width: 100%; height: auto; display: block; }
+svg.diagram text { fill: var(--ink); font-size: 14px; }
+svg.diagram .name { font-weight: 600; fill: var(--muted); }
+svg.diagram .clock { fill: var(--muted); font-size: 13px; }
+svg.diagram .warn { fill: var(--safety); font-weight: 600; }
+
+.collector .panel { fill: none; stroke: var(--panel); stroke-width: 2; }
+.collector .tube { stroke: var(--panel); stroke-width: 3; stroke-linecap: round; opacity: 0.8; }
+
+.pipe { fill: none; stroke-width: 6; stroke-linejoin: round; stroke-linecap: round; }
+.pipe.hot { stroke: var(--hot); }
+.pipe.cold { stroke: var(--cold); }
+/* Flow: one dash period (20 units) per second, so each replacement of
+   the diagram restarts the animation where the dashes already are. */
+.pipe.run { stroke-dasharray: 12 8; animation: flow 1s linear infinite; }
+@keyframes flow { to { stroke-dashoffset: -20; } }
+@media (prefers-reduced-motion: reduce) { .pipe.run { animation: none; } }
+
+.store .vessel { stroke: var(--ink); stroke-width: 2; opacity: 0.85; }
+.store .coil { fill: none; stroke: var(--hot); stroke-width: 2.5; opacity: 0.7; }
+
+.pump circle { fill: var(--card); stroke: var(--muted); stroke-width: 2.5; }
+.pump path { fill: var(--muted); }
+.pump.on circle { stroke: var(--accent); }
+.pump.on path { fill: var(--accent); }
+
+.badge rect { fill: var(--card); stroke: var(--line); }
+.badge .lbl { fill: var(--muted); font-size: 13px; }
+svg.diagram .val { font-weight: 700; font-size: 18px; font-variant-numeric: tabular-nums; }
+.badge .dot { stroke: var(--card); stroke-width: 2; }
+.badge.fault rect { stroke: var(--fault); stroke-dasharray: 3 2; }
+.badge.fault .val { fill: var(--fault); }

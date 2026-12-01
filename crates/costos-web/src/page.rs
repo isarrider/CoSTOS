@@ -1,0 +1,211 @@
+//! The overview page and its live fragment (maud, ARCHITECTURE 7.4).
+//!
+//! **Structure.** The page is a static frame (head, header, footer) around
+//! one element, `#live`. The server renders `#live`'s content once with
+//! the page, and then again every second into the Server-Sent Events
+//! stream (`GET /events`, event `live`); htmx's SSE extension swaps it in.
+//! So there is exactly one renderer for the live part ([`live`]), used for
+//! the first paint and for every update.
+//!
+//! **Without JavaScript** the page still shows the latest state, and a
+//! `<noscript>` refresh reloads it every 5 s.
+//!
+//! **What is on it** (top to bottom, mobile first):
+//!
+//! | Part | Content |
+//! |---|---|
+//! | Banners | Active alarms (red), safety interventions and the inhibit (orange), faulty sensors (grey). Nothing when all is well |
+//! | Diagram | [`crate::diagram`] |
+//! | Pump | State, speed, what the control chain requested (differs while the supervisor reduces) |
+//! | Control | ΔT, ΔT control, speed control, anti-seize, store maximum |
+//! | Shadow | Shadow mode only: the BX's pump and speed, this second's comparison, today's agreement |
+//! | Counters | Heat, pump hours, starts, pump electricity |
+//! | Footer | Settings revision, metrics push state |
+
+use maud::{DOCTYPE, Markup, html};
+
+use crate::diagram;
+use crate::snapshot::{Mode, Snapshot};
+
+fn mode_text(mode: &Mode) -> String {
+    match mode {
+        Mode::Simulator { day } => format!("Simulator · day {day}"),
+        Mode::Shadow { url } => format!("Shadow mode · {url}"),
+    }
+}
+
+fn kv(k: &str, v: impl maud::Render) -> Markup {
+    html! { div class="kv" { span class="k" { (k) } span class="v" { (v) } } }
+}
+
+fn opt_k(k: Option<f32>) -> String {
+    k.map_or_else(|| "–".into(), |v| format!("{v:.1} K"))
+}
+
+/// The part of the page that is replaced every second.
+#[must_use]
+pub fn live(s: &Snapshot) -> Markup {
+    let faulty: Vec<String> = s
+        .sensors
+        .iter()
+        .filter(|x| x.configured && x.celsius.is_none())
+        .map(|x| format!("{} {}: {}", x.label, x.role, diagram::value_text(x)))
+        .collect();
+    let running = s.pump.percent > 0;
+    html! {
+        div class="banners" {
+            @for a in &s.alarms { div class="banner alarm" { "Alarm: " (a) } }
+            @for i in &s.interventions { div class="banner safety" { "Safety: " (i) } }
+            @if s.inhibit { div class="banner safety" { "Pump inhibited by the plausibility checks; acknowledge to release" } }
+            @for f in &faulty { div class="banner fault" { "Sensor fault: " (f) } }
+        }
+        div class="layout" {
+            section class="card wide" { (diagram::render(s)) }
+            section class="card" {
+                h2 { "Pump" }
+                (kv("State", if running { "running" } else { "off" }))
+                (kv("Speed", format!("{} %", s.pump.percent)))
+                @if s.pump.requested_percent != s.pump.percent {
+                    (kv("Requested", format!("{} % (reduced by the supervisor)", s.pump.requested_percent)))
+                }
+            }
+            section class="card" {
+                h2 { "Control" }
+                (kv("ΔT collector − store", opt_k(s.control.delta_t)))
+                (kv("ΔT control", &s.control.delta_t_status))
+                (kv("Speed control", &s.control.speed_status))
+                (kv("Anti-seize", &s.control.anti_seize))
+                (kv("Store maximum", if s.control.store_max_reached {
+                    format!("reached ({:.0} °C)", s.control.store_max_c)
+                } else {
+                    format!("below ({:.0} °C)", s.control.store_max_c)
+                }))
+            }
+            @if let Some(sh) = &s.shadow {
+                section class="card" {
+                    h2 { "Shadow mode: BX Plus" }
+                    (kv("BX pump", match (sh.bx_pump_on, sh.bx_percent) {
+                        (Some(true), Some(p)) => format!("running, {p} %"),
+                        (Some(true), None) => "running".into(),
+                        (Some(false), _) => "off".into(),
+                        (None, _) => "no data".into(),
+                    }))
+                    (kv("This second", match sh.class.as_str() {
+                        "BothOff" => "agree: both off",
+                        "BothOn" => "agree: both on",
+                        "OnlyCostos" => "differ: only CoSTOS would run",
+                        "OnlyBx" => "differ: only the BX runs",
+                        _ => "no BX data",
+                    }))
+                    (kv("Agreement today", format!("{:.1} %", sh.agree_today_percent)))
+                    (kv("Differences today", sh.differences_today))
+                }
+            }
+            section class="card" {
+                h2 { "Counters" }
+                (kv("Heat into the store", format!("{:.1} kWh", s.counters.heat_kwh)))
+                (kv("Pump running", format!("{:.0} h", s.counters.pump_hours)))
+                (kv("Pump starts", s.counters.starts))
+                (kv("Pump electricity", format!("{:.1} kWh", s.counters.pump_kwh)))
+            }
+        }
+        footer {
+            span { "Settings " (s.settings) }
+            @if let Some(m) = &s.metrics { span { (m) } }
+            span { "Updated " (s.time) }
+        }
+    }
+}
+
+/// The whole overview page. `snap` is `None` before the first control
+/// second.
+#[must_use]
+pub fn overview(snap: Option<&Snapshot>) -> Markup {
+    html! {
+        (DOCTYPE)
+        html lang="en" {
+            head {
+                meta charset="utf-8";
+                meta name="viewport" content="width=device-width, initial-scale=1";
+                title { "CoSTOS" }
+                link rel="stylesheet" href="/assets/style.css";
+                script src="/assets/htmx.min.js" defer {}
+                script src="/assets/sse.js" defer {}
+                noscript { meta http-equiv="refresh" content="5"; }
+            }
+            body {
+                header {
+                    span class="brand" { "CoSTOS" }
+                    span class="mode" {
+                        @if let Some(s) = snap { (mode_text(&s.mode)) } @else { "starting" }
+                    }
+                }
+                main id="live" hx-ext="sse" sse-connect="/events" sse-swap="live" {
+                    @if let Some(s) = snap {
+                        (live(s))
+                    } @else {
+                        p class="waiting" { "Waiting for the first control second …" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::snapshot::Shadow;
+
+    #[test]
+    fn overview_page() {
+        let s = Snapshot::example();
+        let page = overview(Some(&s)).into_string();
+        assert!(page.starts_with("<!DOCTYPE html>"));
+        assert!(page.contains(r#"sse-connect="/events""#));
+        assert!(page.contains("Simulator · day 0"));
+        assert!(page.contains("1234.5 kWh"));
+        assert!(
+            !page.contains("class=\"banner "),
+            "no banners when all is well"
+        );
+        assert!(
+            overview(None)
+                .into_string()
+                .contains("Waiting for the first")
+        );
+    }
+
+    #[test]
+    fn banners_and_shadow() {
+        let mut s = Snapshot::example();
+        s.alarms.push("no circulation".into());
+        s.interventions.push("collector emergency".into());
+        s.sensors[3].celsius = None;
+        s.sensors[3].fault = Some("Stale".into());
+        s.pump.requested_percent = 60;
+        s.shadow = Some(Shadow {
+            bx_pump_on: Some(true),
+            bx_percent: Some(34),
+            agree_today_percent: 97.5,
+            differences_today: 3,
+            class: "OnlyBx".into(),
+        });
+        let html = live(&s).into_string();
+        assert!(html.contains("banner alarm"));
+        assert!(html.contains("Safety: collector emergency"));
+        assert!(html.contains("Sensor fault: S4 flow: Stale"));
+        assert!(html.contains("reduced by the supervisor"));
+        assert!(html.contains("running, 34 %"));
+        assert!(html.contains("only the BX runs"));
+        assert!(html.contains("97.5 %"));
+    }
+
+    /// Text from the snapshot is escaped (a fault string can't inject HTML).
+    #[test]
+    fn escapes() {
+        let mut s = Snapshot::example();
+        s.alarms.push("<script>x</script>".into());
+        assert!(!live(&s).into_string().contains("<script>x"));
+    }
+}
