@@ -96,6 +96,24 @@ impl Totals {
         self.seconds.get(class.index()).copied().unwrap_or(0)
     }
 
+    /// Agreement on on/off over the seconds with BX data, % (100 when
+    /// there were none yet).
+    #[must_use]
+    pub fn agree_percent(&self) -> f64 {
+        let agree = self
+            .get(Class::BothOff)
+            .saturating_add(self.get(Class::BothOn));
+        let known = agree
+            .saturating_add(self.get(Class::OnlyCostos))
+            .saturating_add(self.get(Class::OnlyBx));
+        #[allow(clippy::cast_precision_loss)]
+        if known == 0 {
+            100.0
+        } else {
+            agree as f64 * 100.0 / known as f64
+        }
+    }
+
     /// One line: agreement in %, the differences in minutes, the mean
     /// speed difference.
     #[must_use]

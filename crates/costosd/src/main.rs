@@ -45,6 +45,7 @@ mod metrics;
 mod persist;
 mod shadow;
 mod vbus;
+mod webview;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -87,6 +88,8 @@ struct Options {
     metrics: Option<String>,
     metrics_token: Option<String>,
     metrics_buffer: usize,
+    /// Web interface address (`--web`).
+    web: Option<std::net::SocketAddr>,
 }
 
 /// One-off settings commands (until the web interface exists).
@@ -121,6 +124,8 @@ metrics (ARCHITECTURE 6.5):
   --metrics URL        push every second to VictoriaMetrics, e.g.
                        http://localhost:8428 (series costos_*)
   --metrics-token T    sent as Authorization: Bearer T
+  --web ADDR           serve the web interface, e.g. 0.0.0.0:8080
+                       (read-only overview for now, ARCHITECTURE 7)
   --metrics-buffer N   samples kept while VictoriaMetrics is unreachable
                        (memory only, default 21600 = 6 h)
 
@@ -156,6 +161,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String>
         metrics: None,
         metrics_token: None,
         metrics_buffer: 21_600,
+        web: None,
     };
     let mut note = String::from("imported");
     let mut it = args.into_iter();
@@ -207,6 +213,13 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String>
                     value("--seconds")?
                         .parse()
                         .map_err(|e| format!("--seconds: {e}"))?,
+                );
+            }
+            "--web" => {
+                let v = value("--web")?;
+                o.web = Some(
+                    v.parse()
+                        .map_err(|e| format!("--web {v}: {e} (e.g. 0.0.0.0:8080)"))?,
                 );
             }
             "--metrics" => {
@@ -330,7 +343,7 @@ fn reason(out: &costos_cycle::CycleOutput) -> String {
 
 /// The settings to run with: the newest valid revision, or the reference
 /// installation saved as revision 1 on a first start.
-fn load_settings(store: &Store) -> Result<costos_cycle::CycleConfig, String> {
+fn load_settings(store: &Store) -> Result<(costos_cycle::CycleConfig, String), String> {
     let (latest, skipped) = store
         .latest_valid()
         .map_err(|e| format!("{}: {e}", store.dir().display()))?;
@@ -355,8 +368,10 @@ fn load_settings(store: &Store) -> Result<costos_cycle::CycleConfig, String> {
         None => return Err("settings: no usable revision; fix or remove the files".into()),
     };
     eprintln!("settings: revision {} ({})", rev.revision, rev.note);
+    let label = format!("revision {} ({})", rev.revision, rev.note);
     rev.settings
         .to_cycle_config()
+        .map(|c| (c, label))
         .map_err(|e| format!("settings: {e}"))
 }
 
@@ -366,7 +381,7 @@ fn settings_command(o: &Options, cmd: &SettingsCmd) -> Result<(), String> {
         .map_err(|e| format!("settings: {e}"))?;
     match cmd {
         SettingsCmd::Export => {
-            let config = load_settings(&store)?;
+            let (config, _) = load_settings(&store)?;
             let text = Settings::from_cycle_config(&config)
                 .to_json()
                 .map_err(|e| format!("settings: {e}"))?;
@@ -393,7 +408,7 @@ fn run(o: &Options) -> Result<(), String> {
     std::fs::create_dir_all(&o.state_dir).map_err(|e| format!("{}: {e}", o.state_dir.display()))?;
     let store = Store::open(o.state_dir.join("settings"), KEEP_REVISIONS)
         .map_err(|e| format!("settings: {e}"))?;
-    let config = load_settings(&store)?;
+    let (config, settings_label) = load_settings(&store)?;
     // Shadow mode counts what CoSTOS *would* have done with the BX's
     // readings (its own pump decision, no real flow behind it): kept in a
     // file of its own, so it never mixes with the real counters later.
@@ -451,6 +466,14 @@ fn run(o: &Options) -> Result<(), String> {
         metrics::Metrics::start(url, o.metrics_token.clone(), o.metrics_buffer)
     });
     let sim_start_ms = metrics::now_ms();
+    let web = match o.web {
+        Some(addr) => {
+            let w = costos_web::Web::start(addr).map_err(|e| format!("--web {addr}: {e}"))?;
+            eprintln!("web: http://{}/", w.addr());
+            Some(w)
+        }
+        None => None,
+    };
     // VBus channel numbers of S1..S5 for the series names: the shadow
     // mapping, or 1..5 for the simulator.
     let channels = if o.vbus.is_some() {
@@ -471,6 +494,23 @@ fn run(o: &Options) -> Result<(), String> {
         backend.apply(out.duty);
 
         let tod = tick.time_of_day.get();
+        if let Some(w) = &web {
+            let mode = match &o.vbus {
+                Some(url) => costos_web::snapshot::Mode::Shadow { url: url.clone() },
+                None => costos_web::snapshot::Mode::Simulator { day: tick.day },
+            };
+            w.publish(webview::snapshot(
+                &out,
+                webview::Context {
+                    time: format!("{}:{:02}", hm(tod), tod % 60),
+                    mode,
+                    store_max: config.solar.store_max.max,
+                    settings: &settings_label,
+                    metrics: metrics.as_ref().map(metrics::Metrics::status),
+                    shadow: comparison.as_ref().map(|c| (backend.reference(), &c.day)),
+                },
+            ));
+        }
         if let Some(m) = &metrics {
             let class = comparison
                 .is_some()
