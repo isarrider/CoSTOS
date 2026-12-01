@@ -535,6 +535,15 @@ Ready for the two prototypes from our side. Before ordering, open both
 boards once in KiCad and run DRC there yourself (a minute), so the
 report does not come from the generator alone.
 
+**Branches and merging (decided 1 Dec 2026).** Gemini's uploads live on
+branches, one upload commit each, adding only new folders. The plan:
+
+| Step | When | What | Rating |
+|---|---|---|---|
+| Merge the HAT bundles | Right after the order, with exactly the ordered revision | Normal merge commit of the final `CoSTOS_Hats_…` branch (Gemini's commit stays visible), then one commit moving the bundles to `hardware/hat/onewire/` and `hardware/hat/all_pt1000/` with the KiCad 7 DRC report and the JLCPCB files, then a docs commit | 🟢 |
+| Workbench (`Hardware-Lab`) | Stays out of main (option B) | Only the newest `Workbench_…` branch is kept | 🟢 |
+| Delete outdated branches | Later, on Alex's word, not yet | `CoSTOS_Hats`, `CoSTOS_Hats_2026_12_01`, `isarrider-CoSTOS-HAT`, `Workbench`, `Workbench_2026_12_01`, `add-hardware-lab` (PRs #2 and #3 are closed unmerged) | 🟡 waits |
+
 ## 5. Assembly services compared (D7, D20)
 
 The estimates in 8.2 use JLCPCB. Other services, as published in
