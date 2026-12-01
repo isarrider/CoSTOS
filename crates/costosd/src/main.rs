@@ -569,7 +569,14 @@ fn run(o: &Options) -> Result<(), String> {
                 channels,
                 extra,
                 backend.passthrough(),
-                &derived::series(&out, &store_model, &backend.extra(), &config, revision),
+                &{
+                    let mut d =
+                        derived::series(&out, &store_model, &backend.extra(), &config, revision);
+                    if let Some(cmp) = &comparison {
+                        d.extend(cmp.day.series());
+                    }
+                    d
+                },
                 class,
                 ts,
             ));

@@ -114,6 +114,43 @@ impl Totals {
         }
     }
 
+    /// Mean speed difference CoSTOS − BX over the seconds both ran, %.
+    #[must_use]
+    pub fn mean_speed_diff(&self) -> Option<f64> {
+        let on = self.get(Class::BothOn);
+        #[allow(clippy::cast_precision_loss)]
+        (on > 0).then(|| self.speed_diff as f64 / on as f64)
+    }
+
+    /// The day's totals as metrics series (`costos_` + name): agreement
+    /// in %, number of differences, minutes per difference class, mean
+    /// speed difference while both run. Reset at local midnight, so in
+    /// Grafana the value at 23:59 is the day's verdict.
+    #[must_use]
+    pub fn series(&self) -> Vec<(&'static str, f64)> {
+        #[allow(clippy::cast_precision_loss)]
+        let mut v = vec![
+            ("shadow_agree_today_percent", self.agree_percent()),
+            ("shadow_differences_today", self.episodes as f64),
+            (
+                "shadow_only_costos_today_minutes",
+                self.get(Class::OnlyCostos) as f64 / 60.0,
+            ),
+            (
+                "shadow_only_bx_today_minutes",
+                self.get(Class::OnlyBx) as f64 / 60.0,
+            ),
+            (
+                "shadow_no_bx_data_today_minutes",
+                self.get(Class::NoReference) as f64 / 60.0,
+            ),
+        ];
+        if let Some(d) = self.mean_speed_diff() {
+            v.push(("shadow_speed_diff_today_percent", d));
+        }
+        v
+    }
+
     /// One line: agreement in %, the differences in minutes, the mean
     /// speed difference.
     #[must_use]
@@ -292,6 +329,15 @@ mod tests {
         assert_eq!(c.total.get(Class::BothOn), 380);
         assert_eq!(c.total.speed_diff, 5 * 380);
         assert!(c.total.summary().contains("speed CoSTOS−BX +5.0 %"));
+        let s = c.total.series();
+        assert!(
+            s.iter()
+                .any(|(n, v)| *n == "shadow_only_costos_today_minutes" && (*v - 2.0).abs() < 1e-9)
+        );
+        assert!(
+            s.iter()
+                .any(|(n, v)| *n == "shadow_speed_diff_today_percent" && (*v - 5.0).abs() < 1e-9)
+        );
     }
 
     /// A direct switch from one difference to the other ends the first and
