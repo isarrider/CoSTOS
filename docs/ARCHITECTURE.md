@@ -840,7 +840,7 @@ From its ESPHome configuration (`Software/hardware/interval.yaml` and friends):
 | Metrics | Every second to VictoriaMetrics, `costos_*` series, memory queue (6.5) | Disk buffer, clock check |
 | Stopping | SIGTERM (`docker stop`, systemd) or SIGINT ends the loop after the current second, saves the counters and prints the summary | — |
 | Settings by hand | `--export-settings` prints the settings in use, `--import-settings FILE --note TEXT` validates a file and saves it as the next revision (used after a restart) | The web interface (7) |
-| Web interface | `--web ADDR`: the live overview (7, slice 1), read-only; `--history HOURS` of per-second history in memory with `GET /api/history` and the charts at `/history` (7) | The other pages (7) |
+| Web interface | `--web ADDR`: the live overview (7, slice 1), read-only; `--history DAYS` of per-second history in memory, packed, with `GET /api/history` and the charts at `/history` (7) | The other pages (7) |
 | Container | `Dockerfile`: static musl binary, image `FROM scratch`, amd64 and arm64, published by CI as `ghcr.io/isarrider/costos` | — |
 
 ```sh
@@ -1033,7 +1033,7 @@ in shadow mode.
 |---|---|---|---|
 | 1 Overview | Banners (alarms, safety interventions, inhibit, sensor faults); server-drawn system diagram (heating circuit with heat pump, house and S6–S8, measured only; the store to scale with both coils and its stratification on a cool-warm scale; the solar loop with collector, pipes with moving dashes while the pump runs and the pump with its speed; S1–S8 with values or faults; on a phone it scrolls sideways at a readable size); cards for pump, control, shadow comparison (BX pump and speed, this second, today's agreement) and counters; live every second over SSE, a 5 s refresh without JavaScript; `GET /api/status` (JSON), `GET /healthz` | **done** | 🟢 |
 | 2 Events | State changes, faults, interventions, shadow differences, settings changes | next | 🟡 |
-| 3 History | **From the own memory: done.** `--history HOURS` (default 24 h, about 5.5 MB a day), `GET /api/history`, and the page `/history` (below): temperatures, pump speed (CoSTOS, requested, BX) and heat output on one time axis, alarm periods shaded, one crosshair and tooltip across all charts, legend toggles, range presets, table view, light and dark. Open: longer ranges from VictoriaMetrics | memory part done | 🟢 |
+| 3 History | **From the own memory: done.** `--history DAYS` (default 7, at most 31; packed, about 0.1 MB a day in shadow mode, 0.5 MB with the HAT), `GET /api/history`, and the page `/history` (below): temperatures, pump speed (CoSTOS, requested, BX) and heat output on one time axis, alarm periods shaded, one crosshair and tooltip across all charts, legend toggles, range presets, table view, light and dark. Open: longer ranges from VictoriaMetrics | memory part done | 🟢 |
 | 4 Login and security | 7.5 | before anything can be changed | 🟡 |
 | 5 Settings → System | Forms from the settings definitions, draft → diff → apply as a revision, restore | | 🟡 |
 | 6 Manual mode | With timeout; safety limits stay | useful with the HAT | 🟡 |
@@ -1043,19 +1043,23 @@ Not yet as specified: the diagram is the reference installation's
 fixed layout (the store shape from the settings comes with slice 5).
 
 **CoSTOS's own history** (`crates/costos-web/src/history.rs`). The
-daemon keeps every control second of the last `--history HOURS` in
+daemon keeps every control second of the last `--history DAYS` in
 memory, independent of VictoriaMetrics, so the web interface can show
 "this afternoon" even when VictoriaMetrics is down or not set up:
 
 | Part | How | Rating |
 |---|---|---|
 | Content per second | S1–S8, pump speed commanded and requested, the BX's speed (shadow mode), ΔT, heat output, ΔT state, alarm / inhibit / intervention flags; 64 bytes | 🟢 |
-| Length and memory | `--history HOURS`, default 24 (≈ 5.5 MB); 6 h ≈ 1.4 MB, 7 days ≈ 39 MB, at most 744 h = 31 days ≈ 171 MB; 0 = off. Memory grows as it fills | 🟢 |
+| Length | `--history DAYS`, default 7, at most 31, 0 = off. Memory grows as it fills | 🟢 |
+| Packing (`history/codec.rs`) | The newest ten minutes stay unpacked (a push costs nothing); every full ten minutes become a block. Per block and column: fixed point (0.01 K, 0.1 W) → difference to the previous second (time: minus 1000 ms) → zigzag (small ± numbers stay small) → bit packing in groups of 64 seconds with one width byte; where a value is held and then jumps, a *sparse* group (one "changed" bit per second, then only the changed values) is used instead, whichever is smaller. The same family of methods as time-series databases (delta + bit packing). Pure Rust, no extra crate | 🟢 |
+| Lossless? | After the fixed-point step, exactly (round trip tested on random data with gaps and missing values). The step rounds to 0.01 K and 0.1 W: vbus2influx's 0.1 K values are kept exactly, the HAT's 0.12 K noise is ten times coarser. Speeds, state, flags and the millisecond time stamps are not rounded | 🟢 |
+| Memory, measured | Example `history_size` (7 days each): recorded BX days via vbus2influx (shadow mode) **1.1 B/s, 0.10 MB a day, 56× smaller than unpacked**; the same days with HAT-like noise (0.12 K RMS) 6.0 B/s, 0.52 MB a day, 11×; smooth synthetic 1.0 B/s, 65×. 31 simulated days in the daemon: 2.3–2.9 MB, the whole process 8.7 MB. Noise is what costs: it cannot be compressed | 🟢 |
+| Further gain, not done | A general compressor (deflate) on top of each block: × 0.6 on shadow data, × 0.5 smooth, nothing on HAT data (noise); not worth a dependency. A coarser step for the HAT (0.05 K) would save about a quarter, but rounds (lossy). Per-block summaries would let queries over months skip the unpacking, so `--history` could go past 31 days (a year of HAT data ≈ 190 MB) | 🟡 options |
 | Time stamps | The same as the metrics: wall clock in shadow mode, the simulator's own time line otherwise; a clock step back clears it (it must stay sorted) | 🟢 |
 | `GET /api/history` | `?seconds=3600` (the last hour, counted back from the newest sample) or `?from=MS&to=MS` (Unix ms), `&points=N` (default 720, at most 5 000). Averaged down into equal buckets of whole seconds: means for temperatures, speeds and power (pump off = 0 W), the last state, flags true if set at any second (a one-second alarm never averages away). Columnar JSON: `step_seconds`, `t`, `temps` (S1…S8), `speed`, `requested`, `bx_speed`, `delta_t`, `heat_w`, `delta_t_status`, `alarm`, `inhibit`, `intervention`; `null` where a bucket had no valid value | 🟢 |
 | Restart | Not written to disk (SD wear), so it starts empty after a restart; VictoriaMetrics keeps the long view | 🟡 by design |
 | Page `/history` | `assets/history.js`, plain JavaScript drawing SVG (no library, no build). Three charts as small multiples on one time axis, never two y-scales in one chart: temperatures °C (S1–S8; sensors without any value are left out), pump speed % (CoSTOS solid, requested dashed, the BX in shadow mode), heat output W. Periods with an alarm or the inhibit shaded in all three. One crosshair across the charts snaps to the nearest point; one tooltip lists every series there, values first (mouse, touch, and the arrow keys on a focused chart). Legend entries switch series off and on. Range presets (1 h, 6 h, 24 h, 7 days, 31 days, up to `--history`), refetch every 60 s (the old drawing stays, dimmed, while loading), and a table view with every point. Colours: the validated eight-slot categorical order, stepped for the light and the dark surface (checked with the palette validator; three light slots are below 3:1, so tooltip and table carry every value too). Steps are rounded up to readable lengths (2 min, not 81 s) | 🟢 |
-| Cost to the control loop | One push per second under a write lock held for nanoseconds; a query reads under the read lock (a millisecond or two for a full day), so the loop never waits for a browser | 🟢 |
+| Cost to the control loop | One push per second under a write lock held for nanoseconds (packing a block every ten minutes: well under a millisecond). A query copies the block list under the read lock (shared, microseconds) and unpacks after releasing it, so the loop never waits for a browser. All 31 days: about 0.2 s here, around a second on a Pi; 7 days about 40 ms here | 🟢 |
 
 ### 7.1 Pages
 

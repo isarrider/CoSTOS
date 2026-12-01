@@ -127,7 +127,8 @@ docker run -d --name costos --restart unless-stopped --network host \
 
 Then open `http://<pi>:8080/` for the live overview (read-only for now);
 `http://<pi>:8080/history` shows charts of the last hours from CoSTOS's
-own memory (24 h kept by default, `--history HOURS`), and
+own memory (7 days kept by default, packed to about 0.1–0.5 MB a day,
+`--history DAYS`), and
 `/api/history?seconds=3600` gives the same data as JSON.
 
 `/data` must be mounted (settings, counters, latched alarms). vbus2influx elsewhere:
