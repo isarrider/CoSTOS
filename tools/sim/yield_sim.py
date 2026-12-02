@@ -39,7 +39,8 @@ Model (all assumptions marked; to be calibrated once the flow table exists):
 - Flow: the table FLOW_TABLE below, calibrated from the store's energy
   balance on 67 summer days (ARCHITECTURE 8.4): about 0.45 times the
   first estimate from the transport delay, 1.13 l/min at 30 % and
-  2.66 l/min at 100 %. Scaled by FMAX/FLOW_TABLE[10] for the sensitivity
+  2.66 l/min at 100 %; rechecked with the hot-water draws (8.4, Dec
+  2026): only about 0.34 l/min at 20 %, 0.30 in the minimum band. Scaled by FMAX/FLOW_TABLE[10] for the sensitivity
   cases (FMAX = flow at 100 %).
 """
 import numpy as np, numba, sys, csv
@@ -52,7 +53,7 @@ RHO_C = 3650.0  # J/(l K), solar fluid
 # the coil exchanges with water SINK kelvin below the lower node.
 SINK = 0.0
 
-FLOW_TABLE = np.array([0.0, 0.68, 0.81, 1.13, 1.44, 1.67, 1.80, 2.03, 2.30, 2.52, 2.66])
+FLOW_TABLE = np.array([0.0, 0.30, 0.34, 1.13, 1.44, 1.67, 1.80, 2.03, 2.30, 2.52, 2.66])
 DT = 5.0
 
 # Incidence angle modifiers for evacuated tubes (generic curves, as in

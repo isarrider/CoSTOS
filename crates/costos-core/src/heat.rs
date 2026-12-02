@@ -49,11 +49,20 @@ pub enum FlowSource {
 
 impl FlowSource {
     /// The reference installation's table (installation.md), calibrated from
-    /// the store's energy balance on 67 summer days (ARCHITECTURE 8.4):
-    /// 0.68 l/min in the minimum band, 1.13 l/min at 30 %, 2.66 l/min at
-    /// 100 %. Good to about ±20 %.
+    /// the store's energy balance on the summer days (ARCHITECTURE 8.4):
+    /// 1.13 l/min at 30 %, 2.66 l/min at 100 %, good to about ±20 %.
+    ///
+    /// Rechecked on 2 Dec 2026 with the hot-water draws taken into account
+    /// (8.4, "Recheck"): 30 % and 40 % confirmed (factors 1.00 and 0.95),
+    /// but at 20 % the effective flow is only about 0.34 l/min (factor 0.42,
+    /// 90 % range 0.16–0.73): the pump runs just above its PWM2 minimum
+    /// there. The minimum band and 10 % get 0.30 l/min, just below. These
+    /// are *effective* values for flow × (S4 − S5): at very low flow the
+    /// pipes between the coil and S4/S5 lose heat, which the factor
+    /// includes. CoSTOS itself never runs below 30 % (speed minimum), so
+    /// this matters for the BX's 20 % runs in the recording.
     pub const REFERENCE: Self = Self::Table([
-        0.0, 0.68, 0.81, 1.13, 1.44, 1.67, 1.80, 2.03, 2.30, 2.52, 2.66,
+        0.0, 0.30, 0.34, 1.13, 1.44, 1.67, 1.80, 2.03, 2.30, 2.52, 2.66,
     ]);
 
     /// Flow in l/min at this duty; 0 when off.
@@ -275,7 +284,7 @@ mod tests {
     fn flow_table_interpolates() {
         let f = FlowSource::REFERENCE;
         assert!(f.flow(Duty::OFF) <= 0.0);
-        assert!((f.flow(Duty::clamped(5)) - 0.68).abs() < 1e-6);
+        assert!((f.flow(Duty::clamped(5)) - 0.30).abs() < 1e-6);
         assert!((f.flow(Duty::clamped(30)) - 1.13).abs() < 1e-6);
         assert!((f.flow(Duty::clamped(35)) - 1.285).abs() < 1e-4);
         assert!((f.flow(Duty::FULL) - 2.66).abs() < 1e-6);

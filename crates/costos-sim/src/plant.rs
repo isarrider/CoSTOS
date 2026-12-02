@@ -20,7 +20,7 @@
 //! | Pipes | stainless corrugated, inner 15 mm, 2 × 25 m, 0.20 l/m, 0.22 W/(m·K), 3 of 25 m outdoors, indoors at 15 °C |
 //! | Lower coil | UA 650 W/K: outlet = store + (inlet − store) · e^(−UA/W) |
 //! | Store | two nodes of 400 l, 2.5 W/K loss each to 20 °C, 30 W/K between them, mixed when the lower one gets warmer |
-//! | Pump | flow from the calibrated table (PWM2: 0.68 l/min in the minimum band, 1.13 l/min at 30 %, 2.66 l/min at 100 %) |
+//! | Pump | flow from the calibrated table (PWM2: 0.30 l/min in the minimum band, 0.34 at 20 %, 1.13 l/min at 30 %, 2.66 l/min at 100 %; ARCHITECTURE 8.4) |
 //!
 //! **Collector heat capacity.** The Python yield model uses 15 kJ/K, which
 //! only matters for the yield in the third digit. For the *control* it
@@ -63,11 +63,11 @@ const WATER_C: f32 = 4180.0;
 /// Flow in l/min at 0, 10, …, 100 % PWM, calibrated from the store's energy
 /// balance (ARCHITECTURE 8.4, installation.md).
 const FLOW_TABLE: [f32; 11] = [
-    0.0, 0.68, 0.81, 1.13, 1.44, 1.67, 1.80, 2.03, 2.30, 2.52, 2.66,
+    0.0, 0.30, 0.34, 1.13, 1.44, 1.67, 1.80, 2.03, 2.30, 2.52, 2.66,
 ];
 
 /// Pump flow in l/min for a PWM duty in %. 0 % = stopped; anything above
-/// 0 but below 10 % runs in the PWM2 minimum band (0.68 l/min).
+/// 0 but below 10 % runs in the PWM2 minimum band (0.30 l/min).
 #[must_use]
 pub fn flow_for_duty(duty: u8) -> f32 {
     if duty == 0 {
@@ -246,7 +246,7 @@ mod tests {
     #[test]
     fn flow_table() {
         assert!(flow_for_duty(0) <= 0.0);
-        assert!((flow_for_duty(5) - 0.68).abs() < 1e-6);
+        assert!((flow_for_duty(5) - 0.30).abs() < 1e-6);
         assert!((flow_for_duty(30) - 1.13).abs() < 1e-6);
         assert!((flow_for_duty(35) - 1.285).abs() < 1e-3);
         assert!((flow_for_duty(100) - 2.66).abs() < 1e-6);
