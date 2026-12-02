@@ -536,6 +536,26 @@ Ready for the two prototypes from our side once the HAT check below is
 green (it runs KiCad's DRC, so the report no longer comes from the
 generator alone).
 
+**Check of Gemini's upload of 2 Dec 2026, noon** (branches
+`CoSTOS_Hats_2026_12_02`, `Workbench_2026_12_02`): the HAT check ran by
+itself on the push and is **green for both editions**; checked again here
+with the same script and by eye.
+
+| Point | Found | Rating |
+|---|---|---|
+| KiCad 7 DRC | 0 violations, 0 unconnected (only "footprint library not installed"); the fiducial and thermal-spoke findings of 1 Dec are gone | 🟢 |
+| Ground rules | U1 and every reference and sensor switch on AGND, both editions | 🟢 |
+| Netlist against 1 Dec evening | Electrically unchanged (only new property fields) | 🟢 |
+| BOM | J1, J2, J4, J6 added for through-hole assembly; everything fitted is in the BOM. J2 C474893, J4 C474892 (KF350, 3.5 mm) and J6 C5184954 (DORABO DB125, 8 positions, 3.5 mm) exist at LCSC and are in stock | 🟢 |
+| **J1 = C9900105788** | **Not found at LCSC or JLCPCB**; the number is far outside LCSC's usual range. A verified alternative: C2977589 (ZHOURI 2.54-2*20, female, 8.5 mm body, JLCPCB extended part). Check which body height gives the planned 11 mm board spacing with the 11 mm standoffs (a standard 8.5 mm socket on the Pi's pins is the usual combination) | 🔴 fix before ordering |
+| Silkscreen | All reference designators (0.8 mm) and polarity dots/bars, no overlaps | 🟢 |
+| Terminal labels | No wiring labels at J6/J2/J4 (PT1+/−, 1W-A 5V/DQ/GND, 1W-B …, PWM/GND/FB, REL) | 🟡 recommended: they matter most when wiring in the boiler room |
+| 50 Ω in the Pt1000 path (R105A ∥ R105B) | Known: the decoder subtracts it (`costos-pt1000`, test "forgetting it reads about 13 K high") | 🟢 |
+
+**Before ordering:** fix J1's part number, ideally add the terminal labels,
+then the HAT check runs again by itself; on green, its `hat-fab` files
+are the order. Only the onewire edition is ordered (D31).
+
 **HAT check and order files (`tools/fab/fab.py`, CI job "HAT check").**
 Every upload is checked the same way with real KiCad 7, and the files
 for JLCPCB come out of the same run:
