@@ -1864,6 +1864,15 @@ be connected to two measuring devices at once without affecting both
 readings, so CoSTOS's own measurement comes in as extra sensors (the store
 has two free ½" sleeves) once the HAT exists.
 
+**Decided (HAT D31, 2 Dec 2026): S2–S10 are DS18B20, fitted next to the
+BX's Pt1000s.** So from the HAT on, CoSTOS reads its **own** sensors in
+shadow mode, beside the BX's values over VBus: weeks of side-by-side
+readings that also calibrate the offsets (10.2, SW4). Only S1 (the single
+roof sensor, Pt1000) can't be shared: it moves to CoSTOS with the switch.
+In phase 2 the changeover switch therefore carries **the pump's PWM line
+and the S1 cable**; everything else stays connected to both controllers,
+so falling back to the BX is one switch, not rewiring seven sensors.
+
 #### Running shadow mode
 
 ```sh
@@ -2019,11 +2028,11 @@ the two don't collide (older commit messages still use the old names).
 
 | # | Topic | What is open | Depends on | Effort | Rating |
 |---|---|---|---|---|---|
-| H1 | Pt1000 front end from basic parts (HAT D13 reopened, D26) | Circuit (8 dividers with **0.1 % / 25 ppm reference resistors, decided: HAT D27**, a 74HC4051 multiplexer and one ADS1115, measured ratiometrically against the excitation; accuracy budget in 5.1; Gemini's comparator-ramp variant is reviewed in HAT-development 4.2, with one series transistor per channel (D28) and unpopulated TVS footprints (D29), a third self-test reference of 1.5 kΩ (D30), only the references at 0.1 % (D27); bench test of a 2× prototype first), input protection, fault detection from the divider voltage, simulation, parts list from JLCPCB basic parts, new comparison table in HAT-development 4. Once decided, update every place that still names the LTC2983 as the PT edition's chip (4.2 faults, 6.1 layout and rule 15, the size estimate in 10.1, 11 and the platform tables) | — | 1–2 sessions | 🔴 no PT board is ordered before it |
+| H1 | Pt1000 front end from basic parts (HAT D13 reopened, D26; since D31 only one channel, S1, for the reference installation) | Circuit (8 dividers with **0.1 % / 25 ppm reference resistors, decided: HAT D27**, a 74HC4051 multiplexer and one ADS1115, measured ratiometrically against the excitation; accuracy budget in 5.1; Gemini's comparator-ramp variant is reviewed in HAT-development 4.2, with one series transistor per channel (D28) and unpopulated TVS footprints (D29), a third self-test reference of 1.5 kΩ (D30), only the references at 0.1 % (D27); bench test of a 2× prototype first), input protection, fault detection from the divider voltage, simulation, parts list from JLCPCB basic parts, new comparison table in HAT-development 4. Once decided, update every place that still names the LTC2983 as the PT edition's chip (4.2 faults, 6.1 layout and rule 15, the size estimate in 10.1, 11 and the platform tables) | — | 1–2 sessions | 🔴 no PT board is ordered before it |
 | H2 | The 1-Wire edition's single Pt1000 input | Replace the MAX31865 with one divider channel from H1? | H1 | small | 🟡 |
 | H3 | Real prices for both editions | From the new parts lists | H1 | small | 🟡 |
 | H4 | Re-review of the HAT pull request #2 | Waiting for the fixes | — | 1 session | 🟡 |
-| H5 | Sensors S9 (cold water in) and S10 (hot water out) at the switch to CoSTOS, measured by CoSTOS only, not by the BX (installation.md) | Two clamp-on DS18B20 (about €3 each) on a 1-Wire bus. The onewire edition has two buses; **the all_pt1000 edition has none** (its eight Pt1000 inputs take S1–S8): there, a 1-Wire bus on a free GPIO with a 4.7 kΩ pull-up, or a ninth/tenth channel. Decide with the edition for the house; mount, insulate, enter the ROM IDs in the settings | the HAT edition | small, €6 | 🟡 |
+| H5 | Sensors S2–S10 as DS18B20 for the switch to CoSTOS (HAT D31; installation.md) | **Onewire edition only** (all_pt1000 dropped for the reference installation, D31). S1 stays Pt1000 on the roof cable. Buy: genuine DS18B20 (Analog Devices) at least for S2–S5, **silicone-cable probes for S4/S5** (S4 reached 102 °C; PVC is good to about 100 °C), clamp-on or sleeve probes for the rest; ≈ €35–50. Fit them next to the BX's Pt1000s (store sleeves, pipes) during shadow mode, 3-wire, on two buses: 1W-A S2–S5 (control), 1W-B S6–S10 (measurement only), each through a junction box near the store (HAT-development 4.3); calibrate each once (ice water, near boiling), enter the ROM IDs in the settings | the HAT | small, ≈ €35–50 + an afternoon | 🟡 |
 | SW1 | ~~Speed control (PI)~~ | **Done**: `costos-core::speed`, PI (default) or BX-like steps, setpoint 10 K, minimum 30 %, start profiles; replay runs it and reports speeds | — | — | 🟢 |
 | SW2 | ~~Store maximum~~ | **Done**: `costos-core::store_max`, 60 °C / 2 K by default. The reference installation's BX value is still to be read off (section 11) | — | — | 🟢 |
 | SW3 | The 14 early BX stops (8.1) | Test both hypotheses in the replay: flow/return only after some minutes of running; a daily re-check at 12:00 BX time | — | small | 🟢 |

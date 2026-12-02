@@ -39,10 +39,20 @@ be BX Plus inputs S1–S8.
 | S6 | nach Heizung / vor Boiler | Heating circuit: after the heat generator, before the store | Measurement only |
 | S7 | nach Boiler / vor Haus | Heating circuit: after the store, before the house | Measurement only |
 | S8 | nach Haus / vor Heizung | Heating circuit: after the house, back to the heat generator | Measurement only |
-| **S9** *(planned; CoSTOS only)* | — | **Cold water in** (KW) at the store top, on the pipe close to the fresh-water coil's connection | Measurement only: a hot-water draw shows as a quick drop (fresh cold water flows) |
-| **S10** *(planned; CoSTOS only)* | — | **Hot water out** (WW) at the store top, on the pipe close to the fresh-water coil's connection | Measurement only: a draw shows as a quick rise within seconds |
+| **S9** *(planned; CoSTOS only, DS18B20 on 1W-B)* | — | **Cold water in** (KW) at the store top, on the pipe close to the fresh-water coil's connection | Measurement only: a hot-water draw shows as a quick drop (fresh cold water flows) |
+| **S10** *(planned; CoSTOS only, DS18B20 on 1W-B)* | — | **Hot water out** (WW) at the store top, on the pipe close to the fresh-water coil's connection | Measurement only: a draw shows as a quick rise within seconds |
 
-- **All eight sensors are Pt1000, each on its own 2-wire cable.**
+- **All eight sensors are Pt1000, each on its own 2-wire cable.** They
+  stay with the BX.
+- **CoSTOS's own sensors (decided 2 Dec 2026, HAT D31):** S1 stays the
+  roof Pt1000 (it moves from the BX to CoSTOS at the switch, through the
+  changeover switch); **S2–S10 are DS18B20** on the onewire HAT's two
+  1-Wire buses, mounted next to the BX's Pt1000s so both controllers
+  measure at the same time: **1W-A** S2, S3, S4, S5 (used by the control
+  and the safety rules), **1W-B** S6, S7, S8, S9, S10 (measurement only).
+  S4/S5 as silicone-cable probes (they see more than 100 °C), genuine
+  chips at least for S2–S5, 3-wire, each calibrated once
+  (HAT-development 4.3, ARCHITECTURE 10.2 H5).
 - **S9 and S10 come with the switch to CoSTOS and are measured by CoSTOS
   only** (decided 2 Dec 2026), on its own 1-Wire bus; they are never
   wired to the BX, so neither the BX nor vbus2influx sees them, and the

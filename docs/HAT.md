@@ -28,6 +28,13 @@ passed its tests, this line will say "released".
   plus one 1-Wire bus, for installations that keep their existing Pt1000
   sensors, as most commercial controllers use them.
 
+**The reference installation uses the 1-Wire edition** (decided 2 Dec
+2026, [HAT-development D31](HAT-development.md)): S1 stays Pt1000, S2–S10
+become DS18B20 next to the BX's Pt1000s, so the BX stays connected as the
+fallback. The 8-channel edition (Gemini's discrete `all_pt1000` board,
+which replaced the LTC2983 plan) stays designed and documented for
+installations that keep their Pt1000 sensors, but isn't ordered.
+
 Both need a **PWM pump**. The solar profile (no signal = stop) is the
 safe default; a heating-profile pump only with REL1 cutting its power:
 [ARCHITECTURE 5.3](ARCHITECTURE.md#pump-requirement-safety).
