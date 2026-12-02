@@ -597,6 +597,49 @@ as a line with short tails. Software: one broadcast conversion per bus per
 second, then the readings; the power-up value 85.0 °C, CRC errors and a
 missing ROM code count as sensor faults (ARCHITECTURE 10.2, M4).
 
+**Why D31: what dropping the 8-channel edition gains and loses** (2 Dec
+2026):
+
+| | What | Why | Rating |
+|---|---|---|---|
+| Gain | One board instead of two | Only the onewire edition is ordered, checked (HAT check), brought up and maintained; a whole prototype order is saved (setup, extended-part fees, boards). The boards themselves cost about the same | 🟢 |
+| Gain | The BX stays connected as the fallback | The BX keeps its Pt1000s, CoSTOS reads its own DS18B20s beside them; the changeover switch carries only the pump PWM and the S1 cable (ARCHITECTURE 9) | 🟢 big |
+| Gain | Shadow mode with CoSTOS's own sensors | Weeks of side-by-side readings (CoSTOS's DS18B20 against the BX's Pt1000 over VBus) before the switch; they also calibrate the offsets (ARCHITECTURE 10.2, SW4) | 🟢 |
+| Gain | Less analog risk | The comparator-ramp front end only has to work for S1, where the margin is widest (ΔT hysteresis of several kelvin, emergency limit far away); the Pi 5 jitter test (4.2) then only concerns the collector | 🟢 |
+| Gain | Lower noise | DS18B20: digital, 0.0625 K steps, hardly any noise, against about 0.12 K RMS for the ramp circuit (ARCHITECTURE 5.1) | 🟢 |
+| Gain | More sensors are cheap | S9/S10 and any later ones go on the same buses, about €2–5 each | 🟢 |
+| Loss | 7 new sensors to fit (plus S9/S10) | The installed Pt1000s S2–S8 stay with the BX | 🟡 an afternoon |
+| Loss | **Temperature limit** | The chip measures up to 125 °C, but the cheap probes' PVC cable is meant for about 100 °C; **S4 reached 102.1 °C** in the recording (Jul–Nov 2026). The collector (stagnation far above 125 °C) stays Pt1000 anyway | 🔴 S4/S5 need silicone cable |
+| Loss | **Clone chips** | Cheap packs often carry copies, not Analog Devices parts; a buyer review of the AZDelivery 10-pack says so and that they don't support parasite power. Clones can be less accurate at high temperatures | 🟡 genuine chips for S2–S5, 3-wire only |
+| Loss | Accuracy above 85 °C | DS18B20: ±0.5 K from −10 to +85 °C, ±2 K over the full range; matters near the store limits (95 °C store, CoSTOS's maximum 90 °C) | 🟡 one calibration each (ice water, near boiling) |
+| Loss | Mixed sensor types in ΔT | S1 (Pt1000) against S2 (DS18B20): different errors | 🟢 the per-sensor offset (SW4) already handles S1's 8 K |
+| Loss | A new software path | 1-Wire backend: bus scan, the power-up value 85.0 °C, CRC errors, missing sensors, all mapped to sensor faults | 🟡 planned anyway (M4) |
+| Loss | Fewer potential users | Pt1000 is the solar standard; someone replacing a RESOL may want to reuse their sensors | 🟡 the all_pt1000 design stays on its branch, documented |
+
+**Sensors to buy (estimates, 2 Dec 2026, incl. VAT):**
+
+| Position | Sensor | Why this one | Each | Qty | Sum | Rating |
+|---|---|---|---|---|---|---|
+| S4, S5 (solar flow / return) | Waterproof DS18B20 probe with **silicone cable**, stainless tube 6 mm, genuine chip | Up to 125 °C (the chip's limit); S4 already reached 102 °C | ≈ €8–10 | 2 | ≈ €16–20 | 🔴 must be silicone |
+| S2, S3 (store bottom / top) | Waterproof DS18B20 probe, genuine chip, 6 mm tube for the ½" sleeves next to the BX's sensors | Used by the control and the store limits | ≈ €4–6 | 2 | ≈ €8–12 | 🟢 |
+| S6–S10 (heating circuit, cold / hot water) | Waterproof DS18B20 probe as a clamp-on with heat-conducting paste, under the pipe insulation | Measurement only, below 60 °C | ≈ €2–4 (clone packs: 10 × 3 m about €16) | 5 | ≈ €10–20 | 🟢 |
+| Junction boxes | Two small boxes with lever terminals (one per bus) near the store | Line wiring with short tails | ≈ €5 | — | ≈ €5 | 🟢 |
+| **All** | | | | **9** | **≈ €35–50** | 🟢 |
+
+Recorded maxima that set the limits (Jul–24 Nov 2026, 1-minute means):
+S2 81.6 °C, S3 83.0 °C, **S4 102.1 °C**, S5 73.0 °C, S6 50.4 °C,
+S7 48.7 °C, S8 43.2 °C.
+
+Sources: Analog Devices DS18B20 data sheet (accuracy, 1–1.5 mA active
+current, conversion 93.75–750 ms by resolution); Analog Devices, "Three
+Rules to a Working MicroLAN" (cable, not device count, limits a bus;
+300 m with over 500 devices, with an active pull-up) and Tutorial 148
+"Guidelines for Reliable Long Line 1-Wire Networks" (radius and weight;
+no unswitched star); The Pi Hut / DFRobot / Adafruit product pages for the
+PVC cable limit of about 100 °C and Adafruit's silicone version up to
+125 °C; an eBay listing of the AZDelivery 10 × 3 m pack (€16.07) with
+the buyer note on clone chips.
+
 ## 5. Assembly services compared (D7, D20)
 
 The estimates in 8.2 use JLCPCB. Other services, as published in
