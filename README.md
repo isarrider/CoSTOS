@@ -105,6 +105,7 @@ So far:
 | `crates/costosd` | The daemon: settings, counters and latched alarms from the state directory (an inhibited pump stays off across restarts until `--acknowledge-alarms`), the control loop against a backend (the simulator, or the BX's values from vbus2influx for **shadow mode** with a second-by-second comparison), status lines, logged interventions, alarms and differences to the BX; Docker image `ghcr.io/isarrider/costos` | 🟡 shadow mode ready, no hardware yet |
 | `tools/sim` | ngspice circuit simulations of the HAT, and the Python yield simulation (ARCHITECTURE 8.2) | 🟢 |
 | `tools/fab` | HAT check and JLCPCB order files with KiCad 7: DRC, ground rules, BOM against the board, Gerbers/drill/BOM/placement; CI job "HAT check" on every upload ([HAT-development 4.2](docs/HAT-development.md)) | 🟢 |
+| `tools/flow` | Recheck of the flow table from the store's energy balance, with the hot-water draws found in the store's own temperatures ([ARCHITECTURE 8.4](docs/ARCHITECTURE.md)) | 🟢 |
 
 ```sh
 cargo test --workspace                                   # unit, property, replay and simulation tests

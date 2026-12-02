@@ -272,9 +272,12 @@ demineralised water with corrosion inhibitors, frost protection to −32 °C.
 - **Calibrated from the store's energy balance** (ARCHITECTURE 8.4), because
   the flow indicator can't be read in practice: on 67 summer days the
   store took about 0.37–0.45 times the heat the first estimate (from the
-  transport delay after starts) gave. Calibrated table: about **0.68 l/min
-  in the minimum band, 0.81 / 1.13 / 1.67 / 2.30 / 2.66 l/min at 20 / 30 /
-  50 / 80 / 100 % PWM**, good to about ±20 %. This is CoSTOS's default
+  transport delay after starts) gave. Calibrated table: about **0.30 l/min
+  in the minimum band, 0.34 / 1.13 / 1.67 / 2.30 / 2.66 l/min at 20 / 30 /
+  50 / 80 / 100 % PWM**, good to about ±20 %. The bottom end (20 % and the
+  minimum band, formerly 0.81 and 0.68) was rechecked in December 2026 with
+  the hot-water draws taken into account: at 20 % the pump barely moves
+  the fluid (ARCHITECTURE 8.4, "Recheck"). This is CoSTOS's default
   calibration table until a better one exists. A throttled flow setter
   would explain why the pump delivers so little.
 - **Pipes:** stainless corrugated twin solar pipe (Duo-Solarleitung
