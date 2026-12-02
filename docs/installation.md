@@ -39,8 +39,19 @@ be BX Plus inputs S1–S8.
 | S6 | nach Heizung / vor Boiler | Heating circuit: after the heat generator, before the store | Measurement only |
 | S7 | nach Boiler / vor Haus | Heating circuit: after the store, before the house | Measurement only |
 | S8 | nach Haus / vor Heizung | Heating circuit: after the house, back to the heat generator | Measurement only |
+| **S9** *(planned, with CoSTOS)* | — | **Cold water in** (KW) at the store top, on the pipe close to the fresh-water coil's connection | Measurement only: a hot-water draw shows as a quick drop (fresh cold water flows) |
+| **S10** *(planned, with CoSTOS)* | — | **Hot water out** (WW) at the store top, on the pipe close to the fresh-water coil's connection | Measurement only: a draw shows as a quick rise within seconds |
 
 - **All eight sensors are Pt1000, each on its own 2-wire cable.**
+- **S9 and S10 come with the switch to CoSTOS** (decided 2 Dec 2026): hot
+  water is drawn through the fresh-water coil, which has no sensor, so
+  today the draws can only be inferred from the store's own temperatures
+  (ARCHITECTURE 8.4, "Recheck"). With a sensor on each pipe the draws are
+  seen exactly, in time and duration. Clamp-on sensors (DS18B20 on a
+  1-Wire bus, about €3 each), with heat-conducting paste, under the pipe
+  insulation, as close to the store as possible. The names continue
+  CoSTOS's numbering; they are not the BX's inputs 9/10 (unused, BX S10 is
+  its irradiation input).
 - **The other BX Plus inputs are unused**, confirmed from a live
   vbus2influx reading (2026-11-24, before sunrise): `temperature_09`,
   `_11`, `_12` read **999.9** (the BX value for an open input),

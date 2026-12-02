@@ -2011,7 +2011,10 @@ from `tokei crates/`).
 ### 10.2 Open work
 
 Everything that is known to be still to do, so nothing gets lost between
-sessions. 🔴 blocks other work, 🟡 needed, 🟢 nice to have.
+sessions. 🔴 blocks other work, 🟡 needed, 🟢 nice to have. The item
+numbers (H…, S…, M…) are work items; the sensors S1–S10 are named in
+installation.md, so "item S10" (the yield model) and "sensor S10" (hot
+water out) are different things.
 
 | # | Topic | What is open | Depends on | Effort | Rating |
 |---|---|---|---|---|---|
@@ -2019,6 +2022,7 @@ sessions. 🔴 blocks other work, 🟡 needed, 🟢 nice to have.
 | H2 | The 1-Wire edition's single Pt1000 input | Replace the MAX31865 with one divider channel from H1? | H1 | small | 🟡 |
 | H3 | Real prices for both editions | From the new parts lists | H1 | small | 🟡 |
 | H4 | Re-review of the HAT pull request #2 | Waiting for the fixes | — | 1 session | 🟡 |
+| H5 | Sensors S9 (cold water in) and S10 (hot water out) at the switch to CoSTOS (installation.md) | Two clamp-on DS18B20 (about €3 each) on a 1-Wire bus. The onewire edition has two buses; **the all_pt1000 edition has none** (its eight Pt1000 inputs take S1–S8): there, a 1-Wire bus on a free GPIO with a 4.7 kΩ pull-up, or a ninth/tenth channel. Decide with the edition for the house; mount, insulate, enter the ROM IDs in the settings | the HAT edition | small, €6 | 🟡 |
 | S1 | ~~Speed control (PI)~~ | **Done**: `costos-core::speed`, PI (default) or BX-like steps, setpoint 10 K, minimum 30 %, start profiles; replay runs it and reports speeds | — | — | 🟢 |
 | S2 | ~~Store maximum~~ | **Done**: `costos-core::store_max`, 60 °C / 2 K by default. The reference installation's BX value is still to be read off (section 11) | — | — | 🟢 |
 | S3 | The 14 early BX stops (8.1) | Test both hypotheses in the replay: flow/return only after some minutes of running; a daily re-check at 12:00 BX time | — | small | 🟢 |
@@ -2036,6 +2040,7 @@ sessions. 🔴 blocks other work, 🟡 needed, 🟢 nice to have.
 | M4 | Hardware backend | `costos-hal` traits and the Linux implementation, the watchdog heartbeat (milestone 3) | H1 for the PT edition | large | 🔴 for shadow mode |
 | S11 | Optional two-point calibration per channel | Gain and offset per channel in the settings document (`costos-config`), applied in `costos-cycle` before the offset; the web interface guides through it (connect 1000 Ω, confirm, connect about 1400 Ω, confirm). Recommended at least for S4/S5 (HAT D27, 4.1) | H1, web interface | small | 🟡 |
 | S12 | Night check of S4 against S5 | S4 reads 0.4–1.0 K above S5 at night in the BX recording, more in summer than in November (8.1). Find out how much of it is real (heat from the store reaching the flow pipe) before an automatic night zeroing of the pair is considered; with the new board, compare after a calibration | H1 | small | 🟢 |
+| S14 | Sensors S9 and S10 in the software (H5) | Measured-only like S6–S8: the extra slots grow from 3 to 5 (snapshot, metrics `costos_temperature_09` / `_10`, the history's sample and codec 8 → 10 temperatures, the diagram with cold and hot water at the store top). **Draw detection** from them: a draw is S10 rising or S9 falling within seconds; draw log, `costos_hot_water_draw` (0/1) and per day count and minutes; the flow recheck (8.4) then uses the exact draw times instead of the hourly estimate. In shadow mode the vbus passthrough already writes `costos_temperature_09` (the BX's open input, 999.9): the passthrough must skip channels CoSTOS measures itself | H5 | medium | 🟡 |
 | S13 | ~~Pt1000 ramp decoder~~ | **Done**: `costos-pt1000` (edges → duty → exact ramp model → °C, two or three references, faults mapped), checked against Gemini's ngspice netlist; jitter table in 5.1. Open: reading the GPIO edges on the Pi (gpio-cdev v2 with kernel timestamps) and the round schedule (channel, settle, window) in the hardware layer, then the bench test | H1 prototype for the bench test | — | 🟢 |
 
 ## 11. Open questions
