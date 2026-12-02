@@ -1708,15 +1708,71 @@ somewhat higher; **0.45** is used. The calibrated table:
 
 | PWM | minimum band | 20 % | 30 % | 50 % | 80 % | 100 % |
 |---|---|---|---|---|---|---|
-| Flow, l/min | 0.68 | 0.81 | **1.13** | 1.67 | 2.30 | **2.66** |
+| Flow, l/min | ~~0.68~~ **0.30** | ~~0.81~~ **0.34** | **1.13** | 1.67 | 2.30 | **2.66** |
 
-Good to about ±20 %. At 100 % that is about 0.3 l/(min·m²), a low-flow
+Good to about ±20 % (20 % and the minimum band corrected by the recheck
+below). At 100 % that is about 0.3 l/(min·m²), a low-flow
 system. The pipes alone should take only 1–2 m of the pump's 7 m at that
 flow, so something else throttles: the fluid was replaced in October 2025
 after a flush (it was very dirty, and the flow indicator's glass is stained
 brown), so deposits left in the station (flow setter, non-return valve,
 strainer) are the likely place. Worth a look; it changes the flow table,
 not the control logic.
+
+**Recheck with the hot-water draws (2 Dec 2026, `tools/flow/flow_recheck.py`).**
+The step from 0.37 to 0.45 above was a guess for the hot water used
+during the day. Hot water is drawn through the fresh-water coil, which
+has no sensor (installation.md, Store; S6–S8 belong to the heating
+circuit, closed outside the heating season), so the draws are found
+from the store itself: per 10 minutes, the store's warming plus its
+standing loss minus the solar heat by the table is what else happened.
+With the pump off this is quiet (p5 … p95: −750 … +150 W), and a strong
+negative value (below −1000 W, ≥ 0.17 kWh in 10 minutes) is a draw.
+
+| Step | Result | Rating |
+|---|---|---|
+| Pure standing loss | **5.1 W/K** (median of the nightly medians, 146 nights; a median ignores the few draw blocks of a night). The 4.4 W/K above included night-time use; `costos-sim` already uses 2 × 2.5 W/K | 🟢 |
+| Draws by hour (pump off, Jul–15 Sep) | Mornings 6–10 h (up to 290 W mean), evenings 18–19 h (550 W at 19 h), smaller amounts in between; nights ≈ 0 | 🟢 clear pattern |
+| Draws seen per day (pump off) | Median 1.1 kWh, almost all outside the run window, so they never biased the calibration | 🟢 |
+| Draws hidden in the runs | The hourly draw power applied to every running minute: median **1.1 kWh a day** (table heat 10.1 kWh a day) | 🟡 an estimate |
+| Ratio store ÷ table, run window | 0.81 without draws (= November's 0.37 against the first table); **0.94** with the hidden draws (p25 0.71, p75 1.03), 64 days | 🟢 |
+| Per PWM band (non-negative least squares over the days, 90 % bootstrap range) | below 25 % (practically 20 %): **0.42** (0.16–0.73), 16 % of the heat; 25–35 %: **1.00** (0.83–1.19), 52 %; above 35 % (practically 40 %): **0.95** (0.73–1.14), 31 % | 🟢 30 %+ confirmed, 🔴 20 % too high |
+| Weak days or low speed? | Weak days at > 25 % give 1.03, good days at 22–24 % give 0.56–0.60: it is the speed | 🟢 |
+
+**So:** 30 % and above stay as they are. At 20 % the effective flow is
+only about **0.34 l/min** instead of 0.81; the pump runs just above its
+PWM2 minimum there (7–15 % minimum speed, 15–95 % rising linearly), and
+at such a low flow the pipes between the coil and S4/S5 also lose heat,
+which inflates S4 − S5. Both end up in the factor, so the table holds
+*effective* values for flow × (S4 − S5). The minimum band and 10 % get
+0.30 l/min, just below. CoSTOS never runs below its 30 % minimum, so this
+only changes the BX's 20 % runs before 16 Sep 2026 in the recording
+(heat by the table July–November: **917 → 845 kWh**, all of it July to
+mid-September) and the simulators' low-speed cases.
+
+**Minimum speed with the corrected table** (`yield_sim.py … minspeed`,
+ΔTset 10 K, net in kWh of heat-pump electricity at COP 3.5, as in 8.2):
+
+| Minimum speed | Flow at minimum | Heat into store | Pump electricity | Net vs 30 % | Rating |
+|---|---|---|---|---|---|
+| 15 % | 0.32 l/min | 1975 kWh | 48.8 kWh | −10.8 kWh el | 🔴 |
+| 20 % (BX until 2026-09-16) | 0.34 l/min | 1975 kWh | 49.2 kWh | −11.2 kWh el | 🔴 |
+| **30 % (BX since 2026-09-16, CoSTOS default)** | **1.13 l/min** | **2015 kWh** | **49.4 kWh** | **0** | 🟢 |
+| 40 % | 1.44 l/min | 2029 kWh | 51.8 kWh | +1.6 kWh el | 🟢 |
+| 50 % | 1.67 l/min | 2039 kWh | 55.5 kWh | +0.8 kWh el | 🟢 |
+| 60 % | 1.80 l/min | 2045 kWh | 60.6 kWh | −2.6 kWh el | 🟡 |
+
+The raise from 20 % to 30 % on 16 Sep 2026 was right, more clearly than
+8.2 showed (about +40 kWh of heat a year). The yield model's other
+assumptions are still those of 8.2 (pump electricity and absolute
+yields differ from 8.2's tables, which used the first flow table); its
+full recalibration stays with S10.
+
+**What would sharpen it further:** a sensor on the hot-water pipe at the
+top of the store (a DS18B20, about €3 on the HAT's 1-Wire) gives the
+exact draw times; a flow meter in the solar loop (V40 pulse sensor, about
+€40–60, the HAT has an input for it) makes the whole estimate
+unnecessary.
 
 **Why the transport delay misled.** The pipe is 25 m one way, stainless
 corrugated with 15 mm inner diameter (owner), about 5 l plus the station.
@@ -1775,6 +1831,7 @@ that the **rankings can move**:
 | First pass (8.2) | 8–10 K | 30–50 % equal |
 | Calibrated flow, coil surroundings = S2 | 10–12 K (8 K −1.4, 12 K 0.0 kWh el) | 40 % (+1.1 kWh el) |
 | Calibrated flow, coil surroundings 11 K colder | **6 K** (+8.7 kWh el), 8 K (+4.8) | **50 %** (+11.1), 40 % (+8.7) |
+| Flow rechecked (Dec 2026, 20 % at 0.34 l/min), coil surroundings = S2 | — | 40 % (+1.6), 30–50 % within 2 kWh el; 15–20 % −11 |
 
 The amounts stay small (at most about 10 kWh of electricity a year, a few
 euros), so **the defaults stay** (10 K, 30 %, like the BX) until the yield
