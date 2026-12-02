@@ -1,7 +1,8 @@
 //! Measures the packed history (ARCHITECTURE 7.1): bytes per second and
 //! query time on the recorded BX days (`tests/replay`, vbus2influx, about
 //! one value every 5 s in 0.1 K steps), held per second as shadow mode
-//! sees them; the same days with HAT-like noise (0.12 K RMS); and a
+//! sees them; the same days with HAT-like noise (0.12 K RMS, then rounded
+//! to 0.1 K as costosd hands values over); and a
 //! smooth synthetic day.
 //!
 //! Run: `cargo run --release -p costos-web --example history_size`
@@ -59,7 +60,8 @@ fn sample(t_s: i64, s: [f32; 5], pwm: u8, noise: Option<&mut Noise>) -> Sample {
     let mut temps = s;
     if let Some(n) = noise {
         for v in &mut temps {
-            *v += 0.12 * n.next();
+            // Noise, then rounded to 0.1 K as costosd hands it over.
+            *v = ((*v + 0.12 * n.next()) * 10.0).round() / 10.0;
         }
     }
     for (slot, v) in x.temps.iter_mut().zip(temps) {

@@ -73,9 +73,65 @@ pub fn now_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
+/// Decimals a series is written with, by its name; `None` = as it comes
+/// (integers, flags, and the vbus2influx passthrough, which arrives
+/// rounded already).
+///
+/// Temperatures get one decimal, like vbus2influx and the BX display: the
+/// sensors are accurate to a few tenths of a kelvin at best and a HAT
+/// reading carries about 0.12 K of noise, so a second decimal would be
+/// noise only (and costs VictoriaMetrics space). Averages over time lose
+/// nothing by this rounding: the noise is larger than the step, so the
+/// rounded readings average out to the true value (ARCHITECTURE 6.5,
+/// "precision"). The control itself works unrounded.
+fn decimals(name: &str) -> Option<usize> {
+    let n = name.strip_prefix("costos_").unwrap_or(name);
+    if n.contains("irradiation_") || n.contains("flow_rate_") || n.contains("pressure_") {
+        return None;
+    }
+    if n.starts_with("temperature_")
+        || n.ends_with("_celsius")
+        || n.ends_with("delta_t")
+        || n.ends_with("_k")
+        || n.ends_with("_percent")
+    {
+        Some(1)
+    } else if n.ends_with("_kwh") {
+        Some(2)
+    } else if n.ends_with("_w") || n.ends_with("_wh_total") || n.ends_with("_seconds_total") {
+        Some(0)
+    } else if n.ends_with("_seconds") {
+        Some(1)
+    } else if n.ends_with("_ms") {
+        // Cycle times are fractions of a millisecond.
+        Some(3)
+    } else {
+        None
+    }
+}
+
+/// `value` with `d` decimals, trailing zeros dropped ("61.2", "1520",
+/// "0.25"), so the line stays short.
+fn fixed(value: f64, d: usize) -> String {
+    let s = format!("{value:.d$}");
+    let s = if s.contains('.') {
+        s.trim_end_matches('0').trim_end_matches('.').to_owned()
+    } else {
+        s
+    };
+    // "-0" after rounding a tiny negative value.
+    if s == "-0" { "0".into() } else { s }
+}
+
 fn line(out: &mut String, name: &str, value: impl std::fmt::Display, ts: u64) {
+    let text = value.to_string();
+    // Only floats are rounded; integers and flags are written as they are.
+    let text = match (decimals(name), text.contains(['.', 'e'])) {
+        (Some(d), true) => text.parse::<f64>().map_or(text, |v| fixed(v, d)),
+        _ => text,
+    };
     // Writing to a String cannot fail.
-    let _ = writeln!(out, "{name} {value} {ts}");
+    let _ = writeln!(out, "{name} {text} {ts}");
 }
 
 fn flag(b: bool) -> u8 {
@@ -513,6 +569,32 @@ mod tests {
 
     /// The format of one sample, from a real control second of the
     /// simulator.
+    /// Precision by series: temperatures 0.1 K, power whole W, energy
+    /// 0.01 kWh, integers untouched, the passthrough as it comes.
+    #[test]
+    fn rounding_by_series() {
+        let mut s = String::new();
+        line(&mut s, "costos_temperature_01", 61.237_003_f32, 1);
+        line(&mut s, "costos_delta_t", -0.04_f32, 1);
+        line(&mut s, "costos_heat_power_w", 1520.83_f32, 1);
+        line(&mut s, "costos_store_content_kwh", 12.3456_f64, 1);
+        line(&mut s, "costos_store_mean_celsius", 50.0_f64, 1);
+        line(&mut s, "costos_starts_total", 17_u32, 1);
+        line(&mut s, "costos_cycle_ms", 0.034_567_f64, 1);
+        line(&mut s, "costos_irradiation_sensor", 345.678_f64, 1);
+        assert_eq!(
+            s,
+            "costos_temperature_01 61.2 1\n\
+             costos_delta_t 0 1\n\
+             costos_heat_power_w 1521 1\n\
+             costos_store_content_kwh 12.35 1\n\
+             costos_store_mean_celsius 50 1\n\
+             costos_starts_total 17 1\n\
+             costos_cycle_ms 0.035 1\n\
+             costos_irradiation_sensor 345.678 1\n"
+        );
+    }
+
     #[test]
     fn sample_lines() {
         let cfg = costos_sim::Scenario::summer_day().cycle_config();

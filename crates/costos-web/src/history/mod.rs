@@ -21,7 +21,7 @@
 //! | Data | Bytes per second | Per day | 31 days | Gain |
 //! |---|---|---|---|---|
 //! | Recorded BX days via vbus2influx (shadow mode) | 1.1 | 0.10 MB | 3 MB | 56× |
-//! | The same with HAT-like noise (0.12 K RMS) | 6.0 | 0.52 MB | 16 MB | 11× |
+//! | The same with HAT-like noise (0.12 K RMS, handed over in 0.1 K) | 5.6 | 0.48 MB | 15 MB | 11× |
 //! | Smooth synthetic (like the simulator) | 1.0 | 0.08 MB | 2.6 MB | 65× |
 //!
 //! Lossless after rounding to 0.01 K and 0.1 W ([`codec`] explains). Noise
@@ -52,7 +52,7 @@ use std::sync::Arc;
 use serde::Serialize;
 
 /// The largest history: 31 days of seconds (`--history 31`). Longer
-/// would fit in memory (16 MB for 31 days of HAT data), but a query over
+/// would fit in memory (15 MB for 31 days of HAT data), but a query over
 /// all of it unpacks every second; per-block summaries would lift that.
 pub const MAX_SECONDS: u64 = 31 * 86_400;
 

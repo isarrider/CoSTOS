@@ -563,12 +563,12 @@ fn run(o: &Options) -> Result<(), String> {
                 .map_err(|e| format!("--web {addr}: {e}"))?;
             if o.history_days > 0 {
                 // Measured (ARCHITECTURE 7.1): ≈ 1.1 B/s on vbus2influx
-                // data, ≈ 6 B/s with HAT-like sensor noise.
+                // data, ≈ 5.6 B/s with HAT-like sensor noise.
                 eprintln!(
                     "history: {} days in memory, packed (about {:.1}-{:.1} MB when full)",
                     o.history_days,
                     f64::from(o.history_days) * 0.1,
-                    f64::from(o.history_days) * 0.52
+                    f64::from(o.history_days) * 0.48
                 );
             }
             eprintln!("web: http://{}/", w.addr());

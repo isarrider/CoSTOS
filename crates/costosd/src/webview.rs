@@ -32,6 +32,13 @@ pub struct Context<'a> {
     pub upper_coil_dt: Option<f64>,
 }
 
+/// Rounded to 0.1, the precision shown and sent everywhere (see
+/// `metrics::decimals`): what the web page, `/api/status` and the history
+/// get. The control works with the unrounded value.
+fn tenth(v: f32) -> f32 {
+    (v * 10.0).round() / 10.0
+}
+
 fn sensor(label: &'static str, role: &'static str, r: Option<Reading>) -> Sensor {
     match r {
         None => Sensor {
@@ -44,7 +51,7 @@ fn sensor(label: &'static str, role: &'static str, r: Option<Reading>) -> Sensor
         Some(Ok(c)) => Sensor {
             label,
             role,
-            celsius: Some(c.get()),
+            celsius: Some(tenth(c.get())),
             fault: None,
             configured: true,
         },
@@ -100,7 +107,7 @@ pub fn snapshot(out: &CycleOutput, ctx: Context<'_>) -> Snapshot {
     let shadow = ctx.shadow.map(|(bx, day)| Shadow {
         bx_pump_on: bx.map(|b| b.pump_on),
         bx_percent: bx.map(|b| b.speed_percent),
-        agree_today_percent: day.agree_percent(),
+        agree_today_percent: (day.agree_percent() * 10.0).round() / 10.0,
         differences_today: day.episodes,
         class: format!("{:?}", Class::of(out.duty.percent() > 0, bx)),
     });
@@ -125,17 +132,17 @@ pub fn snapshot(out: &CycleOutput, ctx: Context<'_>) -> Snapshot {
         pump: Pump {
             percent: out.duty.percent(),
             requested_percent: out.solar.requested.percent(),
-            heat_w: out.heat_power_w,
+            heat_w: out.heat_power_w.map(f32::round),
         },
         control: Control {
-            delta_t: out.solar.delta_t.delta_t.map(costos_core::Kelvin::get),
+            delta_t: out.solar.delta_t.delta_t.map(|k| tenth(k.get())),
             delta_t_status: format!("{:?}", out.solar.delta_t.status),
             speed_status: format!("{:?}", out.solar.speed),
             anti_seize: format!("{:?}", out.solar.anti_seize),
             store_max_reached: !out.solar.store_max.allows_loading(),
             store_max_c: ctx.store_max.get(),
-            store_kwh: ctx.store_kwh,
-            upper_coil_dt: ctx.upper_coil_dt,
+            store_kwh: ctx.store_kwh.map(|k| (k * 100.0).round() / 100.0),
+            upper_coil_dt: ctx.upper_coil_dt.map(|k| (k * 10.0).round() / 10.0),
         },
         interventions,
         alarms,
