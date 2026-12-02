@@ -79,7 +79,7 @@ pub struct Row {
     /// Solar pump speed, the BX's PWM A output in percent (PWM2 profile).
     /// The BX starts at its minimum speed (20 %, 30 % since 2026-09-16)
     /// and moves in steps of about 1 %. Not compared yet: CoSTOS's speed
-    /// control is still to be written (ARCHITECTURE 10.2, S1).
+    /// control is still to be written (ARCHITECTURE 10.2, SW1).
     pub pwm: u8,
 }
 

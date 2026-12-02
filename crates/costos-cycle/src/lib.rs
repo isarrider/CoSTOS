@@ -16,7 +16,7 @@
 //!         costos-core::monitor (alarms, inhibit)        costos-core::heat (counters)
 //! ```
 //!
-//! 1. **Offsets** (ARCHITECTURE 10.2, S4): each sensor's reading is
+//! 1. **Offsets** (ARCHITECTURE 10.2, SW4): each sensor's reading is
 //!    corrected by its configured offset **before** anything looks at it, the
 //!    supervisor included. In the reference installation S1 reads about
 //!    8 K low (8.4); with the offset, the collector emergency stop acts on

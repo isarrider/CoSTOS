@@ -453,7 +453,7 @@ against each other** (heat counter: 0.3 K on a 15–20 K spread is already
 | **0.1 % / 25 ppm thin film** | 🟢 ±0.26 K (0 °C) / ±0.36 K (100 °C) | 🟡 up to ±0.6 K worst case (+0.1 % against −0.1 %) | 🟢 ±0.07 K | 🟢 ≈ $0.17 + $3 per order | 🟢 **decided** |
 | 0.1 % + optional calibration | 🟢 as above | 🟢 ≈ ±0.05 K on calibrated channels | 🟢 ±0.07 K | 🟢 as above, kit only if used | 🟢 **decided, the calibration is a software feature** |
 
-**The optional calibration** (software, ARCHITECTURE 10.2 S11): for each
+**The optional calibration** (software, ARCHITECTURE 10.2 SW11): for each
 channel, disconnect the sensor, connect a known resistor (for example
 1000 Ω, 0.1 %: 0 °C), confirm in the web interface, then a second one
 (for example 1400 Ω, 0.1 %: about 104 °C), confirm. The software stores
@@ -516,7 +516,7 @@ run here):
 |---|---|---|
 | Reference returns | Q2 and Q3 sources moved to AGND in the netlist, the schematic and the routed board of both editions. Copper check: one single AGND island on each board, holding U1 pin 4, Q1 (onewire) or Q1, Q1B–H (all_pt1000), Q2, Q3, Q24, the ramp capacitors and NT1; GND is likewise one connected net. The netlist diff against `CoSTOS_Hats_2026_12_01` is exactly these two pins | 🟢 fixed |
 | Pi ground pins | J1 pins 9 and 14 sit on AGND, so the Pi ties AGND to GND a second time besides NT1, and part of the Pi's supply return flows into AGND. Both pins and NT1 are at the header end of the island (y 82–87 mm), 16 mm from the reference transistors and U1 (y 100–104 mm), so that current does not pass them | 🟢 harmless as routed; keep it so in later edits |
-| Q24 on onewire | Outside the AGND pour (about 146.7 / 133.0 mm), reached by its own track that carries only its own ≈ 3 mA: a constant drop in series with the 1.5 kΩ reference, taken out by the calibration (S11) | 🟢 |
+| Q24 on onewire | Outside the AGND pour (about 146.7 / 133.0 mm), reached by its own track that carries only its own ≈ 3 mA: a constant drop in series with the 1.5 kΩ reference, taken out by the calibration (ARCHITECTURE 10.2, SW11) | 🟢 |
 | DRC report | Now names the shipped files (`CoSTOS_HAT_RevB.kicad_pcb`, `CoSTOS_HAT_AllPt1000.kicad_pcb`): 0 violations, 0 unconnected, 0 footprint errors | 🟢 |
 | Segment counts | 3 814 segments / 481 vias (onewire), 5 096 / 608 (all_pt1000), counted in the files: match Gemini's tables | 🟢 |
 | SPI0 | all_pt1000: GPIO 10 (pin 19) PT_SEL7, GPIO 9 (pin 21) PT_SEL8, GPIO 11 (pin 23) REF_MID_SEL, now stated in the README; I²C1 free on both | 🟢 documented |

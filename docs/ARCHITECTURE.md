@@ -231,7 +231,7 @@ are reused as they are.
   (section 9). With 2-wire sensors the cable resistance adds to the
   reading (roughly 0.3 K for 2 × 25 m of 0.75 mm²), and the offset
   compensates for that. With the discrete front end (HAT D26, D27) an
-  optional two-point calibration per channel comes on top (10.2, S11).
+  optional two-point calibration per channel comes on top (10.2, SW11).
 
 #### Accuracy budget
 
@@ -979,7 +979,7 @@ the BX display:
 | What | How good | Consequence | Rating |
 |---|---|---|---|
 | Pt1000, absolute | Class B (the usual kind): ±(0.3 K + 0.5 % of the temperature), so ±0.4 K at 20 °C, ±0.6 K at 60 °C, ±0.9 K at 120 °C | A second decimal says nothing about the true temperature | — |
-| HAT electronics | ±0.3 K uncalibrated, about ±0.1 K after the two-point calibration (S11); about 0.12 K RMS noise per reading (5.1) | Each reading's second decimal is noise | — |
+| HAT electronics | ±0.3 K uncalibrated, about ±0.1 K after the two-point calibration (10.2, SW11); about 0.12 K RMS noise per reading (5.1) | Each reading's second decimal is noise | — |
 | Averages over time | 60 readings average the noise down to about 0.015 K, so slow trends below 0.1 K are real | Keep them: but rounding each reading to 0.1 K loses nothing here, because the noise (0.12 K) is larger than the step and the rounded readings average out to the true value | 🟢 |
 | Control | ΔT is a difference (offsets partly cancel), hysteresis several kelvin | Works **unrounded**; rounding in the control path would only add error | 🟢 |
 | Metrics, `/api/status`, web page, history | — | **0.1 K** for temperatures, ΔT and the settings in K; whole W for power and Wh; 0.01 kWh; 0.1 % for percentages; integers and flags as they are; the vbus2influx passthrough as it arrives (already rounded). One rule by series name (`costosd/src/metrics.rs: decimals`) and one at the snapshot (`webview.rs: tenth`) | 🟢 |
@@ -1255,7 +1255,7 @@ gap**; none of the kept days has one.
 |---|---|---|
 | 🟢 Samples about every 5 s | The core runs a 1 s cycle | The replay tool holds each row until the next one, so the core sees 5 identical cycles |
 | 🟢 The relay is only **0 % or 100 %** | R1 only switches the pump's mains on and off; the speed comes from PWM A | Replay compares on/off now and the speed once the speed control exists |
-| 🟢 The BX **speed-controls** the pump | Each run starts at the minimum speed (20 %, 30 % since 2026-09-16), with no kick, then moves in steps of 1 % every 10–170 s (median 39 s). Median speed by S1 − S2: 26–30 % below 8 K, 34 % at 8–10 K, 41 % at 10–12 K, 51 % at 12–15 K. So it holds S1 − S2 around 8–10 K | CoSTOS's speed control (10.2, S1) gets a target to compare against. The BX's ΔTset is still to be read off the controller (RESOL default 10 K) |
+| 🟢 The BX **speed-controls** the pump | Each run starts at the minimum speed (20 %, 30 % since 2026-09-16), with no kick, then moves in steps of 1 % every 10–170 s (median 39 s). Median speed by S1 − S2: 26–30 % below 8 K, 34 % at 8–10 K, 41 % at 10–12 K, 51 % at 12–15 K. So it holds S1 − S2 around 8–10 K | CoSTOS's speed control (10.2, SW1) gets a target to compare against. The BX's ΔTset is still to be read off the controller (RESOL default 10 K) |
 | 🟡 Replay can't judge a speed control | Replay is **open loop**: the recorded temperatures are what the BX's speed produced, they don't react to CoSTOS's speed. A controller that holds ΔT would, on a recording where ΔT sits above its setpoint for hours, keep speeding up, because nothing pushes back. The BX-like steps with the same rule land at 22 % on average where the BX ran 30 %, and moving their setpoint from 9.5 to 9 K jumps them to 28 %: the comparison is that sensitive | Replay reports the speeds (mean BX / CoSTOS / mean difference while both ran) for information only. Whether a speed control holds ΔT is checked by unit tests, the yield simulation (closed loop) and shadow mode. With CoSTOS's PI controller the seven days average 30.1 % against the BX's 29.9 % |
 | 🟡 The pump **almost never runs fast** | Outside the pulses below, the speed stayed between 20 % and 47 %; ≥ 60 % in only 0.03 % of the running time | Confirms the full-speed purge (6.2): without it the pump would hardly ever flush the loop |
 | 🟢 Daily 100 % pulse during runs | Until 2026-09-16 the blocking protection also set 100 % for about 10 s once a day while the pump was running | The BX's own form of a purge; CoSTOS's purge replaces it |
@@ -1264,7 +1264,7 @@ gap**; none of the kept days has one.
 | 🟡 25 mismatches longer than 1 min | Mostly the BX stopping at S1 − S2 = 2 K while S4 − S5 was still 2.4–4.9 K, and a few starts the sample rate missed | The rule above is close, not exact; replay reports these as differences to look at, not as failures |
 | 🟢 Eleven 10–15 s runs at about 14:57, the last on 09-09 | On days with no earlier run; none after 2026-09-16, when the blocking protection was switched off | The BX Plus blocking protection (anti-seize run, manual default 12:00, 10 s). The BX clock is about 3 h off, which explains the time. Replay compares in Unix time and ignores the BX clock; CoSTOS takes its time from NTP and uses its own anti-seize logic (6.2), so replay lists runs shorter than 30 s separately instead of as differences |
 | 🟡 **No stagnation** in the record | Collector maximum 91.3 °C, store top maximum 83.0 °C | Emergency shutdown and store maximum can't be checked by replay; they stay with unit and simulation tests |
-| 🟡 **S4 reads above S5 at night** | 02:00–05:00, at least 4 h after the last run, on all seven days: S4 − S5 = 0.6–1.0 K in July–September (mean 0.7–0.95), 0.3–0.5 K in November (mean 0.4–0.45) | With no flow both should read alike unless one is warmer for real. The seasonal pattern (more when the store is hot) points to part of it being real, heat from the store reaching the flow pipe; the rest could be sensor or input error. As a pure sensor error it would be about 4 % of the heat counter, which is why the pair needs ±0.2 K (5.1) and the optional calibration (HAT D27). Checked with the new board (10.2, S12) |
+| 🟡 **S4 reads above S5 at night** | 02:00–05:00, at least 4 h after the last run, on all seven days: S4 − S5 = 0.6–1.0 K in July–September (mean 0.7–0.95), 0.3–0.5 K in November (mean 0.4–0.45) | With no flow both should read alike unless one is warmer for real. The seasonal pattern (more when the store is hot) points to part of it being real, heat from the store reaching the flow pipe; the rest could be sensor or input error. As a pure sensor error it would be about 4 % of the heat counter, which is why the pair needs ±0.2 K (5.1) and the optional calibration (HAT D27). Checked with the new board (10.2, SW12) |
 | 🟢 17 days without a pump run | Autumn and November; there is no recording gap over 120 s in the whole export | Cold-collector and sensor-range behaviour gets real data. Gap handling is tested with made-up data |
 
 **What counts as "decided differently".** The replay tool steps the core
@@ -1322,7 +1322,7 @@ has to explain why.
 > **Status:** the charts and tables in this section were made with the
 > first flow estimate, which turned out to be about twice the real flow,
 > and without three effects the recording shows (8.4). The defaults chosen
-> here stay until the model is recalibrated and rerun (10.2, S10); 8.4
+> here stay until the model is recalibrated and rerun (10.2, SW10); 8.4
 > shows the rankings may move towards a lower ΔTset and a higher minimum
 > speed, by a few kWh of electricity a year.
 
@@ -1601,7 +1601,7 @@ as good as 8 K for the yield, the RESOL default, and the same as the BX, so
 shadow mode compares like with like. Configurable. ΔTon/ΔToff stay at the
 BX's 5 / 2 K, the minimum pump speed at 30 %. The realistic year for this
 installation is about **1900 kWh** of solar heat into the store (trees
-included). Still open (10.2, S7): the rest of the November gap, and a check
+included). Still open (10.2, SW7): the rest of the November gap, and a check
 of the spring figures once there is spring data.
 
 ### 8.3 Simulation tests (`costos-sim`)
@@ -1766,7 +1766,7 @@ The raise from 20 % to 30 % on 16 Sep 2026 was right, more clearly than
 8.2 showed (about +40 kWh of heat a year). The yield model's other
 assumptions are still those of 8.2 (pump electricity and absolute
 yields differ from 8.2's tables, which used the first flow table); its
-full recalibration stays with S10.
+full recalibration stays with SW10 (10.2).
 
 **What would sharpen it further:** a sensor on the hot-water pipe at the
 top of the store (a DS18B20, about €3 on the HAT's 1-Wire) gives the
@@ -1806,7 +1806,7 @@ whatever the flow pattern, so it is the better calibration.
 emergency stop at a displayed 130 °C acts at about 138 °C real. The owner
 keeps the sensor mounting on purpose (it lasts longer), and the collector
 is covered over the summer holidays, so it hasn't stagnated for years.
-CoSTOS gets a per-sensor offset (10.2, S4) that applies to the
+CoSTOS gets a per-sensor offset (10.2, SW4) that applies to the
 supervisor's limits as well as to the control, so the protection can work
 on the corrected value.
 
@@ -1836,7 +1836,7 @@ that the **rankings can move**:
 The amounts stay small (at most about 10 kWh of electricity a year, a few
 euros), so **the defaults stay** (10 K, 30 %, like the BX) until the yield
 model is recalibrated with the same parameters as `costos-sim` and rerun
-(10.2, S10). The colder the water around the coil really is, the more a
+(10.2, SW10). The colder the water around the coil really is, the more a
 lower ΔTset and a higher minimum speed pay off.
 
 ---
@@ -2011,10 +2011,11 @@ from `tokei crates/`).
 ### 10.2 Open work
 
 Everything that is known to be still to do, so nothing gets lost between
-sessions. 🔴 blocks other work, 🟡 needed, 🟢 nice to have. The item
-numbers (H…, S…, M…) are work items; the sensors S1–S10 are named in
-installation.md, so "item S10" (the yield model) and "sensor S10" (hot
-water out) are different things.
+sessions. 🔴 blocks other work, 🟡 needed, 🟢 nice to have. Item
+numbers: **H** hardware, **SW** software, **M** milestone work. "S" with a
+number always means a **sensor** (S1–S10, installation.md); the software
+items were called S1–S14 until 2 Dec 2026 and were renamed SW1–SW14 so
+the two don't collide (older commit messages still use the old names).
 
 | # | Topic | What is open | Depends on | Effort | Rating |
 |---|---|---|---|---|---|
@@ -2023,32 +2024,32 @@ water out) are different things.
 | H3 | Real prices for both editions | From the new parts lists | H1 | small | 🟡 |
 | H4 | Re-review of the HAT pull request #2 | Waiting for the fixes | — | 1 session | 🟡 |
 | H5 | Sensors S9 (cold water in) and S10 (hot water out) at the switch to CoSTOS (installation.md) | Two clamp-on DS18B20 (about €3 each) on a 1-Wire bus. The onewire edition has two buses; **the all_pt1000 edition has none** (its eight Pt1000 inputs take S1–S8): there, a 1-Wire bus on a free GPIO with a 4.7 kΩ pull-up, or a ninth/tenth channel. Decide with the edition for the house; mount, insulate, enter the ROM IDs in the settings | the HAT edition | small, €6 | 🟡 |
-| S1 | ~~Speed control (PI)~~ | **Done**: `costos-core::speed`, PI (default) or BX-like steps, setpoint 10 K, minimum 30 %, start profiles; replay runs it and reports speeds | — | — | 🟢 |
-| S2 | ~~Store maximum~~ | **Done**: `costos-core::store_max`, 60 °C / 2 K by default. The reference installation's BX value is still to be read off (section 11) | — | — | 🟢 |
-| S3 | The 14 early BX stops (8.1) | Test both hypotheses in the replay: flow/return only after some minutes of running; a daily re-check at 12:00 BX time | — | small | 🟢 |
-| S4 | ~~Offset calibration per sensor~~ | **Done**: one offset per sensor in `costos-cycle`, applied before control **and** supervisor (scenario in 8.3), set in the settings document (at most ±20 K); the reference installation has S1 +8 K. Open only: offsets for the other sensors from the recorded BX readings once the new board measures (H1) | H1 | small | 🟢 |
-| S5 | ~~Start profiles and the purge~~ | **Done**: kick, ramp and soft kick (`start_profile`); anti-seize and purge follow the profile. The normal start uses it with the speed control (S1) | — | — | 🟢 |
-| S6 | ~~Export the BX PWM A series~~ | **Done**: PWM A is the eighth column of the replay days, and the findings are in 8.1. The speed is compared once S1 exists | — | — | 🟢 |
-| S7 | Best ΔTset for the yield | **Done** (8.2): ΔTset default **10 K**, minimum speed **30 %**, ΔTon/ΔToff 5 / 2 K; the coil is no bottleneck; incidence angle +3.8 %; trees about 30° high to the south fitted to the recorded hours, realistic year about **1900 kWh**. Open: the rest of the November gap (frost, fog, collector start), spring check next year | spring data | small | 🟢 |
-| S8 | "Flow/return swapped" check | Define it from recorded starts: in normal operation S5 responds first (the coil contents), so the rule must look at something else, for example which sensor approaches the collector temperature first | — | small | 🟢 |
-| S9 | ~~Recalibrate the flow table~~ | **Done** (8.4): 0.45 × the first table, from the store balance on 67 summer days; heat counter, `costos-sim` and the yield model use it | — | — | 🟢 |
-| S10 | Recalibrate the yield model and rerun 8.2 | Give `tools/sim/yield_sim.py` the same calibration as `costos-sim` (collector sensor 8 K low, coil surroundings 7 K colder than S2, 90 % of the data sheet), check it against the recording's monthly store balance, rerun the ΔTset, minimum-speed and other sweeps and redraw the charts. The rankings may move towards a lower ΔTset and a higher minimum speed (8.4) | — | 1 session | 🟡 |
+| SW1 | ~~Speed control (PI)~~ | **Done**: `costos-core::speed`, PI (default) or BX-like steps, setpoint 10 K, minimum 30 %, start profiles; replay runs it and reports speeds | — | — | 🟢 |
+| SW2 | ~~Store maximum~~ | **Done**: `costos-core::store_max`, 60 °C / 2 K by default. The reference installation's BX value is still to be read off (section 11) | — | — | 🟢 |
+| SW3 | The 14 early BX stops (8.1) | Test both hypotheses in the replay: flow/return only after some minutes of running; a daily re-check at 12:00 BX time | — | small | 🟢 |
+| SW4 | ~~Offset calibration per sensor~~ | **Done**: one offset per sensor in `costos-cycle`, applied before control **and** supervisor (scenario in 8.3), set in the settings document (at most ±20 K); the reference installation has S1 +8 K. Open only: offsets for the other sensors from the recorded BX readings once the new board measures (H1) | H1 | small | 🟢 |
+| SW5 | ~~Start profiles and the purge~~ | **Done**: kick, ramp and soft kick (`start_profile`); anti-seize and purge follow the profile. The normal start uses it with the speed control (SW1) | — | — | 🟢 |
+| SW6 | ~~Export the BX PWM A series~~ | **Done**: PWM A is the eighth column of the replay days, and the findings are in 8.1. The speed is compared once SW1 exists | — | — | 🟢 |
+| SW7 | Best ΔTset for the yield | **Done** (8.2): ΔTset default **10 K**, minimum speed **30 %**, ΔTon/ΔToff 5 / 2 K; the coil is no bottleneck; incidence angle +3.8 %; trees about 30° high to the south fitted to the recorded hours, realistic year about **1900 kWh**. Open: the rest of the November gap (frost, fog, collector start), spring check next year | spring data | small | 🟢 |
+| SW8 | "Flow/return swapped" check | Define it from recorded starts: in normal operation S5 responds first (the coil contents), so the rule must look at something else, for example which sensor approaches the collector temperature first | — | small | 🟢 |
+| SW9 | ~~Recalibrate the flow table~~ | **Done** (8.4): 0.45 × the first table, from the store balance on 67 summer days; heat counter, `costos-sim` and the yield model use it | — | — | 🟢 |
+| SW10 | Recalibrate the yield model and rerun 8.2 | Give `tools/sim/yield_sim.py` the same calibration as `costos-sim` (collector sensor 8 K low, coil surroundings 7 K colder than S2, 90 % of the data sheet), check it against the recording's monthly store balance, rerun the ΔTset, minimum-speed and other sweeps and redraw the charts. The rankings may move towards a lower ΔTset and a higher minimum speed (8.4) | — | 1 session | 🟡 |
 | D1 | ~~`AGENTS.md` / `GEMINI.md`~~ | **Done**: both point AI tools to CONTRIBUTING.md | — | — | 🟢 |
 | M1 | Live settings in `costosd` | Apply a new revision at a cycle boundary without a restart; draft → review → apply with diff and author (7.3) | — | 1 session | 🟡 |
 | M2 | ~~Persist the latched alarms~~ | **Done**: `alarms.json` beside the counters, written when the latched state changes, restored at the start (the inhibit holds from the first second), `--acknowledge-alarms` (6.3). Tested: an inhibited pump stays off a whole sunny simulated day after a restart. Open: acknowledging from the web interface | — | — | 🟢 |
 | M3 | Runtime around the loop | *Done*: SIGTERM saves the counters, Docker image (6.3), metrics push with a memory queue (6.5). Open: disk buffer for the metrics, holding samples until NTP sync, `tracing` to journald, systemd unit for the native install | — | 1 session | 🟡 |
 | M4 | Hardware backend | `costos-hal` traits and the Linux implementation, the watchdog heartbeat (milestone 3) | H1 for the PT edition | large | 🔴 for shadow mode |
-| S11 | Optional two-point calibration per channel | Gain and offset per channel in the settings document (`costos-config`), applied in `costos-cycle` before the offset; the web interface guides through it (connect 1000 Ω, confirm, connect about 1400 Ω, confirm). Recommended at least for S4/S5 (HAT D27, 4.1) | H1, web interface | small | 🟡 |
-| S12 | Night check of S4 against S5 | S4 reads 0.4–1.0 K above S5 at night in the BX recording, more in summer than in November (8.1). Find out how much of it is real (heat from the store reaching the flow pipe) before an automatic night zeroing of the pair is considered; with the new board, compare after a calibration | H1 | small | 🟢 |
-| S14 | Sensors S9 and S10 in the software (H5) | Measured-only like S6–S8: the extra slots grow from 3 to 5 (snapshot, metrics `costos_temperature_09` / `_10`, the history's sample and codec 8 → 10 temperatures, the diagram with cold and hot water at the store top). **Draw detection** from them: a draw is S10 rising or S9 falling within seconds; draw log, `costos_hot_water_draw` (0/1) and per day count and minutes; the flow recheck (8.4) then uses the exact draw times instead of the hourly estimate. In shadow mode the vbus passthrough already writes `costos_temperature_09` (the BX's open input, 999.9): the passthrough must skip channels CoSTOS measures itself | H5 | medium | 🟡 |
-| S13 | ~~Pt1000 ramp decoder~~ | **Done**: `costos-pt1000` (edges → duty → exact ramp model → °C, two or three references, faults mapped), checked against Gemini's ngspice netlist; jitter table in 5.1. Open: reading the GPIO edges on the Pi (gpio-cdev v2 with kernel timestamps) and the round schedule (channel, settle, window) in the hardware layer, then the bench test | H1 prototype for the bench test | — | 🟢 |
+| SW11 | Optional two-point calibration per channel | Gain and offset per channel in the settings document (`costos-config`), applied in `costos-cycle` before the offset; the web interface guides through it (connect 1000 Ω, confirm, connect about 1400 Ω, confirm). Recommended at least for S4/S5 (HAT D27, 4.1) | H1, web interface | small | 🟡 |
+| SW12 | Night check of S4 against S5 | S4 reads 0.4–1.0 K above S5 at night in the BX recording, more in summer than in November (8.1). Find out how much of it is real (heat from the store reaching the flow pipe) before an automatic night zeroing of the pair is considered; with the new board, compare after a calibration | H1 | small | 🟢 |
+| SW13 | ~~Pt1000 ramp decoder~~ | **Done**: `costos-pt1000` (edges → duty → exact ramp model → °C, two or three references, faults mapped), checked against Gemini's ngspice netlist; jitter table in 5.1. Open: reading the GPIO edges on the Pi (gpio-cdev v2 with kernel timestamps) and the round schedule (channel, settle, window) in the hardware layer, then the bench test | H1 prototype for the bench test | — | 🟢 |
+| SW14 | Sensors S9 and S10 in the software (H5) | Measured-only like S6–S8: the extra slots grow from 3 to 5 (snapshot, metrics `costos_temperature_09` / `_10`, the history's sample and codec 8 → 10 temperatures, the diagram with cold and hot water at the store top). **Draw detection** from them: a draw is S10 rising or S9 falling within seconds; draw log, `costos_hot_water_draw` (0/1) and per day count and minutes; the flow recheck (8.4) then uses the exact draw times instead of the hourly estimate. In shadow mode the vbus passthrough already writes `costos_temperature_09` (the BX's open input, 999.9): the passthrough must skip channels CoSTOS measures itself | H5 | medium | 🟡 |
 
 ## 11. Open questions
 
 - **BX ΔTsoll** (Solar → Grundeinstellung): the owner will read it off.
   The simulation matches the recording best with a BX setpoint of about
   12–14 K rather than 10 K (8.4); the value settles the flow table and is
-  the starting point for S10.
+  the starting point for SW10.
 - Settled: the solar pipe is **25 m one way**, stainless corrugated, inner
   diameter 15 mm, outer 21 mm (owner). The flow was recalibrated from the
   store's energy balance instead (8.4).

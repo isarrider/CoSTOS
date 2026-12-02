@@ -1,5 +1,5 @@
 """First-pass yield simulation for the CoSTOS reference installation
-(ARCHITECTURE 8.2, open work S7).
+(ARCHITECTURE 8.2, open work SW7).
 
 Run:
     pip install numba numpy
