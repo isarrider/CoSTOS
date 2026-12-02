@@ -972,6 +972,21 @@ supply).
   age of the oldest buffered sample, last error. Long outages and a full
   buffer create an event (and an MQTT alarm).
 
+**Precision (decided 2 Dec 2026).** Measured and computed as finely as
+the electronics allow, *shown and sent* in 0.1 K, like vbus2influx and
+the BX display:
+
+| What | How good | Consequence | Rating |
+|---|---|---|---|
+| Pt1000, absolute | Class B (the usual kind): ±(0.3 K + 0.5 % of the temperature), so ±0.4 K at 20 °C, ±0.6 K at 60 °C, ±0.9 K at 120 °C | A second decimal says nothing about the true temperature | — |
+| HAT electronics | ±0.3 K uncalibrated, about ±0.1 K after the two-point calibration (S11); about 0.12 K RMS noise per reading (5.1) | Each reading's second decimal is noise | — |
+| Averages over time | 60 readings average the noise down to about 0.015 K, so slow trends below 0.1 K are real | Keep them: but rounding each reading to 0.1 K loses nothing here, because the noise (0.12 K) is larger than the step and the rounded readings average out to the true value | 🟢 |
+| Control | ΔT is a difference (offsets partly cancel), hysteresis several kelvin | Works **unrounded**; rounding in the control path would only add error | 🟢 |
+| Metrics, `/api/status`, web page, history | — | **0.1 K** for temperatures, ΔT and the settings in K; whole W for power and Wh; 0.01 kWh; 0.1 % for percentages; integers and flags as they are; the vbus2influx passthrough as it arrives (already rounded). One rule by series name (`costosd/src/metrics.rs: decimals`) and one at the snapshot (`webview.rs: tenth`) | 🟢 |
+
+Only the noise-free simulator shows 0.1 K steps in its charts; real
+readings do not.
+
 ### 6.6 Deployment
 
 - A **native systemd service** is the primary target, not Docker. The
@@ -1052,9 +1067,9 @@ memory, independent of VictoriaMetrics, so the web interface can show
 | Content per second | S1–S8, pump speed commanded and requested, the BX's speed (shadow mode), ΔT, heat output, ΔT state, alarm / inhibit / intervention flags; 64 bytes | 🟢 |
 | Length | `--history DAYS`, default 7, at most 31, 0 = off. Memory grows as it fills | 🟢 |
 | Packing (`history/codec.rs`) | The newest ten minutes stay unpacked (a push costs nothing); every full ten minutes become a block. Per block and column: fixed point (0.01 K, 0.1 W) → difference to the previous second (time: minus 1000 ms) → zigzag (small ± numbers stay small) → bit packing in groups of 64 seconds with one width byte; where a value is held and then jumps, a *sparse* group (one "changed" bit per second, then only the changed values) is used instead, whichever is smaller. The same family of methods as time-series databases (delta + bit packing). Pure Rust, no extra crate | 🟢 |
-| Lossless? | After the fixed-point step, exactly (round trip tested on random data with gaps and missing values). The step rounds to 0.01 K and 0.1 W: vbus2influx's 0.1 K values are kept exactly, the HAT's 0.12 K noise is ten times coarser. Speeds, state, flags and the millisecond time stamps are not rounded | 🟢 |
-| Memory, measured | Example `history_size` (7 days each): recorded BX days via vbus2influx (shadow mode) **1.1 B/s, 0.10 MB a day, 56× smaller than unpacked**; the same days with HAT-like noise (0.12 K RMS) 6.0 B/s, 0.52 MB a day, 11×; smooth synthetic 1.0 B/s, 65×. 31 simulated days in the daemon: 2.3–2.9 MB, the whole process 8.7 MB. Noise is what costs: it cannot be compressed | 🟢 |
-| Further gain, not done | A general compressor (deflate) on top of each block: × 0.6 on shadow data, × 0.5 smooth, nothing on HAT data (noise); not worth a dependency. A coarser step for the HAT (0.05 K) would save about a quarter, but rounds (lossy). Per-block summaries would let queries over months skip the unpacking, so `--history` could go past 31 days (a year of HAT data ≈ 190 MB) | 🟡 options |
+| Lossless? | Values arrive in 0.1 K already (6.5, precision); after the fixed-point step, exactly (round trip tested on random data with gaps and missing values). The step rounds to 0.01 K and 0.1 W: vbus2influx's 0.1 K values are kept exactly, the HAT's 0.12 K noise is ten times coarser. Speeds, state, flags and the millisecond time stamps are not rounded | 🟢 |
+| Memory, measured | Example `history_size` (7 days each): recorded BX days via vbus2influx (shadow mode) **1.1 B/s, 0.10 MB a day, 56× smaller than unpacked**; the same days with HAT-like noise (0.12 K RMS, handed over in 0.1 K as costosd does) 5.6 B/s, 0.48 MB a day, 11×; smooth synthetic 1.0 B/s, 65×. 31 simulated days in the daemon: 2.3–2.9 MB, the whole process 8.7 MB. Noise is what costs: it cannot be compressed | 🟢 |
+| Further gain, not done | A general compressor (deflate) on top of each block: × 0.6 on shadow data, × 0.5 smooth, nothing on HAT data (noise); not worth a dependency. A coarser step for the HAT (0.05 K) would save about a quarter, but rounds (lossy). Per-block summaries would let queries over months skip the unpacking, so `--history` could go past 31 days (a year of HAT data ≈ 175 MB) | 🟡 options |
 | Time stamps | The same as the metrics: wall clock in shadow mode, the simulator's own time line otherwise; a clock step back clears it (it must stay sorted) | 🟢 |
 | `GET /api/history` | `?seconds=3600` (the last hour, counted back from the newest sample) or `?from=MS&to=MS` (Unix ms), `&points=N` (default 720, at most 5 000). Averaged down into equal buckets of whole seconds: means for temperatures, speeds and power (pump off = 0 W), the last state, flags true if set at any second (a one-second alarm never averages away). Columnar JSON: `step_seconds`, `t`, `temps` (S1…S8), `speed`, `requested`, `bx_speed`, `delta_t`, `heat_w`, `delta_t_status`, `alarm`, `inhibit`, `intervention`; `null` where a bucket had no valid value | 🟢 |
 | Restart | Not written to disk (SD wear), so it starts empty after a restart; VictoriaMetrics keeps the long view | 🟡 by design |
