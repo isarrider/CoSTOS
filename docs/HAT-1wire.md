@@ -1,6 +1,11 @@
 # CoSTOS HAT: 1-Wire edition
 
-Status: **design for rev A, not yet built or tested**. This page describes
+Status: **design for rev A, not yet built or tested**. The board to be
+ordered is Gemini's **RevB** (`CoSTOS_HAT_RevB`, D31): the same blocks,
+except that S1 is measured by a discrete ramp-and-comparator front end
+instead of the MAX31865 (D28–D30) and there is no second pump chain or ID
+EEPROM. Sections 4.3, 5 and 6 describe RevB; the software for it is
+`costos-hal` and the bring-up tool ([bring-up.md](bring-up.md)). This page describes
 the 1-Wire edition as it will be built: 1 Pt1000 input (collector) plus
 two 1-Wire buses for DS18x20 sensors, in one build (D25). Which HAT to choose:
 [HAT.md](HAT.md). The PT edition, which shares everything except the
@@ -109,7 +114,7 @@ not considered.
  │                                                            ▼           │
  │  REL1..2 ─────────────────────────────► low-side MOSFETs ◄─ relay supply ├──► external SSR / relay
  │                                                                         │
- │  SPI ─► MAX31865 (Pt1000) ◄─────────────────────────────────── sensors  │
+ │  GPIO 27/12/16/13 select ─► ramp + comparator ─► GPIO 22 ◄──── S1 Pt1000 │
  │  GPIO 4, 17 ─► pull-ups ─► 1-Wire bus A, B ◄────────────────── DS18x20  │
  │                                                                         │
  │  LEDs: power, watchdog OK, pump 1, relay 1, relay 2                     │
@@ -245,7 +250,16 @@ driver supply from a voltage doubler of MMBT3904/MMBT3906 transistors,
 
 ### 4.3 Pt1000 inputs
 
-- **One MAX31865** (SSOP-20) for PT1, the collector, with its 4.3 kΩ
+- **RevB: a discrete front end for PT1, the collector** (D28–D30): a
+  72 Hz ramp, a divider of 4 × 1.00 kΩ and the selected path (sensor
+  + 50 Ω, or one of three 0.1 % references 1.0 / 1.5 / 2.0 kΩ, each
+  switched by an N-MOSFET to AGND on GPIO 27 / 12 / 16 / 13, exactly one
+  at a time) into a comparator whose duty cycle reaches the Pi on
+  GPIO 22. `costos-hal` measures the duty from kernel edge timestamps,
+  calibrates on the references every few seconds and converts with
+  `costos-pt1000` (ARCHITECTURE 5.1). Rev A's design, below, had a
+  MAX31865 on SPI instead.
+- *(Rev A)* **One MAX31865** (SSOP-20) for PT1, the collector, with its 4.3 kΩ
   0.1 % reference resistor, the input filter from the datasheet and ESD
   protection on the terminal. There is no second Pt1000 position (D3):
   whoever needs more Pt1000 inputs, for example for a flow line that can
@@ -255,9 +269,9 @@ driver supply from a voltage doubler of MMBT3904/MMBT3906 transistors,
   three (normal powered mode) and only goes up to 125 °C. The cable's
   resistance shows up as a small fixed offset (about 0.25 K for 20 m of
   0.75 mm²), corrected by the per-sensor calibration value.
-- 2-wire connection by default; solder jumpers for 3-wire sensors.
-- On SPI0, chip select CE0 (pin 24).
-- The `DRDY` outputs are not connected; CoSTOS polls once per second.
+- *(Rev A)* 2-wire connection by default; solder jumpers for 3-wire
+  sensors. On SPI0, chip select CE0 (pin 24). The `DRDY` outputs are not
+  connected; CoSTOS polls once per second.
 
 ### 4.4 1-Wire bus
 
@@ -406,61 +420,61 @@ light pipes above them.
 |---|---|---|---|
 | 5 V | Pi header pins 2/4 (from the Pi's USB-C supply) | voltage doubler, relay supply, LEDs | HAT < 200 mA with a relay coil, < 100 mA with an SSR (per extra fitted relay output up to +100 mA) |
 | ≈ 7 V (+V_DRV) | voltage doubler on the HAT (D25) | pump driver chain, PWM output | < 15 mA (the doubler draws ≈ 10 mA more from the 5 V) |
-| 3.3 V | Pi header pins 1/17 | MAX31865, DS18x20 sensors, pull-ups | < 30 mA |
+| 3.3 V | Pi header pins 1/17 | S1 front end (RevB; rev A: MAX31865), 1-Wire level shifting, pull-ups | < 30 mA |
 
 ## 5. Pin assignment
 
-The same on the Raspberry Pi 3, Pi 4 and Pi 5. Only the PWM chip and
-channel numbers behind GPIO 18/19 differ, which is software configuration.
+**RevB**, from its netlist (`CoSTOS_HAT_RevB.net`, connector J1). The same
+on the Raspberry Pi 3, Pi 4 and Pi 5; only the PWM chip and channel
+behind GPIO 18 differ, which `costos-hal` detects. The constants are in
+`crates/costos-hal/src/pins.rs`.
 
-| Function | Header pin | Pi 3 / Pi 4 | Pi 5 |
-|---|---|---|---|
-| 1-Wire bus A | 7 | GPIO 4 | GPIO 4 |
-| 1-Wire bus B | 11 | GPIO 17 | GPIO 17 |
-| I²C SDA / SCL (DS2482, only if fitted) | 3 / 5 | I2C1 | I2C1 |
-| SPI MOSI / MISO / SCLK | 19 / 21 / 23 | SPI0 | SPI0 |
-| SPI CE0 (MAX31865) | 24 | GPIO 8 | GPIO 8 |
-| PWM 1 | 12 | GPIO 18, PWM0 channel 0 | GPIO 18, RP1 PWM0 channel 2 |
-| PWM 2 (only if fitted) | 35 | GPIO 19, PWM0 channel 1 | GPIO 19, RP1 PWM0 channel 3 |
-| Feedback 1 | 16 | GPIO 23 | GPIO 23 |
-| Feedback 2 (only if fitted) | 36 | GPIO 16 | GPIO 16 |
-| PWM readback 1 | 31 | GPIO 6 | GPIO 6 |
-| PWM readback 2 (only if fitted) | 37 | GPIO 26 | GPIO 26 |
-| Heartbeat | 18 | GPIO 24 | GPIO 24 |
-| Watchdog readback | 38 | GPIO 20 | GPIO 20 |
-| Relay 1 | 22 | GPIO 25 | GPIO 25 |
-| Relay 2 (only if fitted) | 29 | GPIO 5 | GPIO 5 |
-| ID EEPROM | 27 / 28 | ID_SD / ID_SC | ID_SD / ID_SC |
-| 5 V (Pi → HAT) | 2, 4 | | |
-| 3.3 V | 1, 17 | | |
-| GND | 6, 9, 14, 20, 25, 30, 34, 39 | | |
+| Function | Header pin | GPIO | Direction | Pi 5 note |
+|---|---|---|---|---|
+| 1-Wire bus A (S2–S5) | 7 | 4 | 1-Wire | |
+| 1-Wire bus B (S6–S10) | 11 | 17 | 1-Wire | |
+| PWM 1 (pump) | 12 | 18 | out, hardware PWM | RP1 PWM0 channel 2 (Pi 3/4: PWM0 channel 0) |
+| S1 sensor select (Q1) | 13 | 27 | out, high = selected | |
+| S1 comparator (duty) | 15 | 22 | in, both edges | |
+| Feedback 1 | 16 | 23 | in | |
+| Heartbeat | 18 | 24 | out, 20 Hz | |
+| Relay 1 | 22 | 25 | out | |
+| Relay 2 (spare, pull-down only) | 29 | 5 | out, held low | |
+| PWM readback 1 | 31 | 6 | in, both edges | |
+| S1 reference 1.0 kΩ (Q2) | 32 | 12 | out | |
+| S1 reference 2.0 kΩ (Q3) | 33 | 13 | out | |
+| S1 reference 1.5 kΩ (Q24) | 36 | 16 | out | |
+| Watchdog readback | 38 | 20 | in, low = on | |
+| 5 V (Pi → HAT) | 2, 4 | | | |
+| 3.3 V | 1, 17 | | | |
+| GND / AGND | 6, 20, 25, 30, 34, 39 / 9, 14 | | | |
 
-The config below enables both PWM channels and all relay pins, so a later
-fitted PUMP2 or REL2 needs no configuration change. Both PWM channels need a two-channel PWM overlay. Which one works on the
-Pi 5 (`pwm-2chan` or two `pwm` entries) is checked during bring-up; see
-also [Testing the output](HARDWARE.md#testing-the-output).
+**Changed from rev A:** GPIO 16 is now the 1.5 kΩ reference select, not
+Feedback 2; SPI (pins 19/21/23/24) is unused; there is no PWM 2
+(GPIO 19), readback 2 (GPIO 26) or ID EEPROM (pins 27/28). GPIO 27, 12,
+13 and 22 are new.
 
 ## 6. Raspberry Pi configuration
 
 What has to be enabled on the Pi for the HAT. The CoSTOS installer will
 set this up; listed here so it can be checked by hand.
 
-**`/boot/firmware/config.txt`**
+**`/boot/firmware/config.txt`** (RevB)
 
 ```ini
-# SPI0 for the MAX31865 (CE0)
-dtparam=spi=on
 # Two 1-Wire buses for the DS18x20 sensors (external pull-ups on the HAT;
 # no "pullup" parameter, which would mean parasite power)
 dtoverlay=w1-gpio,gpiopin=4
 dtoverlay=w1-gpio,gpiopin=17
 
-# Relay outputs and heartbeat: outputs, driven low as early as possible
-gpio=24,25,5=op,dl
-# PWM output readback: inputs with pull-down
-gpio=6,26=ip,pd
-# Watchdog readback (pulled up on the HAT, low = watchdog on)
-gpio=20=ip,np
+# Outputs, driven low as early as possible: heartbeat, relays, the four
+# S1 selects (low = none selected)
+gpio=24,25,5,27,12,16,13=op,dl
+# PWM output readback: input with pull-down
+gpio=6=ip,pd
+# Watchdog readback (pulled up on the HAT, low = watchdog on), S1
+# comparator, pump feedback
+gpio=20,22,23=ip,np
 
 [pi3]
 # Same as the Pi 4 (untested on the Pi 3)
@@ -468,7 +482,7 @@ dtoverlay=pwm-2chan,pin=18,func=2,pin2=19,func2=2
 dtparam=audio=off
 
 [pi4]
-# Two hardware PWM channels on GPIO 18 / 19
+# Hardware PWM on GPIO 18 (the overlay also sets up 19, unused on RevB)
 dtoverlay=pwm-2chan,pin=18,func=2,pin2=19,func2=2
 # The Pi 4's analog audio uses the same PWM hardware
 dtparam=audio=off
@@ -482,18 +496,20 @@ dtoverlay=pwm-2chan
 
 **Not needed:**
 
+- No SPI on RevB (rev A needed `dtparam=spi=on` for the MAX31865).
 - No I²C, unless the optional DS2482 is fitted (then `dtparam=i2c_arm=on`
   instead of the two `w1-gpio` lines).
-- No overlays for the feedback inputs: they are read as GPIO edge events
+- No overlays for the feedback inputs, the PWM readback or the S1
+  comparator: they are read as GPIO edge events with kernel timestamps
   through the GPIO character device.
 - With the ID EEPROM fitted later (D6), the overlays above could be
   loaded automatically.
 
 **Also on the system side:**
 
-- The CoSTOS service user needs access to `/dev/gpiochip*`, `/dev/spidev0.*`,
-  `/sys/bus/w1` and `/sys/class/pwm` (groups `gpio` and `spi` on Raspberry
-  Pi OS).
+- The CoSTOS service user needs access to `/dev/gpiochip*`, `/sys/bus/w1`
+  and `/sys/class/pwm` (group `gpio` on Raspberry Pi OS); in Docker
+  `--privileged` (see the Dockerfile).
 - The SoC hardware watchdog is armed through systemd
   (`RuntimeWatchdogSec=` in `/etc/systemd/system.conf`), in addition to the
   HAT's own watchdog.

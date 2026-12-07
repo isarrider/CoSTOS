@@ -84,6 +84,9 @@ Mains wiring belongs in the hands of a qualified electrician.
 - [HAT development](docs/HAT-development.md): why the HAT is built this
   way: decisions D1–D25, the alternatives that were dropped, the
   simulations, the rev A prototype and its bring-up and tests.
+- [Bringing up the HAT](docs/bring-up.md): Pi configuration for the RevB
+  board, the automated bench tests (`costos-bringup`), then `costosd --hat`
+  beside the BX and on its own.
 - [Reference installation](docs/installation.md): the system CoSTOS is
   built to control first.
 
@@ -100,9 +103,11 @@ So far:
 | `crates/costos-cycle` | One control second, `no_std`: sensor offsets, plausible ranges, control chain, inhibit, safety supervisor, plausibility checks, heat counter. The daemon and the simulation both call it | 🟢 |
 | `crates/costos-sim` | Thermal model of the reference solar loop and closed-loop scenario tests of the whole control second (sunny, cloudy, stagnation, sensor faults and offsets, stuck pump, restarts) | 🟢 milestone 2 done |
 | `crates/costos-pt1000` | Pt1000 measurement for the discrete HAT front end: GPIO pulse timestamps to °C (outlier rejection, exact comparator-ramp model, self-test calibration from two or three references, Callendar–Van Dusen), checked against the board's ngspice netlist; jitter example | 🟢 ready for the bench test |
+| `crates/costos-hal` | The HAT's hardware layer: every line behind small traits, implemented for Linux (GPIO character device with kernel edge timestamps, sysfs PWM, kernel 1-Wire with bulk conversion) and as a simulated HAT; the S1 reader (reference calibration every few seconds), the 1-Wire reader (power-on value, jumps, CRC), pump PWM with readback check, the heartbeat that only beats while control cycles succeed, and the watchdog self-test | 🟢 waiting for the board |
+| `crates/costos-bringup` | Bench tests of a new HAT with 🟢🟡🔴 verdicts: S1 against a resistor, the 1-Wire sensors and their map, the watchdog with the pump terminal, the PWM, the relay; all also with `--sim` ([bring-up](docs/bring-up.md)) | 🟢 waiting for the board |
 | `crates/costos-web` | The web interface: server-rendered pages (maud, axum), live system diagram over Server-Sent Events with htmx, JSON status API, its own per-second history in memory with charts (`--history`, `/history`, `/api/history`); assets embedded, no JavaScript build | 🟡 slice 1 of 7: live overview |
 | `crates/costos-config` | The settings document (strict JSON, validated by the control crates' own checks), generic and reference defaults ([`reference.json`](crates/costos-config/reference.json)), revision store with atomic writes, restore and fallback | 🟡 milestone 4 started |
-| `crates/costosd` | The daemon: settings, counters and latched alarms from the state directory (an inhibited pump stays off across restarts until `--acknowledge-alarms`), the control loop against a backend (the simulator, or the BX's values from vbus2influx for **shadow mode** with a second-by-second comparison), status lines, logged interventions, alarms and differences to the BX; Docker image `ghcr.io/isarrider/costos` | 🟡 shadow mode ready, no hardware yet |
+| `crates/costosd` | The daemon: settings, counters and latched alarms from the state directory (an inhibited pump stays off across restarts until `--acknowledge-alarms`), the control loop against a backend (the simulator; the BX's values from vbus2influx for **shadow mode** with a second-by-second comparison; or the HAT with `--hat`, beside the BX with `--hat --shadow`), status lines, logged interventions, alarms and differences to the BX; Docker image `ghcr.io/isarrider/costos` | 🟡 shadow mode ready, HAT backend waiting for the board |
 | `tools/sim` | ngspice circuit simulations of the HAT, and the Python yield simulation (ARCHITECTURE 8.2) | 🟢 |
 | `tools/fab` | HAT check and JLCPCB order files with KiCad 7: DRC, ground rules, BOM against the board, Gerbers/drill/BOM/placement; CI job "HAT check" on every upload ([HAT-development 4.2](docs/HAT-development.md)) | 🟢 |
 | `tools/flow` | Recheck of the flow table from the store's energy balance, with the hot-water draws found in the store's own temperatures ([ARCHITECTURE 8.4](docs/ARCHITECTURE.md)) | 🟢 |

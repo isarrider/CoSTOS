@@ -1,0 +1,247 @@
+# Bringing up the HAT (RevB, onewire edition)
+
+How to get from a freshly delivered board to CoSTOS reading its own
+sensors beside the BX Plus. The measurements with a meter and a scope are
+in the [bring-up plan](HAT-development.md#6-bring-up-plan-rev-a); this
+page is the software side: Pi configuration, the automated bench tests of
+`costos-bringup`, then `costosd --hat`.
+
+Everything here runs first **on the bench**, with nothing of the
+installation connected. The pump only gets connected once `watchdog` and
+`pwm` are 🟢.
+
+## 1. What runs where
+
+| Step | Tool | Needs | Time | Cost/effort |
+|---|---|---|---|---|
+| Pi configuration | `config.txt`, reboot | the Pi | 10 min | 🟢 none |
+| Power, doubler, rails | meter, scope ([plan](HAT-development.md#6-bring-up-plan-rev-a) 1–3) | meter, USB power meter, scope | 1 h | 🟢 |
+| Watchdog | `costos-bringup watchdog` | nothing extra | 30 s | 🟢 |
+| Pump output | `costos-bringup pwm` | optionally a 1 kΩ dummy load, scope | 1 min | 🟢 |
+| Relay | `costos-bringup relay` | ears or a meter | 10 s | 🟢 |
+| S1 (Pt1000 front end) | `costos-bringup s1 --ohms R` | 0.1 % resistors, e.g. 1000 / 1100 / 1385 Ω (≈ €2) | 2 min each | 🟢 |
+| 1-Wire sensors | `costos-bringup onewire` | the DS18B20s on their terminals | 1 min, plus finding out which is which | 🟡 one sensor at a time |
+| CoSTOS beside the BX | `costosd --hat --shadow URL` | sensors fitted, vbus2influx running | days | 🟢 |
+| CoSTOS drives the pump | `costosd --hat` | the changeover switch | — | the changeover itself (ARCHITECTURE 9) |
+
+Each `costos-bringup` subcommand ends with 🟢 / 🟡 / 🔴; the exit code is 1
+on 🔴, so the tests can be scripted. All of them also run with `--sim`
+against a simulated HAT, on any machine, to see what the output looks
+like.
+
+**Stop `costosd` first.** A GPIO line can only be held by one program;
+`costos-bringup` reports "Device or resource busy" otherwise.
+
+## 2. Raspberry Pi configuration
+
+`/boot/firmware/config.txt` for the RevB board (Pi 4 and Pi 5; the Pi 3
+like the Pi 4, untested):
+
+```ini
+# Two 1-Wire buses for the DS18B20s (pull-ups and level shifting on the
+# HAT; no "pullup" parameter, which would mean parasite power)
+dtoverlay=w1-gpio,gpiopin=4
+dtoverlay=w1-gpio,gpiopin=17
+
+# Outputs, driven low as early as possible: heartbeat 24, relay 25,
+# spare 5, and the four S1 selects 27/12/16/13 (low = none selected)
+gpio=24,25,5,27,12,16,13=op,dl
+# Inputs: PWM readback 6, watchdog readback 20 (pulled up on the HAT,
+# low = watchdog on), S1 comparator 22, pump feedback 23
+gpio=6=ip,pd
+gpio=20,22,23=ip,np
+
+[pi4]
+# Hardware PWM on GPIO 18 (the overlay also sets up 19, unused on RevB)
+dtoverlay=pwm-2chan,pin=18,func=2,pin2=19,func2=2
+# The Pi 4's analog audio uses the same PWM hardware
+dtparam=audio=off
+
+[pi5]
+# RP1 PWM0: GPIO 18 is channel 2 (verify during bring-up)
+dtoverlay=pwm-2chan
+
+[all]
+```
+
+No SPI and no I²C: the RevB board has neither (the S1 front end is the
+ramp and comparator on GPIO 22, HAT-development D28–D31).
+
+After the reboot:
+
+| Check | Command | Expected |
+|---|---|---|
+| GPIO lines named | `gpioinfo \| grep -E 'GPIO(18\|22\|24)'` | lines `GPIO18`, `GPIO22`, `GPIO24` listed |
+| PWM | `ls /sys/class/pwm/` | `pwmchip0` (Pi 4) or a chip with `npwm` = 4 (Pi 5) |
+| 1-Wire | `ls /sys/bus/w1/devices/` | `w1_bus_master1`, `w1_bus_master2`, plus one `28-…` per sensor |
+| Bulk conversion | `ls /sys/bus/w1/devices/w1_bus_master1/therm_bulk_read` | exists (kernel ≥ 5.10); without it each sensor converts on its own: slower, still works |
+
+The PWM chip is found automatically (`costos_hal::linux::LinuxConfig::detect`):
+on a Pi 5 the chip with four channels, channel 2; otherwise `pwmchip0`
+channel 0.
+
+## 3. The automated tests
+
+Run them as root, or as a user in the `gpio` group with write access to
+`/sys/class/pwm`. In Docker: `docker run --rm --privileged --entrypoint
+/costos-bringup ghcr.io/isarrider/costos <command>`.
+
+### 3.1 `watchdog`
+
+```
+costos-bringup watchdog
+```
+
+Sets the PWM to 100 %, starts the heartbeat (GPIO 24, 20 Hz), waits for
+the readback (GPIO 20) to say "on" and checks the pump terminal is high
+(readback on GPIO 6). Then it stops the heartbeat and measures how long
+the readback *and* the pump terminal take to go off.
+
+| Value | 🟢 | 🔴 |
+|---|---|---|
+| on after the first heartbeat | ≤ 5 s (designed: ≈ 2 s) | never |
+| terminal high while on | yes | no: driver chain or doubler |
+| readback off after the last heartbeat | 3–20 s (designed: 5–14 s) | outside, or never: the outputs are not protected |
+| terminal at 0 V | together with the readback (± 0.5 s; 🟡 otherwise) | never |
+
+The same timeout is measured by `costosd` at every start (self-test,
+metric `costos_watchdog_timeout_seconds`), with the PWM at 0 %.
+
+### 3.2 `pwm`
+
+```
+costos-bringup pwm --duty 40 --seconds 10
+```
+
+Feeds the heartbeat, sets the duty at 500 Hz and compares the terminal
+with it every second (30 ms capture on GPIO 6, ±3 %). 0 % and 100 % are
+checked as steady levels. Try 0, 30, 70 and 100 % into the dummy load,
+then with the pump (ARCHITECTURE 5.3).
+
+### 3.3 `relay`
+
+```
+costos-bringup relay --seconds 3
+```
+
+Relay 1 on for 3 s, with the heartbeat running (its supply goes through
+the watchdog). Listen for the click or measure the contact; no verdict.
+
+### 3.4 `s1`
+
+```
+costos-bringup s1 --ohms 1100 --seconds 120
+```
+
+Put a 0.1 % resistor on the S1 terminal; the tool reads S1 once a second
+and compares with the resistor's temperature by IEC 60751 (1000 Ω = 0 °C,
+1100 Ω ≈ 25.7 °C, 1385.1 Ω ≈ 100 °C, 1758.6 Ω ≈ 200 °C).
+
+| Value | 🟢 | 🟡 | 🔴 |
+|---|---|---|---|
+| error of the mean | ≤ 0.5 K | ≤ 1.0 K | more: a reference resistor, the divider, the decoder constants |
+| σ of the readings | ≤ 0.25 K | ≤ 0.5 K | more: the Pi's interrupt latency is too poor |
+| failed windows | 0 | ≤ 5 % | more |
+
+The σ limits come from the jitter table in ARCHITECTURE 5.1: each reading
+is one 350 ms window, so 20 µs of interrupt jitter gives about 0.15 K at
+25 °C and 0.3 K at 200 °C (the ramp is flatter at high resistance).
+**Measured on the simulated HAT** (20 µs jitter, 1 % late interrupts):
+
+| Resistor | °C | σ | Error | 
+|---|---|---|---|
+| 1100 Ω | 25.7 | 0.15 K | +0.01 K |
+| 1385.1 Ω | 100.0 | 0.22 K | +0.01 K |
+| 1758.6 Ω | 200.0 | 0.29 K | +0.01 K |
+
+So at 200 °C the simulated board is just 🟡 by the σ limit. For the
+control this is harmless (it decides on ΔT with a hysteresis of several
+K), and the display rounds to 0.1 K. If the real Pi is worse, a reading
+per second could average two windows (0.12 K at 20 µs, ARCHITECTURE 5.1).
+
+Also run it under load (`stress-ng --cpu 4` in a second terminal), on the
+Pi 4 and the Pi 5: the jitter table's question is which row each Pi is in.
+Last, an open terminal and a short: `costosd` must report them as faults
+(the tool shows `OpenCircuit` / `ShortCircuit` under "faulted seconds").
+
+### 3.5 `onewire`
+
+```
+costos-bringup onewire --rounds 20
+```
+
+Lists every sensor on both buses with its value, once a second. A sensor
+reading exactly 85.000 °C is still at its power-on value (🟡: supply or
+read too early). To find out which ROM ID is which, warm one sensor in
+your hand and watch which value rises. The tool ends with a skeleton of
+the map:
+
+```
+--onewire S?=28-…,S?=28-…
+{"onewire": {"S?": "28-…", "S?": "28-…"}}
+```
+
+Replace each `S?` with its slot (S2 store bottom, required; S3 store top,
+S4 solar flow, S5 solar return; S6–S8 measured only; S9 cold water in,
+S10 hot water out; HAT-development 4.3) and save it as `hat.json` in the
+state directory, e.g. `/srv/costos/hat.json`.
+
+## 4. CoSTOS on the HAT
+
+**Beside the BX** (shadow, before the changeover):
+
+```
+costosd --state-dir /srv/costos --hat --shadow http://localhost:11110/
+```
+
+CoSTOS reads S2–S10 itself and decides every second; the BX's decision
+comes from vbus2influx as the reference. **S1 also comes from the BX**:
+the changeover switch carries the S1 cable (D31), so until the changeover
+the collector sensor is wired to the BX and the HAT's S1 terminal is open
+(its reader isn't started). **The pump is not driven** and the heartbeat
+stops after the self-test, so the watchdog holds the pump terminal at 0 V
+as well. Counters and alarms go to the shadow files.
+
+**CoSTOS drives the pump** (after the changeover):
+
+```
+costosd --state-dir /srv/costos --hat
+```
+
+What happens at the start, in order: PWM to 0 %, relay off, the S1 and
+1-Wire readers start, the watchdog self-test (10–20 s, `--no-watchdog-test`
+skips it), then the control loop. Each second that reaches the PWM write
+feeds the heartbeat; when the loop hangs for 1 s the heartbeat stops, the
+outputs go off 5–14 s later. On SIGTERM the PWM goes to 0 % at once.
+
+**On any machine:** `costosd --state-dir /tmp/x --hat-sim` runs the same
+path on a simulated HAT (S1 at 1100 Ω, fixed 1-Wire values).
+
+### 4.1 Metrics from the HAT
+
+All `costos_` + the name, every second:
+
+| Series | Meaning | Alarm when |
+|---|---|---|
+| `watchdog_selftest_ok`, `watchdog_timeout_seconds` | the start's self-test | 0, or outside 3–20 s |
+| `watchdog_on`, `heartbeat_beating` | readback (GPIO 20) and heartbeat now | 0 while driving |
+| `s1_ohms`, `s1_vsat` | S1 resistance without the 50 Ω, the comparator's saturation (fraction of the rail) | v_sat drifts far from ≈ 0.035 |
+| `s1_rejected_share` | late-interrupt periods thrown away | ≫ 5 % |
+| `s1_failed_windows_total`, `s1_selftest_failures_total` | windows without a reading, failed calibrations | rising |
+| `onewire_faults_s2_total` … `_s10_total` | per sensor: CRC, power-on value, jumps, missing | rising |
+| `temperature_09`, `temperature_10` | S9 cold water in, S10 hot water out (SW14) | — |
+| `pwm_readback_ok`, `pwm_readback_percent` | the terminal against the command | 0 for more than a few seconds |
+| `pwm_mismatches_total`, `pwm_errors_total` | | rising |
+
+### 4.2 The S1 offset
+
+The default settings carry a **+8 K S1 offset** (`offsets.collector_k`):
+the collector reading is that much low (ARCHITECTURE 8.4). Part of it may
+be where the sensor sits (mounting, contact), which stays; part may be
+the BX's input, which goes with the changeover. They can be told apart
+**at night**, when the collector temperature hardly moves: note the BX's
+S1 (vbus2influx), flip the changeover switch, and read the HAT's S1 a few
+minutes later (`costos-bringup s1` with costosd stopped, or `costosd
+--hat`). If the HAT reads Δ higher than the BX did, the new offset is
+about 8 K − Δ. The `s1` test on the bench (3.4) has already shown the
+HAT's own error against a resistor.

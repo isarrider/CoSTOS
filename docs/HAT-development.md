@@ -722,6 +722,10 @@ into 8.2.
 
 ## 6. Bring-up plan (rev A)
 
+The software side, with the automated tests for steps 4–8
+(`costos-bringup watchdog`, `relay`, `pwm`, `s1`, `onewire`) and the
+RevB Pi configuration: [bring-up.md](bring-up.md).
+
 1. Visual check, then resistance checks between all rails before power.
 2. HAT on the Pi, Pi on its USB-C supply with a USB power meter: current
    rises by well under 200 mA, power LED on.

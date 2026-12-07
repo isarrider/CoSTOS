@@ -275,7 +275,10 @@ costs, from `cargo run -p costos-pt1000 --example jitter`:
 | 100 µs | 0.92 K | 0.62 K | 🔴 for S4/S5 |
 
 The bench test on the 2× prototype has to show which row the Pi 4 and
-Pi 5 are in under load.
+Pi 5 are in under load: `costos-bringup s1 --ohms R` (bring-up 3.4). One
+reading is one 350 ms window, so σ per reading is a bit above the 0.5 s
+column: on the simulated HAT at 20 µs, 0.15 / 0.22 / 0.29 K at 25 / 100 /
+200 °C (the ramp is flatter at high resistance), the mean within 0.02 K.
 - Faults: the LTC2983 and the MAX31865 both detect open and short
   circuits directly. Values outside the plausible range count as faults
   too.
@@ -656,8 +659,9 @@ costos/
 │  ├─ costos-safety/     # safety supervisor: pure, can only reduce outputs
 │  ├─ costos-cycle/      # one control second: offsets → ranges → core → inhibit → supervisor → monitor → heat (no_std)
 │  ├─ costos-replay/     # PC tool: replays recorded BX days (tests/replay) through the core, lists differences (8.1)
-│  ├─ costos-hal/        # traits: TemperatureInput, SwitchOutput, PwmOutput, PulseInput, Watchdog
-│  ├─ costos-hw-linux/   # HAL implementation: gpio-cdev, spidev, i2c, sysfs PWM, w1; LTC2983, MAX31865, DS18x20, DS2482 drivers
+│  ├─ costos-pt1000/     # S1: comparator duty → °C (ramp model, reference calibration, Callendar–Van Dusen)
+│  ├─ costos-hal/        # the HAT: line traits, Linux (gpio-cdev, sysfs PWM, w1) and a simulated HAT; S1 and 1-Wire readers, pump + readback, watchdog
+│  ├─ costos-bringup/    # bench tests of the HAT with verdicts (docs/bring-up.md)
 │  ├─ costos-sim/        # thermal model of collector + store, used for tests and dry runs
 │  ├─ costos-config/     # settings document (JSON), validation into the core configs, revision store; later schema metadata and migrations
 │  ├─ costos-web/        # web interface: server-rendered pages (maud), htmx handlers, SSE streams
@@ -1873,6 +1877,13 @@ In phase 2 the changeover switch therefore carries **the pump's PWM line
 and the S1 cable**; everything else stays connected to both controllers,
 so falling back to the BX is one switch, not rewiring seven sensors.
 
+**Implemented (M4):** `costosd --hat --shadow URL` is phase 1 with the
+HAT: S2–S10 from CoSTOS's own DS18B20s, S1 and the BX's decision over
+VBus (the S1 cable is on the BX until the switch), the pump not driven and
+the HAT's watchdog holding its output off. Phase 2 is `costosd --hat`
+with the switch on CoSTOS. The steps from a new board to both:
+[bring-up.md](bring-up.md).
+
 #### Running shadow mode
 
 ```sh
@@ -1949,10 +1960,10 @@ come first.
    (`costos-core::solar`), the plant model, fault injection and fourteen
    closed-loop scenarios (8.3), plus the plausibility checks
    (`costos-core::monitor`) run in them.
-3. HAL + Linux backend: GPIO outputs, PWM, watchdog, then the measuring
-   drivers in this order: the Pt1000 front end of the PT edition (the
-   reference installation keeps its Pt1000 sensors; which chip is open
-   again, HAT D26), 1-Wire, MAX31865 (1-Wire edition only). Bench setup.
+3. HAL + Linux backend: GPIO outputs, PWM, watchdog, the S1 front end
+   and 1-Wire (onewire edition only, D31). *Done in software* (M4):
+   `costos-hal`, `costosd --hat`, the bring-up tool; open: the bench
+   test on the real board (docs/bring-up.md).
 4. `costosd` + `costos-config`: scheduler, systemd, config store with
    revisions, JSON API, VictoriaMetrics push with buffering. *Started*:
    `costos-cycle` (one control second, shared with the simulation),
@@ -1980,12 +1991,12 @@ counted. 🟢 small, 🟡 medium, 🔴 large.
 |---|---|---|---|
 | `costos-web` | All pages (7.1): overview with server-rendered SVG system and store drawing, history (uPlot), manual mode, events, settings, the setup wizard, backup with diff, diagnostics; forms built from the config definitions; login (Argon2, sessions, CSRF, rate limit, tokens); SSE; JSON API with OpenAPI | 🔴 7,000–10,000 | 1,000–2,000 |
 | `costos-core` | The control functions and function checks (6.2), plausibility and smoothing, the rule types of 6.1 (finite `f32`, `Option`, `u64` counters) | 🟡 3,500–5,000 | 🔴 3,000–5,000 (property tests, 10-year runs, the edge cases of 6.1 rule 13) |
-| `costos-hw-linux` | gpio-cdev, spidev, sysfs PWM, w1/DS18x20, DS2482, MAX31865, LTC2983, edge-timestamp duty for pump feedback and output readback, the 20 Hz heartbeat and the watchdog self-test, hwmon under-voltage | 🟡 3,000–4,500 | 800–1,200 |
+| `costos-hal` | *Built* (M4): line traits, Linux (gpio-cdev with kernel edge timestamps, sysfs PWM, w1 with bulk conversion), a simulated HAT, the S1 reader (reference schedule, calibration), the 1-Wire reader (fault rules), pump + readback check, the 20 Hz heartbeat and the watchdog self-test. Not needed after D31: spidev, DS2482, MAX31865, LTC2983 | 🟢 ≈ 1,950 (built) | ≈ 550 |
+| `costos-bringup` | *Built*: bench tests s1, onewire, watchdog, pwm, relay, with verdicts, also on the simulated HAT | 🟢 ≈ 570 (built) | ≈ 110 |
 | `costos-config` | Schema with names, units, ranges and help texts, cross-field validation, version migrations, revision store with diff and rollback | 🟡 2,500–4,000 | 1,000–2,000 |
 | `costosd` | Scheduler and tasks, VictoriaMetrics push with disk buffer (6.5), persistence, systemd, logging, recovery command, MQTT with Home Assistant discovery, e-mail (6.7) | 🟡 3,000–4,500 | 800–1,200 |
 | `costos-sim` | Thermal model of collector, pipes and store; weather days; fault injection | 🟢 1,000–2,000 | 300–600 |
 | `costos-safety` | Supervisor (4.2): emergency shutdown, absolute limits, stale data; can only reduce outputs | 🟢 600–1,000 | 800–1,200 |
-| `costos-hal` | Traits for inputs, outputs, PWM, pulses, watchdog | 🟢 300–500 | — |
 | Replay tool | vbus2influx history through the core, list of differing decisions | 🟢 500–1,000 | 200–400 |
 | CSS and JS glue | One stylesheet, the uPlot wiring | 🟢 700–1,200 | — |
 | **Total** | | **≈ 22,000–33,000** | **≈ 8,000–14,000** |
@@ -2047,10 +2058,10 @@ the two don't collide (older commit messages still use the old names).
 | M1 | Live settings in `costosd` | Apply a new revision at a cycle boundary without a restart; draft → review → apply with diff and author (7.3) | — | 1 session | 🟡 |
 | M2 | ~~Persist the latched alarms~~ | **Done**: `alarms.json` beside the counters, written when the latched state changes, restored at the start (the inhibit holds from the first second), `--acknowledge-alarms` (6.3). Tested: an inhibited pump stays off a whole sunny simulated day after a restart. Open: acknowledging from the web interface | — | — | 🟢 |
 | M3 | Runtime around the loop | *Done*: SIGTERM saves the counters, Docker image (6.3), metrics push with a memory queue (6.5). Open: disk buffer for the metrics, holding samples until NTP sync, `tracing` to journald, systemd unit for the native install | — | 1 session | 🟡 |
-| M4 | Hardware backend | `costos-hal` traits and the Linux implementation, the watchdog heartbeat (milestone 3) | H1 for the PT edition | large | 🔴 for shadow mode |
+| M4 | ~~Hardware backend~~ | **Done in software**: `costos-hal` (Linux and simulated HAT, S1 and 1-Wire readers, pump with readback check, heartbeat only while cycles succeed, watchdog self-test at every start), `costosd --hat` (with `--shadow`: own S2–S10, the BX's S1 and decision, pump not driven), `costos-bringup` (docs/bring-up.md). Open: the bench test on the real RevB board, and the S1 offset after the changeover (bring-up 4.2) | the board | bench: 1 afternoon | 🟢 |
 | SW11 | Optional two-point calibration per channel | Gain and offset per channel in the settings document (`costos-config`), applied in `costos-cycle` before the offset; the web interface guides through it (connect 1000 Ω, confirm, connect about 1400 Ω, confirm). Recommended at least for S4/S5 (HAT D27, 4.1) | H1, web interface | small | 🟡 |
 | SW12 | Night check of S4 against S5 | S4 reads 0.4–1.0 K above S5 at night in the BX recording, more in summer than in November (8.1). Find out how much of it is real (heat from the store reaching the flow pipe) before an automatic night zeroing of the pair is considered; with the new board, compare after a calibration | H1 | small | 🟢 |
-| SW13 | ~~Pt1000 ramp decoder~~ | **Done**: `costos-pt1000` (edges → duty → exact ramp model → °C, two or three references, faults mapped), checked against Gemini's ngspice netlist; jitter table in 5.1. Open: reading the GPIO edges on the Pi (gpio-cdev v2 with kernel timestamps) and the round schedule (channel, settle, window) in the hardware layer, then the bench test | H1 prototype for the bench test | — | 🟢 |
+| SW13 | ~~Pt1000 ramp decoder~~ | **Done**: `costos-pt1000` (edges → duty → exact ramp model → °C, two or three references, faults mapped), checked against Gemini's ngspice netlist; jitter table in 5.1. The GPIO edges (gpio-cdev v2, kernel timestamps) and the round schedule (references 1.0/1.5/2.0 kΩ interleaved with sensor windows, 30 ms settle, 350 ms window) are in `costos-hal` (M4). Open: the bench test (`costos-bringup s1`) | H1 prototype for the bench test | — | 🟢 |
 | SW14 | Sensors S9 and S10 in the software (H5) | Measured-only like S6–S8: the extra slots grow from 3 to 5 (snapshot, metrics `costos_temperature_09` / `_10`, the history's sample and codec 8 → 10 temperatures, the diagram with cold and hot water at the store top). **Draw detection** from them: a draw is S10 rising or S9 falling within seconds; draw log, `costos_hot_water_draw` (0/1) and per day count and minutes; the flow recheck (8.4) then uses the exact draw times instead of the hourly estimate. In shadow mode the vbus passthrough already writes `costos_temperature_09` (the BX's open input, 999.9): the passthrough must skip channels CoSTOS measures itself | H5 | medium | 🟡 |
 
 ## 11. Open questions
