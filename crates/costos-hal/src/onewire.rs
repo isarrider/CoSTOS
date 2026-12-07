@@ -19,6 +19,15 @@
 //! | more than 10 K from the last value | `Jump` once | then accepted if the next reading confirms it (within 1 K): a pump start can move S4 fast, a glitch can't repeat itself |
 //! | no new value for `stale_after` | `Stale` | the reader hangs or the bus is gone |
 //!
+//! **Glitches**: `CrcError`, `PowerOnValue`, `ReadError` and `Jump` mean
+//! "this round gave no usable value", not "the sensor is broken". The last
+//! good value is kept for up to `hold` (3 s), and the fault is only
+//! reported if it lasts longer. Otherwise the safety supervisor's
+//! "sensor fault = pump off" with its 60 s minimum off time would stop
+//! the pump for a minute on a single CRC error on S2–S5. `Missing` is
+//! reported at once: the kernel only drops a sensor after several failed
+//! bus searches, so it is real. The fault counters count every glitch.
+//!
 //! A sensor that isn't in the map is simply not read.
 
 use std::collections::BTreeMap;
@@ -43,6 +52,9 @@ pub struct OneWireConfig {
     pub conversion: Duration,
     /// A value older than this is stale.
     pub stale_after: Duration,
+    /// A glitch keeps the last good value this long (shorter than
+    /// `stale_after`).
+    pub hold: Duration,
 }
 
 impl OneWireConfig {
@@ -51,6 +63,7 @@ impl OneWireConfig {
         period: Duration::from_secs(1),
         conversion: Duration::from_millis(800),
         stale_after: Duration::from_secs(5),
+        hold: Duration::from_secs(3),
     };
 }
 
@@ -218,7 +231,13 @@ fn round(
         let mut s = lock(state);
         let mut track = s.tracks.get(slot).copied().unwrap_or_default();
         let r = judge(&mut track, raw);
-        track.reading = Some((r, Instant::now()));
+        // A glitch keeps a good value younger than `hold` (module docs).
+        let keep = r.is_err()
+            && r != Err(SensorFault::Missing)
+            && matches!(track.reading, Some((Ok(_), at)) if at.elapsed() <= cfg.hold);
+        if !keep {
+            track.reading = Some((r, Instant::now()));
+        }
         s.tracks.insert(*slot, track);
         let st = s.stats.entry(*slot).or_default();
         match r {
@@ -347,6 +366,7 @@ mod tests {
             period: Duration::from_millis(20),
             conversion: Duration::from_millis(5),
             stale_after: Duration::from_secs(1),
+            hold: Duration::from_millis(300),
         };
         let r = OneWireReader::start(lines.onewire, map, cfg).unwrap();
         let t0 = Instant::now();
@@ -363,6 +383,53 @@ mod tests {
         assert_eq!(
             st.get(&3).map(|s| s.last_fault),
             Some(Some(SensorFault::PowerOnValue))
+        );
+    }
+
+    /// A glitch keeps the last good value for `hold`, then the fault is
+    /// reported; a sensor gone from the bus is reported at once.
+    #[test]
+    fn glitches_hold_the_last_value() {
+        let (hat, lines) = SimHat::new(SimParams::default());
+        let rom = "28-000000000002";
+        hat.set_onewire(rom, SimSensor::Value(45_250));
+        let cfg = OneWireConfig {
+            period: Duration::from_millis(20),
+            conversion: Duration::from_millis(2),
+            stale_after: Duration::from_secs(2),
+            hold: Duration::from_millis(300),
+        };
+        let r = OneWireReader::start(lines.onewire, parse_map(&format!("S2={rom}")).unwrap(), cfg)
+            .unwrap();
+        let wait = |want: Reading| {
+            let t0 = Instant::now();
+            while r.reading(2) != Some(want) && t0.elapsed() < Duration::from_secs(3) {
+                thread::sleep(Duration::from_millis(5));
+            }
+            t0.elapsed()
+        };
+        wait(c(45.25));
+        hat.set_onewire(rom, SimSensor::IoError);
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(r.reading(2), Some(c(45.25)), "held through the glitch");
+        let after = wait(Err(SensorFault::CrcError));
+        assert_eq!(
+            r.reading(2),
+            Some(Err(SensorFault::CrcError)),
+            "reported once it lasts"
+        );
+        assert!(after >= Duration::from_millis(150), "{after:?}");
+        assert!(
+            r.stats().get(&2).is_some_and(|st| st.faults > 0),
+            "every glitch counted"
+        );
+        hat.set_onewire(rom, SimSensor::Value(46_000));
+        wait(c(46.0));
+        hat.set_onewire(rom, SimSensor::Missing);
+        let gone = wait(Err(SensorFault::Missing));
+        assert!(
+            gone < Duration::from_millis(150),
+            "missing at once: {gone:?}"
         );
     }
 }

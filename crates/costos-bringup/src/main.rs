@@ -5,7 +5,7 @@
 //!
 //! | Subcommand | Tests | Needs on the bench | 🟢 | 🟡 | 🔴 |
 //! |---|---|---|---|---|---|
-//! | `s1 --ohms R` | the Pt1000 front end: mean, noise, error against a known resistor | a 0.1 % resistor (e.g. 1100 Ω ≈ 25.7 °C) on the S1 terminal | σ ≤ 0.25 K and error ≤ 0.5 K | σ ≤ 0.5 K, error ≤ 1 K | worse, or > 5 % failed windows |
+//! | `s1 --ohms R` | the Pt1000 front end: mean, noise, error against a known resistor | a 0.1 % resistor (e.g. 1100 Ω ≈ 25.7 °C) on the S1 terminal | σ ≤ 0.15 K, error ≤ 0.5 K, no faulted second | σ ≤ 0.5 K, error ≤ 1 K | worse, > 15 % failed windows or > 1 % faulted seconds |
 //! | `onewire` | both buses: which sensors answer, their values; prints the map skeleton | the DS18B20s on their terminals | all answer | some read the 85 °C power-on value | none found |
 //! | `watchdog` | the heartbeat switches the outputs on; stopping it switches them off in 3–20 s, the pump terminal with them | nothing (PWM readback is on the board) | all within limits | terminal and readback disagree > 0.5 s | never on / never off / timeout out of range |
 //! | `pwm --duty P` | the PWM chain: duty at the terminal (readback) every second | nothing; optionally a scope or the pump | every check matches | some don't | none |
@@ -177,18 +177,26 @@ fn stats(v: &[f64]) -> Option<(f64, f64, f64)> {
     Some((mean, var.sqrt(), hi - lo))
 }
 
-/// The S1 verdict: noise σ, error against the resistor, failed share.
+/// The S1 verdict from the noise σ, the error against the resistor, the
+/// share of failed windows and the share of seconds the control saw a
+/// fault.
 ///
-/// The σ limits follow the jitter table of ARCHITECTURE 5.1: one reading
-/// is one 350 ms window, so 20 µs of interrupt jitter (the planning value,
-/// 🟢 there) gives about 0.15 K at 25 °C and 0.3 K at 200 °C (the ramp is
-/// flatter at high resistance); 50 µs about twice that (🟡). σ above
-/// 0.5 K means the Pi's interrupt latency is too poor for S4/S5-grade
-/// readings.
-fn s1_verdict(sd: f64, error: f64, failed: f64) -> Verdict {
-    if failed > 0.05 || sd > 0.5 || error.abs() > 1.0 {
+/// **σ** (ARCHITECTURE 5.1, `s1_noise_split`): with the averaging (2 sensor
+/// windows, references over 4) 20 µs of interrupt jitter, the planning
+/// value, gives 0.10 / 0.14 / 0.17 K at 25 / 100 / 200 °C; 50 µs about
+/// 2.5 times that. The test is meant at room temperature (1100 Ω), so
+/// 🟢 ≤ 0.15 K says the Pi is at 20 µs or better, 🟡 ≤ 0.5 K that it is
+/// worse but still usable.
+///
+/// **Failed windows** are glitches (late interrupts left too few
+/// periods): the reader holds the last good reading through them, so a
+/// few percent are normal (≈ 2.5 % at 1 % late interrupts). **Faulted
+/// seconds** are what reaches the control: each one would stop the pump
+/// for the 60 s minimum off time.
+fn s1_verdict(sd: f64, error: f64, failed: f64, faulted: f64) -> Verdict {
+    if failed > 0.15 || faulted > 0.01 || sd > 0.5 || error.abs() > 1.0 {
         Verdict::Red
-    } else if sd > 0.25 || error.abs() > 0.5 || failed > 0.0 {
+    } else if sd > 0.15 || error.abs() > 0.5 || failed > 0.05 || faulted > 0.0 {
         Verdict::Yellow
     } else {
         Verdict::Green
@@ -230,16 +238,18 @@ fn run_s1(lines: S1Lines, ohms: f64, seconds: u64) -> Result<Verdict, String> {
         return Ok(Verdict::Red);
     };
     let error = mean - expected;
-    let v = s1_verdict(sd, error, failed);
+    #[allow(clippy::cast_precision_loss)]
+    let faulted = faults.values().map(|&n| f64::from(n)).sum::<f64>() / seconds.max(1) as f64;
+    let v = s1_verdict(sd, error, failed, faulted);
     println!();
     println!("| Value | Measured | Limit 🟢 / 🟡 |");
     println!("|---|---|---|");
     println!("| mean | {mean:.3} °C | — |");
     println!("| error | {error:+.3} K | ≤ 0.5 / ≤ 1.0 K |");
-    println!("| σ | {sd:.3} K | ≤ 0.25 / ≤ 0.5 K |");
+    println!("| σ | {sd:.3} K | ≤ 0.15 / ≤ 0.5 K (at room temperature) |");
     println!("| peak-to-peak | {pp:.3} K | — |");
     println!(
-        "| failed windows | {} of {} ({:.1} %) | 0 / ≤ 5 % |",
+        "| failed windows (held through) | {} of {} ({:.1} %) | ≤ 5 / ≤ 15 % |",
         st.failed,
         st.windows,
         failed * 100.0
@@ -254,9 +264,14 @@ fn run_s1(lines: S1Lines, ohms: f64, seconds: u64) -> Result<Verdict, String> {
     if let Some(o) = st.ohms {
         println!("| sensor resistance | {o:.2} Ω | — |");
     }
-    if !faults.is_empty() {
-        println!("| faulted seconds | {faults:?} | — |");
-    }
+    println!(
+        "| faulted seconds (the control would stop the pump) | {} | 0 / ≤ 1 % |",
+        if faults.is_empty() {
+            "none".into()
+        } else {
+            format!("{faults:?}")
+        }
+    );
     println!("\n{} S1", v.mark());
     Ok(v)
 }
@@ -611,13 +626,14 @@ mod tests {
         assert!((m - 2.0).abs() < 1e-12 && (sd - (2.0_f64 / 3.0).sqrt()).abs() < 1e-12);
         assert!((pp - 2.0).abs() < 1e-12);
         assert!(stats(&[]).is_none());
-        assert_eq!(s1_verdict(0.05, 0.2, 0.0), Verdict::Green);
-        assert_eq!(s1_verdict(0.2, 0.2, 0.0), Verdict::Green);
-        assert_eq!(s1_verdict(0.3, 0.2, 0.0), Verdict::Yellow);
-        assert_eq!(s1_verdict(0.05, -0.7, 0.0), Verdict::Yellow);
-        assert_eq!(s1_verdict(0.05, 0.2, 0.01), Verdict::Yellow);
-        assert_eq!(s1_verdict(0.6, 0.2, 0.0), Verdict::Red);
-        assert_eq!(s1_verdict(0.05, 0.2, 0.2), Verdict::Red);
+        assert_eq!(s1_verdict(0.1, 0.2, 0.03, 0.0), Verdict::Green);
+        assert_eq!(s1_verdict(0.2, 0.2, 0.0, 0.0), Verdict::Yellow);
+        assert_eq!(s1_verdict(0.05, -0.7, 0.0, 0.0), Verdict::Yellow);
+        assert_eq!(s1_verdict(0.05, 0.2, 0.08, 0.0), Verdict::Yellow);
+        assert_eq!(s1_verdict(0.05, 0.2, 0.0, 0.005), Verdict::Yellow);
+        assert_eq!(s1_verdict(0.6, 0.2, 0.0, 0.0), Verdict::Red);
+        assert_eq!(s1_verdict(0.05, 0.2, 0.2, 0.0), Verdict::Red);
+        assert_eq!(s1_verdict(0.05, 0.2, 0.0, 0.02), Verdict::Red);
     }
 
     fn fast() -> SimParams {
@@ -629,7 +645,7 @@ mod tests {
     }
 
     /// `s1` on the simulated HAT: 1100 Ω ≈ 25.7 °C at the planning jitter
-    /// (σ ≈ 0.15 K, well inside the green limits).
+    /// (σ ≈ 0.10 K, inside the green limit).
     #[test]
     fn s1_on_the_sim() {
         let (_h, lines) = open(Some(SimParams {

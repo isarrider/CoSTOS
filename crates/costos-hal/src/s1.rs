@@ -37,11 +37,16 @@
 //! is a single window again, and a fault itself is never averaged away
 //! (it is reported from the window that saw it).
 //!
-//! **Faults** come from `costos_pt1000::measure` (stuck high or above the
-//! range: open; stuck low or below: short; too few periods, interference,
-//! failed self-test: read error). A reading older than `stale_after` (the
-//! thread hangs, a window keeps failing) is reported as
-//! [`SensorFault::Stale`].
+//! **Faults**: stuck high or above the range: open; stuck low or below:
+//! short; both reported from the window that sees them. A window that
+//! gives no usable value (too few clean periods after late interrupts,
+//! interference, no calibration, an I/O error) is a **glitch**, not a
+//! sensor fault: the last good reading is kept for up to `hold` (2 s, two
+//! or three windows), and only then is `ReadError` reported. Without
+//! that, the safety supervisor's "sensor fault = pump off" plus its 60 s
+//! minimum off time would stop the pump for a minute on every glitch; at
+//! 1 % late interrupts about one window in 40 fails that way. A reading
+//! older than `stale_after` (the thread hangs) is [`SensorFault::Stale`].
 //!
 //! The statistics ([`S1Stats`]) are what the bring-up tool and the
 //! metrics show: periods used and rejected (a rising rejection rate is the
@@ -75,6 +80,10 @@ pub struct S1Config {
     pub settle: Duration,
     /// A reading older than this is stale.
     pub stale_after: Duration,
+    /// A glitch (a window without a usable value) keeps the last good
+    /// reading this long before `ReadError` is reported (shorter than
+    /// `stale_after`).
+    pub hold: Duration,
     /// A reference duty older than this isn't used for calibration.
     pub ref_max_age: Duration,
     /// The decoder's settings.
@@ -97,6 +106,7 @@ impl S1Config {
         window: Duration::from_millis(350),
         settle: Duration::from_millis(30),
         stale_after: Duration::from_secs(3),
+        hold: Duration::from_secs(2),
         ref_max_age: Duration::from_secs(10),
         edge: EdgeConfig::REV_D,
         network: RampNetwork::REV_D,
@@ -152,6 +162,16 @@ struct State {
     /// `sensor_avg`.
     sensor: VecDeque<f64>,
     stats: S1Stats,
+}
+
+/// Reports a sensor window's result. A glitch (`ReadError`) keeps a good
+/// reading younger than `hold`; everything else replaces it at once.
+fn report(s: &mut State, r: Reading, hold: Duration) {
+    let keep = r == Err(SensorFault::ReadError)
+        && matches!(s.reading, Some((Ok(_), at)) if at.elapsed() <= hold);
+    if !keep {
+        s.reading = Some((r, Instant::now()));
+    }
 }
 
 /// Appends and keeps at most `n` (at least 1).
@@ -276,18 +296,18 @@ fn run(mut lines: S1Lines, cfg: &S1Config, state: &Mutex<State>, stop: &AtomicBo
         let mut s = lock(state);
         match cap {
             Err(_) if which == SENSOR => {
-                s.reading = Some((Err(SensorFault::ReadError), Instant::now()));
+                report(&mut s, Err(SensorFault::ReadError), cfg.hold);
                 s.sensor.clear();
                 s.stats.windows = s.stats.windows.saturating_add(1);
                 s.stats.failed = s.stats.failed.saturating_add(1);
             }
-            Err(_) => {
-                // A reference that can't be read isn't averaged over: no
-                // calibration until it is measured again.
-                if let Some(r) = s.refs.get_mut(which.saturating_sub(1)) {
-                    r.clear();
-                }
-            }
+            // A reference window without a usable duty is skipped: its
+            // older measurements stay until `ref_max_age`. Emptying the
+            // average here would leave the next sensor windows without a
+            // calibration for 2.4 s, longer than the glitch hold. A
+            // reference that stays unreadable ages out within 10 s and
+            // the calibration fails then.
+            Err(_) => {}
             Ok(cap) if which == SENSOR => sensor_window(&mut s, &cap, cfg),
             Ok(cap) => {
                 let duty = edges::decode(&cap.edges, &cfg.edge).ok();
@@ -296,11 +316,8 @@ fn run(mut lines: S1Lines, cfg: &S1Config, state: &Mutex<State>, stop: &AtomicBo
                     s.stats.periods_rejected =
                         s.stats.periods_rejected.saturating_add(d.rejected as u64);
                 }
-                if let Some(r) = s.refs.get_mut(which.saturating_sub(1)) {
-                    match duty {
-                        Some(d) => push_capped(r, (d.high_fraction, Instant::now()), cfg.ref_avg),
-                        None => r.clear(),
-                    }
+                if let (Some(r), Some(d)) = (s.refs.get_mut(which.saturating_sub(1)), duty) {
+                    push_capped(r, (d.high_fraction, Instant::now()), cfg.ref_avg);
                 }
             }
         }
@@ -368,7 +385,7 @@ fn sensor_window(s: &mut State, cap: &crate::io::Capture, cfg: &S1Config) {
         // The next good window starts a new average.
         s.sensor.clear();
     }
-    s.reading = Some((result, Instant::now()));
+    report(s, result, cfg.hold);
 }
 
 #[cfg(test)]
@@ -501,6 +518,27 @@ mod tests {
         assert!((celsius(&st) - 100.0).abs() < 0.05, "{}", celsius(&st));
     }
 
+    /// A window without a usable value keeps a good reading younger than
+    /// `hold`; once the good reading is older, `ReadError` is reported.
+    #[test]
+    fn a_glitch_holds_the_last_reading() {
+        let cfg = S1Config::REV_B;
+        let mut st = calibrated(&cfg);
+        sensor_window(&mut st, &clean_window(&cfg, 1385.1 + 50.0), &cfg);
+        let good = st.reading.unwrap().0;
+        // Too few periods: the late interrupts ate them.
+        let mut short = clean_window(&cfg, 1385.1 + 50.0);
+        short.edges.truncate(12);
+        sensor_window(&mut st, &short, &cfg);
+        assert_eq!(st.reading.unwrap().0, good, "held");
+        assert_eq!(st.stats.failed, 1, "but counted");
+        // The good reading is older than `hold`: now it's a fault.
+        let old = Instant::now().checked_sub(Duration::from_secs(5)).unwrap();
+        st.reading = Some((good, old));
+        sensor_window(&mut st, &short, &cfg);
+        assert_eq!(st.reading.unwrap().0, Err(SensorFault::ReadError));
+    }
+
     /// D: each reference is averaged over its fresh measurements; one
     /// older than `ref_max_age` no longer counts, and none at all means no
     /// calibration.
@@ -514,7 +552,13 @@ mod tests {
         sensor_window(&mut st, &clean_window(&cfg, 1385.1 + 50.0), &cfg);
         assert!((celsius(&st) - 100.0).abs() < 0.05, "{}", celsius(&st));
         // Only old measurements left on that reference: no calibration.
+        // A glitch, so the good reading is held at first, then reported.
         st.refs[1].retain(|&(_, at)| at == old);
+        let good = st.reading.unwrap().0;
+        sensor_window(&mut st, &clean_window(&cfg, 1385.1 + 50.0), &cfg);
+        assert_eq!(st.reading.unwrap().0, good);
+        assert_eq!(st.stats.selftest_failures, 1);
+        st.reading = Some((good, old));
         sensor_window(&mut st, &clean_window(&cfg, 1385.1 + 50.0), &cfg);
         assert_eq!(st.reading.unwrap().0, Err(SensorFault::ReadError));
     }
