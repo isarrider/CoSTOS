@@ -18,10 +18,24 @@
 //! ```
 //!
 //! So S1 gets a fresh reading about every 0.8 s, and each reference is
-//! re-measured every 2.4 s. A sensor window is converted with the
-//! calibration fitted from the three newest reference duties (none older
-//! than 10 s). Switching is break-before-make: never two resistors in the
-//! divider at once.
+//! re-measured every 2.4 s. Switching is break-before-make: never two
+//! resistors in the divider at once.
+//!
+//! **Averaging** (ARCHITECTURE 5.1, measured with `costos-pt1000`'s
+//! `s1_noise_split` example): the noise of a reading comes about half from
+//! the sensor window and half from the calibration, since the references
+//! are timed with the same interrupt jitter. So both are averaged:
+//!
+//! | What | Averaged over | Extra delay | Why that's harmless |
+//! |---|---|---|---|
+//! | the sensor's resistance (A) | the last 2 good sensor windows | ≈ 0.4 s | the collector moves a few K per minute at most |
+//! | each reference's duty (D) | its last 4 measurements, none older than 10 s | ≈ 3.5 s on average | it only follows the board's temperature drift (minutes) |
+//!
+//! At 20 µs jitter that takes σ from 0.17 / 0.24 / 0.27 K to 0.10 / 0.14 /
+//! 0.17 K at 25 / 100 / 200 °C; more references or windows gain little.
+//! A failed window empties its average: the first reading after a fault
+//! is a single window again, and a fault itself is never averaged away
+//! (it is reported from the window that saw it).
 //!
 //! **Faults** come from `costos_pt1000::measure` (stuck high or above the
 //! range: open; stuck low or below: short; too few periods, interference,
@@ -34,6 +48,7 @@
 //! first sign of a loaded system), the fitted saturation voltage (a slow
 //! drift is temperature, a jump is a fault), the sensor's resistance.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -70,6 +85,10 @@ pub struct S1Config {
     pub divider: Divider,
     /// The references, Ω, in select order 1..=3.
     pub refs: [f64; 3],
+    /// Good sensor windows averaged per reading (1 = none).
+    pub sensor_avg: usize,
+    /// Measurements averaged per reference (1 = none).
+    pub ref_avg: usize,
 }
 
 impl S1Config {
@@ -83,6 +102,8 @@ impl S1Config {
         network: RampNetwork::REV_D,
         divider: Divider::REV_D,
         refs: [1000.0, 1500.0, 2000.0],
+        sensor_avg: 2,
+        ref_avg: 4,
     };
 }
 
@@ -99,7 +120,8 @@ pub struct S1Stats {
     pub periods_rejected: u64,
     /// The newest calibration's saturation voltage (fraction of the rail).
     pub v_sat: Option<f64>,
-    /// The newest sensor resistance (without the 50 Ω), Ω.
+    /// The newest sensor resistance (without the 50 Ω, averaged like the
+    /// reading), Ω.
     pub ohms: Option<f64>,
     /// Calibrations that failed the self-test.
     pub selftest_failures: u64,
@@ -123,8 +145,28 @@ impl S1Stats {
 #[derive(Default)]
 struct State {
     reading: Option<(Reading, Instant)>,
-    refs: [Option<(f64, Instant)>; 3],
+    /// Per reference: its newest duties with their time, oldest first, at
+    /// most `ref_avg`.
+    refs: [VecDeque<(f64, Instant)>; 3],
+    /// The newest good sensor resistances, oldest first, at most
+    /// `sensor_avg`.
+    sensor: VecDeque<f64>,
     stats: S1Stats,
+}
+
+/// Appends and keeps at most `n` (at least 1).
+fn push_capped<T>(q: &mut VecDeque<T>, v: T, n: usize) {
+    q.push_back(v);
+    while q.len() > n.max(1) {
+        q.pop_front();
+    }
+}
+
+/// The mean of the values (`None` if there are none).
+#[allow(clippy::cast_precision_loss)]
+fn mean(v: impl Iterator<Item = f64>) -> Option<f64> {
+    let (sum, n) = v.fold((0.0, 0_usize), |(s, n), x| (s + x, n.saturating_add(1)));
+    (n > 0).then(|| sum / n as f64)
 }
 
 fn lock(s: &Mutex<State>) -> MutexGuard<'_, State> {
@@ -235,12 +277,15 @@ fn run(mut lines: S1Lines, cfg: &S1Config, state: &Mutex<State>, stop: &AtomicBo
         match cap {
             Err(_) if which == SENSOR => {
                 s.reading = Some((Err(SensorFault::ReadError), Instant::now()));
+                s.sensor.clear();
                 s.stats.windows = s.stats.windows.saturating_add(1);
                 s.stats.failed = s.stats.failed.saturating_add(1);
             }
             Err(_) => {
+                // A reference that can't be read isn't averaged over: no
+                // calibration until it is measured again.
                 if let Some(r) = s.refs.get_mut(which.saturating_sub(1)) {
-                    *r = None;
+                    r.clear();
                 }
             }
             Ok(cap) if which == SENSOR => sensor_window(&mut s, &cap, cfg),
@@ -252,7 +297,10 @@ fn run(mut lines: S1Lines, cfg: &S1Config, state: &Mutex<State>, stop: &AtomicBo
                         s.stats.periods_rejected.saturating_add(d.rejected as u64);
                 }
                 if let Some(r) = s.refs.get_mut(which.saturating_sub(1)) {
-                    *r = duty.map(|d| (d.high_fraction, Instant::now()));
+                    match duty {
+                        Some(d) => push_capped(r, (d.high_fraction, Instant::now()), cfg.ref_avg),
+                        None => r.clear(),
+                    }
                 }
             }
         }
@@ -264,15 +312,18 @@ fn run(mut lines: S1Lines, cfg: &S1Config, state: &Mutex<State>, stop: &AtomicBo
     lines
 }
 
-/// The calibration from the newest reference duties, if all three are
-/// fresh enough.
+/// The calibration from each reference's averaged duty (only
+/// measurements younger than `ref_max_age`; all three must have one).
 fn calibration(s: &State, cfg: &S1Config) -> Result<Calibration, SensorFault> {
     let mut refs = Vec::with_capacity(3);
-    for (r, ohms) in s.refs.iter().zip(cfg.refs) {
-        match r {
-            Some((duty, at)) if at.elapsed() <= cfg.ref_max_age => refs.push((ohms, *duty)),
-            _ => return Err(SensorFault::ReadError),
-        }
+    for (q, ohms) in s.refs.iter().zip(cfg.refs) {
+        let duty = mean(
+            q.iter()
+                .filter(|(_, at)| at.elapsed() <= cfg.ref_max_age)
+                .map(|&(d, _)| d),
+        )
+        .ok_or(SensorFault::ReadError)?;
+        refs.push((ohms, duty));
     }
     Calibration::fit(&cfg.network, cfg.divider, &refs).map_err(|_| SensorFault::ReadError)
 }
@@ -305,12 +356,17 @@ fn sensor_window(s: &mut State, cap: &crate::io::Capture, cfg: &S1Config) {
             ConvertError::BelowRange => SensorFault::ShortCircuit,
             ConvertError::SelfTest => SensorFault::ReadError,
         })?;
+        // Average with the previous good window(s) (A).
+        push_capped(&mut s.sensor, ohms, cfg.sensor_avg);
+        let ohms = mean(s.sensor.iter().copied()).unwrap_or(ohms);
         s.stats.ohms = Some(ohms);
         #[allow(clippy::cast_possible_truncation)]
         Celsius::new(cvd::temperature(ohms) as f32).ok_or(SensorFault::ReadError)
     })();
     if result.is_err() {
         s.stats.failed = s.stats.failed.saturating_add(1);
+        // The next good window starts a new average.
+        s.sensor.clear();
     }
     s.reading = Some((result, Instant::now()));
 }
@@ -377,6 +433,105 @@ mod tests {
             });
             assert!(r.is_ok(), "{t}: {r:?}");
         }
+    }
+
+    /// A jitter-free window on a path of `ohms` (sensor: + 50 Ω).
+    fn clean_window(cfg: &S1Config, path_ohms: f64) -> crate::io::Capture {
+        use costos_pt1000::edges::synth;
+        use costos_pt1000::ramp::Ramp;
+        let hf = Ramp::new(&cfg.network, 0.035).high_fraction(cfg.divider.sense(path_ohms));
+        let edges = synth::edges(hf, 0.0138, 25, 0.0, 0.0, &mut synth::Noise::new(1));
+        let level_high = edges.last().is_some_and(|e| e.rising);
+        crate::io::Capture { edges, level_high }
+    }
+
+    /// A state with exact, fresh reference duties.
+    fn calibrated(cfg: &S1Config) -> State {
+        let mut st = State::default();
+        for (q, ohms) in st.refs.iter_mut().zip(cfg.refs) {
+            let cap = clean_window(cfg, ohms);
+            let d = edges::decode(&cap.edges, &cfg.edge).unwrap();
+            q.push_back((d.high_fraction, Instant::now()));
+        }
+        st
+    }
+
+    fn celsius(st: &State) -> f32 {
+        st.reading.unwrap().0.unwrap().get()
+    }
+
+    #[test]
+    fn helpers() {
+        let mut q = VecDeque::new();
+        for v in 1..=5 {
+            push_capped(&mut q, v, 2);
+        }
+        assert_eq!(q, [4, 5]);
+        push_capped(&mut q, 6, 0);
+        assert_eq!(q, [6], "at least one is kept");
+        assert_eq!(mean([1.0, 2.0, 6.0].into_iter()), Some(3.0));
+        assert_eq!(mean(std::iter::empty()), None);
+    }
+
+    /// A: two sensor windows are averaged; a fault empties the average, so
+    /// the first reading after it is not mixed with the one before.
+    #[test]
+    fn sensor_average_and_reset_after_a_fault() {
+        let cfg = S1Config::REV_B;
+        let mut st = calibrated(&cfg);
+        let t = |ohms: f64| cvd::temperature(ohms) as f32;
+        sensor_window(&mut st, &clean_window(&cfg, 1100.0 + 50.0), &cfg);
+        assert!((celsius(&st) - t(1100.0)).abs() < 0.05, "{}", celsius(&st));
+        sensor_window(&mut st, &clean_window(&cfg, 1385.1 + 50.0), &cfg);
+        let mixed = t((1100.0 + 1385.1) / 2.0);
+        assert!(
+            (celsius(&st) - mixed).abs() < 0.05,
+            "{} vs {mixed}",
+            celsius(&st)
+        );
+        // Open: a fault from that window, not an average.
+        let open = crate::io::Capture {
+            edges: Vec::new(),
+            level_high: true,
+        };
+        sensor_window(&mut st, &open, &cfg);
+        assert_eq!(st.reading.unwrap().0, Err(SensorFault::OpenCircuit));
+        assert!(st.sensor.is_empty());
+        sensor_window(&mut st, &clean_window(&cfg, 1385.1 + 50.0), &cfg);
+        assert!((celsius(&st) - 100.0).abs() < 0.05, "{}", celsius(&st));
+    }
+
+    /// D: each reference is averaged over its fresh measurements; one
+    /// older than `ref_max_age` no longer counts, and none at all means no
+    /// calibration.
+    #[test]
+    fn reference_average_drops_old_measurements() {
+        let cfg = S1Config::REV_B;
+        let mut st = calibrated(&cfg);
+        let old = Instant::now().checked_sub(Duration::from_secs(20)).unwrap();
+        // A badly wrong but old duty on the 1.5 kΩ reference: ignored.
+        st.refs[1].push_front((0.9, old));
+        sensor_window(&mut st, &clean_window(&cfg, 1385.1 + 50.0), &cfg);
+        assert!((celsius(&st) - 100.0).abs() < 0.05, "{}", celsius(&st));
+        // Only old measurements left on that reference: no calibration.
+        st.refs[1].retain(|&(_, at)| at == old);
+        sensor_window(&mut st, &clean_window(&cfg, 1385.1 + 50.0), &cfg);
+        assert_eq!(st.reading.unwrap().0, Err(SensorFault::ReadError));
+    }
+
+    /// A real step on the simulated HAT: the reading follows within a few
+    /// sensor windows despite the averaging.
+    #[test]
+    fn follows_a_step() {
+        let (hat, lines) = SimHat::new(SimParams {
+            realtime: false,
+            ..SimParams::default()
+        });
+        let s1 = S1::start(lines.s1, fast_cfg()).unwrap();
+        let near = |t: f32| move |r: &Reading| r.is_ok_and(|c| (c.get() - t).abs() < 0.5);
+        assert!(near(25.68)(&wait_for(&s1, near(25.68))));
+        hat.set_s1_ohms(1385.1);
+        assert!(near(100.0)(&wait_for(&s1, near(100.0))));
     }
 
     /// Open and shorted sensor are faults, never a temperature.
