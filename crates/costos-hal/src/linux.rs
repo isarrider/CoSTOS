@@ -1,0 +1,449 @@
+//! The real HAT on a Raspberry Pi (Linux).
+//!
+//! | Part | Through | Why |
+//! |---|---|---|
+//! | GPIO lines | the GPIO character device (`gpiocdev`, uAPI v2), lines found by their names `GPIOn` | works the same on the Pi 3/4 (`gpiochip0`) and the Pi 5 (RP1); the deprecated sysfs GPIO interface isn't used |
+//! | Edge timestamps | kernel timestamps (`CLOCK_MONOTONIC`, taken in the interrupt) | the S1 decoder needs the edge's time, not the time the program got round to reading it |
+//! | PWM | `/sys/class/pwm/pwmchipN/pwmM` | the hardware PWM keeps running between control seconds; needs the `pwm` overlay (HAT-1wire 6) |
+//! | 1-Wire | the kernel's `w1-gpio` + `w1_therm` in `/sys/bus/w1/devices`, with the bulk conversion (`therm_bulk_read`) | two buses converted at once in 750 ms; the kernel handles timing, CRC and retries |
+//!
+//! Everything here needs the user to be allowed to use the GPIO chip and
+//! the PWM (group `gpio` on Raspberry Pi OS; in Docker the devices and
+//! `/sys` passed through, ARCHITECTURE 9).
+
+use std::fs;
+use std::io::{self, ErrorKind};
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use costos_core::Duty;
+use costos_pt1000::edges::Edge;
+use gpiocdev::Request;
+use gpiocdev::line::{EdgeDetection, EdgeKind, EventClock, Offset, Value};
+
+use crate::io::{
+    Capture, EdgeInput, HatLines, Input, OneWire, OneWireError, Output, PwmOut, S1Lines,
+};
+use crate::pins;
+
+/// Name the lines are requested under (shown by `gpioinfo`).
+const CONSUMER: &str = "costos";
+
+/// Where the PWM and the 1-Wire buses are.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinuxConfig {
+    /// The PWM chip directory, e.g. `/sys/class/pwm/pwmchip0`.
+    pub pwm_chip: PathBuf,
+    /// The channel on it carrying GPIO 18 (Pi 3/4: 0; Pi 5 RP1: 2).
+    pub pwm_channel: u32,
+    /// The 1-Wire devices directory (`/sys/bus/w1/devices`).
+    pub w1_devices: PathBuf,
+}
+
+impl LinuxConfig {
+    /// Finds the PWM for GPIO 18 on this Pi: on a Pi 5 the RP1 PWM (the
+    /// chip with 4 channels, channel 2), otherwise `pwmchip0` channel 0.
+    pub fn detect() -> io::Result<Self> {
+        let model = fs::read_to_string("/proc/device-tree/model").unwrap_or_default();
+        let (pwm_chip, pwm_channel) = if model.contains("Raspberry Pi 5") {
+            (find_pwm_chip(Path::new("/sys/class/pwm"), 4)?, 2)
+        } else {
+            (PathBuf::from("/sys/class/pwm/pwmchip0"), 0)
+        };
+        Ok(Self {
+            pwm_chip,
+            pwm_channel,
+            w1_devices: PathBuf::from("/sys/bus/w1/devices"),
+        })
+    }
+}
+
+/// The first `pwmchipN` under `class` with `npwm` channels.
+fn find_pwm_chip(class: &Path, npwm: u32) -> io::Result<PathBuf> {
+    let mut chips: Vec<PathBuf> = fs::read_dir(class)?
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("pwmchip"))
+        })
+        .collect();
+    chips.sort();
+    chips
+        .into_iter()
+        .find(|p| {
+            fs::read_to_string(p.join("npwm"))
+                .ok()
+                .and_then(|s| s.trim().parse::<u32>().ok())
+                == Some(npwm)
+        })
+        .ok_or_else(|| {
+            io::Error::new(
+                ErrorKind::NotFound,
+                format!(
+                    "no PWM chip with {npwm} channels in {} (is the pwm overlay enabled? HAT-1wire 6)",
+                    class.display()
+                ),
+            )
+        })
+}
+
+/// Opens every line of the HAT.
+pub fn open(cfg: &LinuxConfig) -> io::Result<HatLines> {
+    let out = |g: u32| -> io::Result<Box<dyn Output>> { Ok(Box::new(GpioOut::open(g)?)) };
+    Ok(HatLines {
+        s1: S1Lines {
+            select: [
+                out(pins::PT_SEL)?,
+                out(pins::REF_LO_SEL)?,
+                out(pins::REF_MID_SEL)?,
+                out(pins::REF_HI_SEL)?,
+            ],
+            duty: Box::new(GpioEdges::open(pins::DUTY_IN)?),
+        },
+        heartbeat: out(pins::WD_HB)?,
+        wd_readback: Box::new(GpioIn::open(pins::WD_RB)?),
+        pwm: Box::new(SysfsPwm::open(&cfg.pwm_chip, cfg.pwm_channel)?),
+        pwm_readback: Box::new(GpioEdges::open(pins::RB1)?),
+        relay: out(pins::REL1)?,
+        onewire: Box::new(SysfsOneWire::new(&cfg.w1_devices)),
+    })
+}
+
+fn gpio_err(gpio: u32, e: impl std::fmt::Display) -> io::Error {
+    io::Error::other(format!("GPIO {gpio}: {e}"))
+}
+
+fn find(gpio: u32) -> io::Result<gpiocdev::FoundLine> {
+    gpiocdev::find_named_line(&pins::line_name(gpio)).ok_or_else(|| {
+        io::Error::new(
+            ErrorKind::NotFound,
+            format!(
+                "line GPIO{gpio} not found: not a Raspberry Pi, or no access to /dev/gpiochip*"
+            ),
+        )
+    })
+}
+
+/// An output line.
+struct GpioOut {
+    req: Request,
+    offset: Offset,
+    gpio: u32,
+}
+
+impl GpioOut {
+    fn open(gpio: u32) -> io::Result<Self> {
+        let line = find(gpio)?;
+        let req = Request::builder()
+            .with_found_line(&line)
+            .with_consumer(CONSUMER)
+            // Start low: every output of the HAT is "off" when low.
+            .as_output(Value::Inactive)
+            .request()
+            .map_err(|e| gpio_err(gpio, e))?;
+        Ok(Self {
+            req,
+            offset: line.info.offset,
+            gpio,
+        })
+    }
+}
+
+impl Output for GpioOut {
+    fn set(&mut self, high: bool) -> io::Result<()> {
+        let v = if high { Value::Active } else { Value::Inactive };
+        self.req
+            .set_value(self.offset, v)
+            .map(|_| ())
+            .map_err(|e| gpio_err(self.gpio, e))
+    }
+}
+
+/// An input line.
+struct GpioIn {
+    req: Request,
+    offset: Offset,
+    gpio: u32,
+}
+
+impl GpioIn {
+    fn open(gpio: u32) -> io::Result<Self> {
+        let line = find(gpio)?;
+        let req = Request::builder()
+            .with_found_line(&line)
+            .with_consumer(CONSUMER)
+            .as_input()
+            .request()
+            .map_err(|e| gpio_err(gpio, e))?;
+        Ok(Self {
+            req,
+            offset: line.info.offset,
+            gpio,
+        })
+    }
+}
+
+impl Input for GpioIn {
+    fn get(&mut self) -> io::Result<bool> {
+        self.req
+            .value(self.offset)
+            .map(|v| v == Value::Active)
+            .map_err(|e| gpio_err(self.gpio, e))
+    }
+}
+
+/// An input with edge events and kernel timestamps.
+struct GpioEdges {
+    req: Request,
+    offset: Offset,
+    gpio: u32,
+}
+
+impl GpioEdges {
+    fn open(gpio: u32) -> io::Result<Self> {
+        let line = find(gpio)?;
+        let req = Request::builder()
+            .with_found_line(&line)
+            .with_consumer(CONSUMER)
+            .as_input()
+            .with_edge_detection(EdgeDetection::BothEdges)
+            .with_event_clock(EventClock::Monotonic)
+            .request()
+            .map_err(|e| gpio_err(gpio, e))?;
+        Ok(Self {
+            req,
+            offset: line.info.offset,
+            gpio,
+        })
+    }
+}
+
+impl EdgeInput for GpioEdges {
+    fn capture(&mut self, window: Duration) -> io::Result<Capture> {
+        let err = |e| gpio_err(self.gpio, e);
+        // Edges queued before the window belong to the previous selection.
+        while self.req.has_edge_event().map_err(err)? {
+            self.req.read_edge_event().map_err(err)?;
+        }
+        let mut edges = Vec::with_capacity(128);
+        let t0 = Instant::now();
+        loop {
+            let left = window.saturating_sub(t0.elapsed());
+            if left.is_zero() {
+                break;
+            }
+            if self.req.wait_edge_event(left).map_err(err)? {
+                let ev = self.req.read_edge_event().map_err(err)?;
+                edges.push(Edge {
+                    t_ns: ev.timestamp_ns,
+                    rising: ev.kind == EdgeKind::Rising,
+                });
+            }
+        }
+        let level_high = self.req.value(self.offset).map_err(err)? == Value::Active;
+        Ok(Capture { edges, level_high })
+    }
+}
+
+/// Hardware PWM through sysfs.
+struct SysfsPwm {
+    dir: PathBuf,
+    period_ns: u64,
+    enabled: bool,
+}
+
+fn write(path: &Path, value: &str) -> io::Result<()> {
+    fs::write(path, value).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))
+}
+
+impl SysfsPwm {
+    /// Exports the channel if needed and waits for udev to make it usable.
+    fn open(chip: &Path, channel: u32) -> io::Result<Self> {
+        let dir = chip.join(format!("pwm{channel}"));
+        if !dir.exists() {
+            write(&chip.join("export"), &channel.to_string())?;
+        }
+        let t0 = Instant::now();
+        while !dir.join("enable").exists() && t0.elapsed() < Duration::from_secs(2) {
+            thread::sleep(Duration::from_millis(20));
+        }
+        let period_ns = fs::read_to_string(dir.join("period"))
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+            .unwrap_or(0);
+        Ok(Self {
+            dir,
+            period_ns,
+            enabled: false,
+        })
+    }
+}
+
+impl PwmOut for SysfsPwm {
+    fn set(&mut self, freq_hz: u32, duty: Duty) -> io::Result<()> {
+        let period = 1_000_000_000_u64
+            .checked_div(u64::from(freq_hz))
+            .ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "PWM frequency 0"))?;
+        if period != self.period_ns {
+            // The duty must never exceed the period: zero it first.
+            write(&self.dir.join("duty_cycle"), "0")?;
+            write(&self.dir.join("period"), &period.to_string())?;
+            self.period_ns = period;
+        }
+        let on = period.saturating_mul(u64::from(duty.percent())) / 100;
+        write(&self.dir.join("duty_cycle"), &on.to_string())?;
+        if !self.enabled {
+            write(&self.dir.join("enable"), "1")?;
+            self.enabled = true;
+        }
+        Ok(())
+    }
+}
+
+/// The kernel's 1-Wire buses.
+struct SysfsOneWire {
+    base: PathBuf,
+}
+
+/// Family codes of the temperature sensors `w1_therm` handles.
+const THERM_FAMILIES: [&str; 5] = ["10", "22", "28", "3b", "42"];
+
+impl SysfsOneWire {
+    fn new(base: &Path) -> Self {
+        Self {
+            base: base.to_path_buf(),
+        }
+    }
+
+    fn entries(&self) -> io::Result<Vec<String>> {
+        let mut v: Vec<String> = fs::read_dir(&self.base)?
+            .filter_map(Result::ok)
+            .filter_map(|e| e.file_name().into_string().ok())
+            .collect();
+        v.sort();
+        Ok(v)
+    }
+}
+
+impl OneWire for SysfsOneWire {
+    fn devices(&mut self) -> io::Result<Vec<String>> {
+        Ok(self
+            .entries()?
+            .into_iter()
+            .filter(|n| {
+                crate::onewire::is_rom_id(n)
+                    && n.get(..2)
+                        .is_some_and(|f| THERM_FAMILIES.contains(&f.to_ascii_lowercase().as_str()))
+            })
+            .collect())
+    }
+
+    fn start_conversion(&mut self) -> io::Result<bool> {
+        let masters: Vec<PathBuf> = self
+            .entries()?
+            .into_iter()
+            .filter(|n| n.starts_with("w1_bus_master"))
+            .map(|n| self.base.join(n).join("therm_bulk_read"))
+            .filter(|p| p.exists())
+            .collect();
+        if masters.is_empty() {
+            return Ok(false);
+        }
+        for m in &masters {
+            write(m, "trigger\n")?;
+        }
+        Ok(true)
+    }
+
+    fn read_millicelsius(&mut self, rom: &str) -> Result<i32, OneWireError> {
+        match fs::read_to_string(self.base.join(rom).join("temperature")) {
+            Ok(s) => s
+                .trim()
+                .parse()
+                .map_err(|_| OneWireError::Io(format!("unreadable value {s:?}"))),
+            Err(e) if e.kind() == ErrorKind::NotFound => Err(OneWireError::Missing),
+            Err(e) => Err(OneWireError::Io(e.to_string())),
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("costos-hal-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// The w1 sysfs layout: devices listed, bulk trigger written to every
+    /// bus master, values and missing sensors.
+    #[test]
+    fn onewire_sysfs() {
+        let base = tmp("w1");
+        for m in ["w1_bus_master1", "w1_bus_master2"] {
+            fs::create_dir_all(base.join(m)).unwrap();
+            fs::write(base.join(m).join("therm_bulk_read"), "").unwrap();
+        }
+        fs::create_dir_all(base.join("28-0123456789ab")).unwrap();
+        fs::write(base.join("28-0123456789ab/temperature"), "45250\n").unwrap();
+        fs::create_dir_all(base.join("00-notasensor00")).unwrap();
+        let mut w1 = SysfsOneWire::new(&base);
+        assert_eq!(w1.devices().unwrap(), vec!["28-0123456789ab"]);
+        assert!(w1.start_conversion().unwrap());
+        assert_eq!(
+            fs::read_to_string(base.join("w1_bus_master2/therm_bulk_read")).unwrap(),
+            "trigger\n"
+        );
+        assert_eq!(w1.read_millicelsius("28-0123456789ab"), Ok(45_250));
+        assert_eq!(
+            w1.read_millicelsius("28-aaaaaaaaaaaa"),
+            Err(OneWireError::Missing)
+        );
+        // Without bulk support: no trigger, every read converts itself.
+        fs::remove_file(base.join("w1_bus_master1/therm_bulk_read")).unwrap();
+        fs::remove_file(base.join("w1_bus_master2/therm_bulk_read")).unwrap();
+        assert!(!w1.start_conversion().unwrap());
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// The PWM sysfs layout: export, period, duty, enable, in the order the
+    /// kernel needs (duty never above the period).
+    #[test]
+    fn pwm_sysfs() {
+        let chip = tmp("pwm");
+        let ch = chip.join("pwm2");
+        fs::create_dir_all(&ch).unwrap();
+        for f in ["enable", "period", "duty_cycle"] {
+            fs::write(ch.join(f), "0").unwrap();
+        }
+        let mut pwm = SysfsPwm::open(&chip, 2).unwrap();
+        pwm.set(500, Duty::new(30).unwrap()).unwrap();
+        let rd = |f: &str| fs::read_to_string(ch.join(f)).unwrap();
+        assert_eq!(rd("period"), "2000000");
+        assert_eq!(rd("duty_cycle"), "600000");
+        assert_eq!(rd("enable"), "1");
+        pwm.set(500, Duty::FULL).unwrap();
+        assert_eq!(rd("duty_cycle"), "2000000");
+        assert!(pwm.set(0, Duty::OFF).is_err());
+        fs::remove_dir_all(&chip).unwrap();
+    }
+
+    #[test]
+    fn finds_the_pi5_pwm_chip() {
+        let class = tmp("pwmclass");
+        for (n, npwm) in [("pwmchip0", "2"), ("pwmchip2", "4")] {
+            fs::create_dir_all(class.join(n)).unwrap();
+            fs::write(class.join(n).join("npwm"), npwm).unwrap();
+        }
+        assert_eq!(find_pwm_chip(&class, 4).unwrap(), class.join("pwmchip2"));
+        assert!(find_pwm_chip(&class, 8).is_err());
+        fs::remove_dir_all(&class).unwrap();
+    }
+}

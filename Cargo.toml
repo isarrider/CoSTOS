@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/costos-core", "crates/costos-safety", "crates/costos-replay", "crates/costos-sim", "crates/costos-cycle", "crates/costos-config", "crates/costosd", "crates/costos-pt1000", "crates/costos-web"]
+members = ["crates/costos-core", "crates/costos-safety", "crates/costos-replay", "crates/costos-sim", "crates/costos-cycle", "crates/costos-config", "crates/costosd", "crates/costos-pt1000", "crates/costos-web", "crates/costos-hal"]
 
 [workspace.package]
 version = "0.1.0"
@@ -17,6 +17,7 @@ costos-config = { path = "crates/costos-config" }
 costos-sim = { path = "crates/costos-sim" }
 costos-pt1000 = { path = "crates/costos-pt1000" }
 costos-web = { path = "crates/costos-web" }
+costos-hal = { path = "crates/costos-hal" }
 proptest = { version = "1", default-features = false, features = ["std"] }
 
 [workspace.lints.rust]

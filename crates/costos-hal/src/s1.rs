@@ -1,0 +1,425 @@
+//! S1, the collector's Pt1000, through the HAT's discrete front end.
+//!
+//! **How the board measures** (HAT-development 4.2, `costos-pt1000`): a
+//! comparator slices a 72 Hz RC ramp at the divider voltage; the Pi times
+//! the pulses on GPIO 22. Four MOSFETs decide what sits in the divider:
+//! the sensor or one of three references (1.0, 1.5, 2.0 kΩ, 0.1 %).
+//! Measuring the references the same way as the sensor calibrates out
+//! everything the circuit adds (tolerances, temperature drift, the
+//! comparator's saturation voltage).
+//!
+//! **What this thread does**, forever, one window after another:
+//!
+//! ```text
+//!   start:  1.0 kΩ → 1.5 kΩ → 2.0 kΩ                (first calibration)
+//!   loop:   S1 → 1.0 kΩ → S1 → 1.5 kΩ → S1 → 2.0 kΩ → …
+//!   each window: all selects off → the one on → settle 30 ms →
+//!                edges for 0.35 s (≈ 25 periods) → decode
+//! ```
+//!
+//! So S1 gets a fresh reading about every 0.8 s, and each reference is
+//! re-measured every 2.4 s. A sensor window is converted with the
+//! calibration fitted from the three newest reference duties (none older
+//! than 10 s). Switching is break-before-make: never two resistors in the
+//! divider at once.
+//!
+//! **Faults** come from `costos_pt1000::measure` (stuck high or above the
+//! range: open; stuck low or below: short; too few periods, interference,
+//! failed self-test: read error). A reading older than `stale_after` (the
+//! thread hangs, a window keeps failing) is reported as
+//! [`SensorFault::Stale`].
+//!
+//! The statistics ([`S1Stats`]) are what the bring-up tool and the
+//! metrics show: periods used and rejected (a rising rejection rate is the
+//! first sign of a loaded system), the fitted saturation voltage (a slow
+//! drift is temperature, a jump is a fault), the sensor's resistance.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use costos_core::{Celsius, Reading, SensorFault};
+use costos_pt1000::cvd;
+use costos_pt1000::edges::{self, EdgeConfig, EdgeError};
+use costos_pt1000::ramp::{Calibration, ConvertError, Divider, RampNetwork};
+
+use crate::io::S1Lines;
+
+/// Index of the sensor in the select lines (then 1.0, 1.5, 2.0 kΩ).
+const SENSOR: usize = 0;
+
+/// Settings of the S1 measurement.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct S1Config {
+    /// Edge window per measurement (72 Hz: 0.35 s ≈ 25 periods; the
+    /// decoder needs 20).
+    pub window: Duration,
+    /// Wait after switching before the window (the board settles in well
+    /// under 5 ms; Gemini planned 28 ms).
+    pub settle: Duration,
+    /// A reading older than this is stale.
+    pub stale_after: Duration,
+    /// A reference duty older than this isn't used for calibration.
+    pub ref_max_age: Duration,
+    /// The decoder's settings.
+    pub edge: EdgeConfig,
+    /// The ramp network (the board's values).
+    pub network: RampNetwork,
+    /// The divider (4 × 1.00 kΩ top, 50 Ω in series with the sensor).
+    pub divider: Divider,
+    /// The references, Ω, in select order 1..=3.
+    pub refs: [f64; 3],
+}
+
+impl S1Config {
+    /// The ordered board (`CoSTOS_HAT_RevB`, Rev D front end).
+    pub const REV_B: Self = Self {
+        window: Duration::from_millis(350),
+        settle: Duration::from_millis(30),
+        stale_after: Duration::from_secs(3),
+        ref_max_age: Duration::from_secs(10),
+        edge: EdgeConfig::REV_D,
+        network: RampNetwork::REV_D,
+        divider: Divider::REV_D,
+        refs: [1000.0, 1500.0, 2000.0],
+    };
+}
+
+/// What the measurement has seen so far.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct S1Stats {
+    /// Sensor windows measured.
+    pub windows: u64,
+    /// Windows that gave no reading (any fault).
+    pub failed: u64,
+    /// Periods used, all windows.
+    pub periods_used: u64,
+    /// Periods rejected as late interrupts, all windows.
+    pub periods_rejected: u64,
+    /// The newest calibration's saturation voltage (fraction of the rail).
+    pub v_sat: Option<f64>,
+    /// The newest sensor resistance (without the 50 Ω), Ω.
+    pub ohms: Option<f64>,
+    /// Calibrations that failed the self-test.
+    pub selftest_failures: u64,
+}
+
+impl S1Stats {
+    /// Rejected share of all periods (0 … 1).
+    #[must_use]
+    pub fn rejected_share(&self) -> f64 {
+        let all = self.periods_used.saturating_add(self.periods_rejected);
+        if all == 0 {
+            0.0
+        } else {
+            #[allow(clippy::cast_precision_loss)]
+            let r = self.periods_rejected as f64 / all as f64;
+            r
+        }
+    }
+}
+
+#[derive(Default)]
+struct State {
+    reading: Option<(Reading, Instant)>,
+    refs: [Option<(f64, Instant)>; 3],
+    stats: S1Stats,
+}
+
+fn lock(s: &Mutex<State>) -> MutexGuard<'_, State> {
+    s.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The running S1 measurement. Dropping it stops the thread and switches
+/// every select off.
+pub struct S1 {
+    state: Arc<Mutex<State>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<S1Lines>>,
+    stale_after: Duration,
+}
+
+impl S1 {
+    /// Starts the measurement thread on the S1 lines.
+    pub fn start(lines: S1Lines, cfg: S1Config) -> std::io::Result<Self> {
+        let state = Arc::new(Mutex::new(State::default()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread = {
+            let (state, stop) = (Arc::clone(&state), Arc::clone(&stop));
+            thread::Builder::new()
+                .name("costos-s1".into())
+                .spawn(move || run(lines, &cfg, &state, &stop))?
+        };
+        Ok(Self {
+            state,
+            stop,
+            thread: Some(thread),
+            stale_after: cfg.stale_after,
+        })
+    }
+
+    /// The newest reading, or [`SensorFault::Stale`] if there is none
+    /// younger than `stale_after` (also before the first one).
+    pub fn reading(&self) -> Reading {
+        match lock(&self.state).reading {
+            Some((r, at)) if at.elapsed() <= self.stale_after => r,
+            _ => Err(SensorFault::Stale),
+        }
+    }
+
+    /// The statistics so far.
+    #[must_use]
+    pub fn stats(&self) -> S1Stats {
+        lock(&self.state).stats
+    }
+
+    /// Stops the thread and hands the lines back (selects off).
+    pub fn stop(mut self) -> Option<S1Lines> {
+        self.stop_thread()
+    }
+
+    fn stop_thread(&mut self) -> Option<S1Lines> {
+        self.stop.store(true, Ordering::Relaxed);
+        self.thread.take().and_then(|t| t.join().ok())
+    }
+}
+
+impl Drop for S1 {
+    fn drop(&mut self) {
+        let _ = self.stop_thread();
+    }
+}
+
+/// Selects exactly one resistor: all off first (break before make).
+fn select(lines: &mut S1Lines, which: usize) -> std::io::Result<()> {
+    for line in &mut lines.select {
+        line.set(false)?;
+    }
+    if let Some(line) = lines.select.get_mut(which) {
+        line.set(true)?;
+    }
+    Ok(())
+}
+
+/// One window on `which`: the captured edges and level.
+fn window(
+    lines: &mut S1Lines,
+    which: usize,
+    cfg: &S1Config,
+) -> std::io::Result<crate::io::Capture> {
+    select(lines, which)?;
+    thread::sleep(cfg.settle);
+    lines.duty.capture(cfg.window)
+}
+
+fn run(mut lines: S1Lines, cfg: &S1Config, state: &Mutex<State>, stop: &AtomicBool) -> S1Lines {
+    // First the three references, then sensor and one reference in turn.
+    let mut steps: Vec<usize> = vec![1, 2, 3];
+    let cycle = [SENSOR, 1, SENSOR, 2, SENSOR, 3];
+    let mut k = 0_usize;
+    while !stop.load(Ordering::Relaxed) {
+        let which = if let Some(first) = steps.pop() {
+            // `pop` takes them from the back: 3, 2, 1; order doesn't matter.
+            first
+        } else {
+            let w = cycle
+                .get(k.checked_rem(cycle.len()).unwrap_or(0))
+                .copied()
+                .unwrap_or(SENSOR);
+            k = k.wrapping_add(1);
+            w
+        };
+        let cap = window(&mut lines, which, cfg);
+        let mut s = lock(state);
+        match cap {
+            Err(_) if which == SENSOR => {
+                s.reading = Some((Err(SensorFault::ReadError), Instant::now()));
+                s.stats.windows = s.stats.windows.saturating_add(1);
+                s.stats.failed = s.stats.failed.saturating_add(1);
+            }
+            Err(_) => {
+                if let Some(r) = s.refs.get_mut(which.saturating_sub(1)) {
+                    *r = None;
+                }
+            }
+            Ok(cap) if which == SENSOR => sensor_window(&mut s, &cap, cfg),
+            Ok(cap) => {
+                let duty = edges::decode(&cap.edges, &cfg.edge).ok();
+                if let Some(d) = duty {
+                    s.stats.periods_used = s.stats.periods_used.saturating_add(d.used as u64);
+                    s.stats.periods_rejected =
+                        s.stats.periods_rejected.saturating_add(d.rejected as u64);
+                }
+                if let Some(r) = s.refs.get_mut(which.saturating_sub(1)) {
+                    *r = duty.map(|d| (d.high_fraction, Instant::now()));
+                }
+            }
+        }
+    }
+    // Leave the divider open.
+    for line in &mut lines.select {
+        let _ = line.set(false);
+    }
+    lines
+}
+
+/// The calibration from the newest reference duties, if all three are
+/// fresh enough.
+fn calibration(s: &State, cfg: &S1Config) -> Result<Calibration, SensorFault> {
+    let mut refs = Vec::with_capacity(3);
+    for (r, ohms) in s.refs.iter().zip(cfg.refs) {
+        match r {
+            Some((duty, at)) if at.elapsed() <= cfg.ref_max_age => refs.push((ohms, *duty)),
+            _ => return Err(SensorFault::ReadError),
+        }
+    }
+    Calibration::fit(&cfg.network, cfg.divider, &refs).map_err(|_| SensorFault::ReadError)
+}
+
+fn sensor_window(s: &mut State, cap: &crate::io::Capture, cfg: &S1Config) {
+    s.stats.windows = s.stats.windows.saturating_add(1);
+    let result = (|| {
+        let cal = calibration(s, cfg).inspect_err(|_| {
+            s.stats.selftest_failures = s.stats.selftest_failures.saturating_add(1);
+        })?;
+        s.stats.v_sat = Some(cal.v_sat());
+        let duty = match edges::decode(&cap.edges, &cfg.edge) {
+            Ok(d) => d,
+            Err(EdgeError::Stuck) => {
+                return Err(if cap.level_high {
+                    SensorFault::OpenCircuit
+                } else {
+                    SensorFault::ShortCircuit
+                });
+            }
+            Err(EdgeError::TooFew | EdgeError::Noise) => return Err(SensorFault::ReadError),
+        };
+        s.stats.periods_used = s.stats.periods_used.saturating_add(duty.used as u64);
+        s.stats.periods_rejected = s
+            .stats
+            .periods_rejected
+            .saturating_add(duty.rejected as u64);
+        let ohms = cal.sensor_ohms(duty.high_fraction).map_err(|e| match e {
+            ConvertError::AboveRange => SensorFault::OpenCircuit,
+            ConvertError::BelowRange => SensorFault::ShortCircuit,
+            ConvertError::SelfTest => SensorFault::ReadError,
+        })?;
+        s.stats.ohms = Some(ohms);
+        #[allow(clippy::cast_possible_truncation)]
+        Celsius::new(cvd::temperature(ohms) as f32).ok_or(SensorFault::ReadError)
+    })();
+    if result.is_err() {
+        s.stats.failed = s.stats.failed.saturating_add(1);
+    }
+    s.reading = Some((result, Instant::now()));
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::float_cmp)]
+mod tests {
+    use super::*;
+    use crate::sim::{SimHat, SimParams};
+
+    fn wait_for(s1: &S1, pred: impl Fn(&Reading) -> bool) -> Reading {
+        let t0 = Instant::now();
+        loop {
+            let r = s1.reading();
+            if pred(&r) || t0.elapsed() > Duration::from_secs(10) {
+                return r;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn fast_cfg() -> S1Config {
+        S1Config {
+            settle: Duration::ZERO,
+            ..S1Config::REV_B
+        }
+    }
+
+    /// 1100 Ω (25.68 °C), 20 µs jitter, 1 % late interrupts, and the
+    /// comparator's saturation voltage off nominal: within 0.3 K.
+    #[test]
+    fn reads_the_resistor() {
+        let (_hat, lines) = SimHat::new(SimParams {
+            realtime: false,
+            ..SimParams::default()
+        });
+        let s1 = S1::start(lines.s1, fast_cfg()).unwrap();
+        let expect = cvd::temperature(1100.0);
+        let r = wait_for(&s1, Result::is_ok);
+        let c = f64::from(r.unwrap().get());
+        assert!((c - expect).abs() < 0.3, "{c} vs {expect}");
+        let st = s1.stats();
+        assert!(st.v_sat.is_some_and(|v| (v - 0.035).abs() < 0.01), "{st:?}");
+        assert!(st.ohms.is_some_and(|o| (o - 1100.0).abs() < 2.0), "{st:?}");
+    }
+
+    /// The whole range: 0 °C, 60 °C, 150 °C, 250 °C.
+    #[test]
+    fn range() {
+        let (hat, lines) = SimHat::new(SimParams {
+            realtime: false,
+            jitter_s: 5e-6,
+            late_p: 0.0,
+            ..SimParams::default()
+        });
+        let s1 = S1::start(lines.s1, fast_cfg()).unwrap();
+        for t in [0.0, 60.0, 150.0, 250.0] {
+            hat.set_s1_ohms(cvd::resistance(t));
+            // Wait for a reading taken after the change.
+            thread::sleep(Duration::from_millis(30));
+            let r = wait_for(&s1, |r| {
+                r.as_ref()
+                    .is_ok_and(|c| (f64::from(c.get()) - t).abs() < 0.3)
+            });
+            assert!(r.is_ok(), "{t}: {r:?}");
+        }
+    }
+
+    /// Open and shorted sensor are faults, never a temperature.
+    #[test]
+    fn open_and_short() {
+        let (hat, lines) = SimHat::new(SimParams {
+            realtime: false,
+            ..SimParams::default()
+        });
+        let s1 = S1::start(lines.s1, fast_cfg()).unwrap();
+        hat.set_s1_ohms(f64::INFINITY);
+        assert_eq!(
+            wait_for(&s1, |r| *r == Err(SensorFault::OpenCircuit)),
+            Err(SensorFault::OpenCircuit)
+        );
+        hat.set_s1_ohms(0.0);
+        assert_eq!(
+            wait_for(&s1, |r| *r == Err(SensorFault::ShortCircuit)),
+            Err(SensorFault::ShortCircuit)
+        );
+    }
+
+    /// Never two resistors in the divider; stopping leaves it open.
+    #[test]
+    fn one_select_at_a_time_and_open_after_stop() {
+        let (hat, lines) = SimHat::new(SimParams {
+            realtime: false,
+            ..SimParams::default()
+        });
+        let s1 = S1::start(lines.s1, fast_cfg()).unwrap();
+        for _ in 0..2000 {
+            let on = hat.selects().iter().filter(|b| **b).count();
+            assert!(on <= 1, "{:?}", hat.selects());
+        }
+        let _ = s1.stop();
+        assert_eq!(hat.selects(), [false; 4]);
+    }
+
+    /// No reading at all for longer than `stale_after`: stale.
+    #[test]
+    fn stale_before_the_first_reading() {
+        let (_hat, lines) = SimHat::new(SimParams::default()); // realtime: slow
+        let s1 = S1::start(lines.s1, S1Config::REV_B).unwrap();
+        assert_eq!(s1.reading(), Err(SensorFault::Stale));
+    }
+}

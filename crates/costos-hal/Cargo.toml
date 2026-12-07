@@ -1,0 +1,16 @@
+[package]
+name = "costos-hal"
+description = "CoSTOS hardware layer: the HAT's lines, S1 measurement, 1-Wire, watchdog; Linux and simulated"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+costos-core.workspace = true
+costos-pt1000.workspace = true
+gpiocdev = "0.8"
+
+[lints]
+workspace = true

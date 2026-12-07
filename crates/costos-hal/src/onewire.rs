@@ -1,0 +1,368 @@
+//! S2–S10: DS18B20 sensors on the HAT's two 1-Wire buses (HAT-development
+//! D31, 4.3).
+//!
+//! **Once a second**, for both buses at once: start one conversion on
+//! every sensor ("bulk read", the kernel's `therm_bulk_read`), wait for it
+//! (750 ms at 12 bit), then read each configured sensor. Sensors are found
+//! by their ROM ID, so which bus a sensor sits on doesn't matter to the
+//! readings (the bus plan only decides what one broken cable can take
+//! down).
+//!
+//! **Faults**, in the core's terms (`SensorFault`; ARCHITECTURE 5.1):
+//!
+//! | Seen | Fault | Why |
+//! |---|---|---|
+//! | ROM ID not on the bus | `Missing` | unplugged, broken cable, wrong ID in the map |
+//! | kernel I/O error | `CrcError` | the kernel retries a CRC failure before giving up; any other I/O error looks the same from here |
+//! | exactly 85.000 °C as the first value, or straight after a fault or a value more than 5 K away | `PowerOnValue` | the DS18B20's power-up register value (a glitch reset it); a real 85 °C arrives gradually |
+//! | below −55 °C or above 125 °C | `ReadError` | outside the chip's range: −127 °C and the like are bus errors |
+//! | more than 10 K from the last value | `Jump` once | then accepted if the next reading confirms it (within 1 K): a pump start can move S4 fast, a glitch can't repeat itself |
+//! | no new value for `stale_after` | `Stale` | the reader hangs or the bus is gone |
+//!
+//! A sensor that isn't in the map is simply not read.
+
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use costos_core::{Celsius, Reading, SensorFault};
+
+use crate::io::{OneWire, OneWireError};
+
+/// Which sensor a ROM ID is: 2 … 10 for S2 … S10.
+pub type Slot = u8;
+
+/// Settings of the reader.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OneWireConfig {
+    /// One round every … (1 s: one control second).
+    pub period: Duration,
+    /// Wait after starting the conversion (750 ms at 12 bit, plus margin).
+    pub conversion: Duration,
+    /// A value older than this is stale.
+    pub stale_after: Duration,
+}
+
+impl OneWireConfig {
+    /// For the HAT: 1 s rounds, 800 ms conversion, stale after 5 s.
+    pub const HAT: Self = Self {
+        period: Duration::from_secs(1),
+        conversion: Duration::from_millis(800),
+        stale_after: Duration::from_secs(5),
+    };
+}
+
+/// One sensor's history, for the fault rules.
+#[derive(Clone, Copy, Debug, Default)]
+struct Track {
+    /// The last accepted value, m°C.
+    last: Option<i32>,
+    /// A jump waiting for confirmation, m°C.
+    pending: Option<i32>,
+    /// The newest result and when it was taken.
+    reading: Option<(Reading, Instant)>,
+}
+
+/// Counters per sensor, for the metrics and the bring-up tool.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SensorStats {
+    /// Values accepted.
+    pub ok: u64,
+    /// Rounds that ended in a fault.
+    pub faults: u64,
+    /// The newest fault.
+    pub last_fault: Option<SensorFault>,
+}
+
+#[derive(Default)]
+struct State {
+    tracks: BTreeMap<Slot, Track>,
+    stats: BTreeMap<Slot, SensorStats>,
+    rounds: u64,
+    bulk: Option<bool>,
+}
+
+fn lock(s: &Mutex<State>) -> MutexGuard<'_, State> {
+    s.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The fault rules for one new value from the kernel (m°C).
+fn judge(track: &mut Track, raw: Result<i32, OneWireError>) -> Reading {
+    let v = match raw {
+        Err(OneWireError::Missing) => return Err(SensorFault::Missing),
+        Err(OneWireError::Io(_)) => return Err(SensorFault::CrcError),
+        Ok(v) => v,
+    };
+    if !(-55_000..=125_000).contains(&v) {
+        return Err(SensorFault::ReadError);
+    }
+    // 85.000 °C: the power-up value, unless the sensor was already near it.
+    let near = |a: i32, b: i32| a.abs_diff(b) <= 5_000;
+    if v == 85_000 && !track.last.is_some_and(|l| near(l, v)) {
+        return Err(SensorFault::PowerOnValue);
+    }
+    // A jump of more than 10 K: once a fault, then accepted if confirmed.
+    if let Some(last) = track.last {
+        if last.abs_diff(v) > 10_000 {
+            let confirmed = track.pending.is_some_and(|p| p.abs_diff(v) <= 1_000);
+            if !confirmed {
+                track.pending = Some(v);
+                return Err(SensorFault::Jump);
+            }
+        }
+    }
+    track.pending = None;
+    track.last = Some(v);
+    #[allow(clippy::cast_precision_loss)]
+    let c = v as f32 / 1000.0;
+    Celsius::new(c).ok_or(SensorFault::ReadError)
+}
+
+/// The running reader. Dropping it stops the thread.
+pub struct OneWireReader {
+    state: Arc<Mutex<State>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+    map: BTreeMap<Slot, String>,
+    stale_after: Duration,
+}
+
+impl OneWireReader {
+    /// Starts reading the sensors in `map` (slot → ROM ID).
+    pub fn start(
+        mut bus: Box<dyn OneWire>,
+        map: BTreeMap<Slot, String>,
+        cfg: OneWireConfig,
+    ) -> std::io::Result<Self> {
+        let state = Arc::new(Mutex::new(State::default()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread = {
+            let (state, stop, map) = (Arc::clone(&state), Arc::clone(&stop), map.clone());
+            thread::Builder::new()
+                .name("costos-1wire".into())
+                .spawn(move || {
+                    while !stop.load(Ordering::Relaxed) {
+                        let t0 = Instant::now();
+                        round(bus.as_mut(), &map, cfg, &state);
+                        let rest = cfg.period.saturating_sub(t0.elapsed());
+                        // Sleep in short steps so a stop is quick.
+                        let slept = Instant::now();
+                        while slept.elapsed() < rest && !stop.load(Ordering::Relaxed) {
+                            thread::sleep(Duration::from_millis(20).min(rest));
+                        }
+                    }
+                })?
+        };
+        Ok(Self {
+            state,
+            stop,
+            thread: Some(thread),
+            map,
+            stale_after: cfg.stale_after,
+        })
+    }
+
+    /// The newest reading of a slot; `None` if the slot isn't in the map.
+    #[must_use]
+    pub fn reading(&self, slot: Slot) -> Option<Reading> {
+        if !self.map.contains_key(&slot) {
+            return None;
+        }
+        Some(
+            match lock(&self.state).tracks.get(&slot).and_then(|t| t.reading) {
+                Some((r, at)) if at.elapsed() <= self.stale_after => r,
+                _ => Err(SensorFault::Stale),
+            },
+        )
+    }
+
+    /// Counters per slot.
+    #[must_use]
+    pub fn stats(&self) -> BTreeMap<Slot, SensorStats> {
+        lock(&self.state).stats.clone()
+    }
+
+    /// Rounds done, and whether the kernel supports the bulk conversion
+    /// (`None` before the first round).
+    #[must_use]
+    pub fn rounds(&self) -> (u64, Option<bool>) {
+        let s = lock(&self.state);
+        (s.rounds, s.bulk)
+    }
+}
+
+impl Drop for OneWireReader {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// One round: convert all, wait, read each.
+fn round(
+    bus: &mut dyn OneWire,
+    map: &BTreeMap<Slot, String>,
+    cfg: OneWireConfig,
+    state: &Mutex<State>,
+) {
+    let bulk = bus.start_conversion().unwrap_or(false);
+    if bulk {
+        thread::sleep(cfg.conversion);
+    }
+    for (slot, rom) in map {
+        let raw = bus.read_millicelsius(rom);
+        let mut s = lock(state);
+        let mut track = s.tracks.get(slot).copied().unwrap_or_default();
+        let r = judge(&mut track, raw);
+        track.reading = Some((r, Instant::now()));
+        s.tracks.insert(*slot, track);
+        let st = s.stats.entry(*slot).or_default();
+        match r {
+            Ok(_) => st.ok = st.ok.saturating_add(1),
+            Err(f) => {
+                st.faults = st.faults.saturating_add(1);
+                st.last_fault = Some(f);
+            }
+        }
+    }
+    let mut s = lock(state);
+    s.rounds = s.rounds.saturating_add(1);
+    s.bulk = Some(bulk);
+}
+
+/// Parses a sensor map such as `S2=28-0123456789ab,S4=28-…` (the form of
+/// the `hat.json` file and the `--onewire` option).
+pub fn parse_map(text: &str) -> Result<BTreeMap<Slot, String>, String> {
+    let mut map = BTreeMap::new();
+    for part in text.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let (name, rom) = part
+            .split_once('=')
+            .ok_or_else(|| format!("{part}: expected S<n>=<ROM ID>"))?;
+        let slot: Slot = name
+            .trim()
+            .strip_prefix(['S', 's'])
+            .and_then(|n| n.parse().ok())
+            .filter(|n| (2..=10).contains(n))
+            .ok_or_else(|| format!("{name}: a sensor S2 … S10 (S1 is the Pt1000)"))?;
+        let rom = rom.trim();
+        if !is_rom_id(rom) {
+            return Err(format!("{rom}: not a 1-Wire ROM ID like 28-0123456789ab"));
+        }
+        if map.values().any(|r| r == rom) {
+            return Err(format!("{rom}: used twice"));
+        }
+        if map.insert(slot, rom.to_owned()).is_some() {
+            return Err(format!("S{slot} given twice"));
+        }
+    }
+    Ok(map)
+}
+
+/// `28-0123456789ab`: family code, a dash, 12 hex digits.
+#[must_use]
+pub fn is_rom_id(s: &str) -> bool {
+    s.split_once('-').is_some_and(|(fam, serial)| {
+        fam.len() == 2
+            && serial.len() == 12
+            && fam
+                .chars()
+                .chain(serial.chars())
+                .all(|c| c.is_ascii_hexdigit())
+    })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::sim::{SimHat, SimParams, SimSensor};
+
+    fn c(v: f32) -> Reading {
+        Ok(Celsius::new(v).unwrap())
+    }
+
+    #[test]
+    fn rules() {
+        let mut t = Track::default();
+        assert_eq!(judge(&mut t, Ok(21_500)), c(21.5));
+        assert_eq!(
+            judge(&mut t, Err(OneWireError::Missing)),
+            Err(SensorFault::Missing)
+        );
+        assert_eq!(
+            judge(&mut t, Err(OneWireError::Io("x".into()))),
+            Err(SensorFault::CrcError)
+        );
+        assert_eq!(judge(&mut t, Ok(-127_000)), Err(SensorFault::ReadError));
+        // 85.0 out of nowhere: power-on value; the store really at 84 °C:
+        // a real 85.
+        assert_eq!(judge(&mut t, Ok(85_000)), Err(SensorFault::PowerOnValue));
+        let mut hot = Track::default();
+        assert!(judge(&mut hot, Ok(84_000)).is_ok());
+        assert_eq!(judge(&mut hot, Ok(85_000)), c(85.0));
+        // First value 85.0: power-on.
+        assert_eq!(
+            judge(&mut Track::default(), Ok(85_000)),
+            Err(SensorFault::PowerOnValue)
+        );
+    }
+
+    /// A jump is a fault once; confirmed by the next reading, accepted.
+    #[test]
+    fn jumps() {
+        let mut t = Track::default();
+        assert!(judge(&mut t, Ok(30_000)).is_ok());
+        assert_eq!(judge(&mut t, Ok(55_000)), Err(SensorFault::Jump));
+        assert_eq!(judge(&mut t, Ok(55_400)), c(55.4));
+        // A single glitch that doesn't repeat: the old value stays valid.
+        assert_eq!(judge(&mut t, Ok(10_000)), Err(SensorFault::Jump));
+        assert_eq!(judge(&mut t, Ok(55_500)), c(55.5));
+    }
+
+    #[test]
+    fn maps() {
+        let m = parse_map("S2=28-0123456789ab, S10=28-aaaaaaaaaaaa").unwrap();
+        assert_eq!(m.get(&2).map(String::as_str), Some("28-0123456789ab"));
+        assert_eq!(m.len(), 2);
+        assert!(parse_map("S1=28-0123456789ab").is_err(), "S1 is the Pt1000");
+        assert!(parse_map("S2=nope").is_err());
+        assert!(parse_map("S2=28-0123456789ab,S3=28-0123456789ab").is_err());
+        assert!(parse_map("S2=28-0123456789ab,S2=28-aaaaaaaaaaaa").is_err());
+        assert!(parse_map("").unwrap().is_empty());
+    }
+
+    /// The thread: one bulk conversion per round, values and faults per
+    /// slot, unmapped slots `None`.
+    #[test]
+    fn reader_on_the_sim() {
+        let (hat, lines) = SimHat::new(SimParams::default());
+        hat.set_onewire("28-000000000002", SimSensor::Value(45_250));
+        hat.set_onewire("28-000000000003", SimSensor::PowerOnThen(60_000));
+        let map = parse_map("S2=28-000000000002,S3=28-000000000003,S4=28-000000000004").unwrap();
+        let cfg = OneWireConfig {
+            period: Duration::from_millis(20),
+            conversion: Duration::from_millis(5),
+            stale_after: Duration::from_secs(1),
+        };
+        let r = OneWireReader::start(lines.onewire, map, cfg).unwrap();
+        let t0 = Instant::now();
+        while r.rounds().0 < 3 && t0.elapsed() < Duration::from_secs(5) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(r.reading(2), Some(c(45.25)));
+        assert_eq!(r.reading(3), Some(c(60.0)), "power-on value only once");
+        assert_eq!(r.reading(4), Some(Err(SensorFault::Missing)));
+        assert_eq!(r.reading(5), None);
+        assert_eq!(r.rounds().1, Some(true));
+        assert!(hat.conversions() >= 3);
+        let st = r.stats();
+        assert_eq!(
+            st.get(&3).map(|s| s.last_fault),
+            Some(Some(SensorFault::PowerOnValue))
+        );
+    }
+}
