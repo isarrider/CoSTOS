@@ -1,8 +1,8 @@
 # CoSTOS daemon (costosd) as a small container image.
 #
-# For now: shadow mode next to vbus2influx (ARCHITECTURE 9), or the
-# simulator. No hardware access is needed or wanted; the HAT backend comes
-# later.
+# Shadow mode next to vbus2influx (ARCHITECTURE 9), the simulator, or the
+# HAT (--hat). The image also holds the bring-up tool /costos-bringup
+# (docs/bring-up.md).
 #
 # Build (one architecture, the host's):
 #   docker build -t costos .
@@ -15,6 +15,16 @@
 #     ghcr.io/isarrider/costos --shadow http://localhost:11110/
 # (vbus2influx elsewhere: its address instead of localhost.)
 #
+# With the HAT the container needs the GPIO chips, the PWM and the 1-Wire
+# buses: /dev/gpiochip*, and /sys (PWM export, /sys/bus/w1). Simplest:
+#   docker run -d --name costos --network host --privileged \
+#     -v /srv/costos:/data -e TZ=Europe/Berlin \
+#     ghcr.io/isarrider/costos --hat --shadow http://localhost:11110/
+# (--hat alone once CoSTOS drives the pump.) The bring-up tool, with
+# costosd stopped (a line can only be held once):
+#   docker run --rm --privileged --entrypoint /costos-bringup \
+#     ghcr.io/isarrider/costos s1 --ohms 1100
+#
 # /data must be mounted (-v host-dir:/data): it holds the settings
 # revisions and the counters. The image declares no VOLUME on purpose, so
 # Docker never creates an anonymous volume that silently takes the state
@@ -23,9 +33,10 @@
 # How it is built: the compiler runs natively on the build machine
 # (BUILDPLATFORM) and cross-compiles a static musl binary for the target
 # with cargo-zigbuild, as in vbus2influx. No emulation, so an arm64 image
-# builds in about the same time as an amd64 one. The binary needs nothing
+# builds in about the same time as an amd64 one. The binaries need nothing
 # from the image (no libc, no CA certificates: vbus2influx is plain HTTP;
-# the time zone database is built in), so the final image is `scratch`.
+# the time zone database is built in; GPIO goes through ioctls on
+# /dev/gpiochip*), so the final image is `scratch`.
 
 FROM --platform=$BUILDPLATFORM rust:1-bookworm AS build
 ARG TARGETARCH
@@ -40,11 +51,13 @@ RUN case "$TARGETARCH" in \
       arm64) T=aarch64-unknown-linux-musl ;; \
       *) echo "unsupported architecture $TARGETARCH" >&2; exit 1 ;; \
     esac \
- && cargo zigbuild --release --locked -p costosd --target "$T" \
- && cp "target/$T/release/costosd" /costosd
+ && cargo zigbuild --release --locked -p costosd -p costos-bringup --target "$T" \
+ && cp "target/$T/release/costosd" /costosd \
+ && cp "target/$T/release/costos-bringup" /costos-bringup
 
 FROM scratch
 COPY --from=build /costosd /costosd
+COPY --from=build /costos-bringup /costos-bringup
 # Local time for the anti-seize window and the night check.
 ENV TZ=Europe/Berlin
 # The state directory is fixed to the mount point; everything else comes
