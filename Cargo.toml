@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/costos-core", "crates/costos-safety", "crates/costos-replay", "crates/costos-sim", "crates/costos-cycle", "crates/costos-config", "crates/costosd", "crates/costos-pt1000", "crates/costos-web", "crates/costos-hal"]
+members = ["crates/costos-core", "crates/costos-safety", "crates/costos-replay", "crates/costos-sim", "crates/costos-cycle", "crates/costos-config", "crates/costosd", "crates/costos-pt1000", "crates/costos-web", "crates/costos-hal", "crates/costos-bringup"]
 
 [workspace.package]
 version = "0.1.0"

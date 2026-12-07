@@ -1,0 +1,16 @@
+[package]
+name = "costos-bringup"
+description = "CoSTOS bring-up tool: automated bench tests of the HAT (S1 accuracy, 1-Wire sensors, watchdog, PWM, relay), also against a simulated HAT"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+costos-core.workspace = true
+costos-pt1000.workspace = true
+costos-hal.workspace = true
+
+[lints]
+workspace = true
