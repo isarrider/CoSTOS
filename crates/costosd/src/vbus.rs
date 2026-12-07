@@ -39,14 +39,13 @@
 //! The BX's own pump state (`relay_01`) and speed (`PWM_0_10V_A`) are kept
 //! as the [`Reference`] the shadow comparison checks CoSTOS against.
 
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use costos_core::{Celsius, Duty, Reading, Seconds, SensorFault, TimeOfDay};
+use costos_core::{Celsius, Duty, Reading, SensorFault};
 use costos_cycle::Readings;
 use serde_json::Value;
 
-use crate::backend::{Backend, Reference, Tick};
+use crate::backend::{Backend, RealTime, Reference, Tick};
 
 /// Field numbers of S1..S5 in vbus2influx (`temperature_NN`); 0 = none.
 pub type SensorMap = [u8; 5];
@@ -287,17 +286,13 @@ pub struct Vbus2Influx {
     url: String,
     map: SensorMap,
     stale: Duration,
-    zone: jiff::tz::TimeZone,
+    clock: RealTime,
     agent: ureq::Agent,
-    start: Instant,
-    next: Instant,
-    t: u64,
     last: Option<Reference>,
     extra: ExtraMap,
     extra_last: [Option<Reading>; 3],
     passthrough_last: Vec<(String, f64)>,
     age_last: Option<f64>,
-    late: Duration,
     duty: Duty,
     failures: u64,
 }
@@ -318,22 +313,17 @@ impl Vbus2Influx {
             .timeout_global(Some(Duration::from_millis(800)))
             .build()
             .into();
-        let now = Instant::now();
         Self {
             url,
             map,
             stale,
-            zone,
+            clock: RealTime::new(zone),
             agent,
-            start: now,
-            next: now,
-            t: 0,
             last: None,
             extra,
             extra_last: [None; 3],
             passthrough_last: Vec::new(),
             age_last: None,
-            late: Duration::ZERO,
             duty: Duty::OFF,
             failures: 0,
         }
@@ -347,37 +337,7 @@ impl Vbus2Influx {
 
 impl Backend for Vbus2Influx {
     fn tick(&mut self) -> Tick {
-        // One second per cycle on a fixed schedule (no drift from the
-        // request's own time). After a long stall (suspend, debugger) the
-        // schedule restarts instead of racing to catch up.
-        let now = Instant::now();
-        self.late = now.saturating_duration_since(self.next);
-        if self.next > now {
-            thread::sleep(self.next.saturating_duration_since(now));
-        } else if now.saturating_duration_since(self.next) > Duration::from_secs(5) {
-            self.next = now;
-        }
-        self.next = self
-            .next
-            .checked_add(Duration::from_secs(1))
-            .unwrap_or(self.next);
-
-        let local = self.zone.to_datetime(jiff::Timestamp::now());
-        // hour < 24, minute and second < 60: no overflow possible.
-        #[allow(clippy::arithmetic_side_effects)]
-        let tod = u32::try_from(
-            i64::from(local.hour()) * 3600
-                + i64::from(local.minute()) * 60
-                + i64::from(local.second()),
-        )
-        .unwrap_or(0);
-        let t = self.t;
-        self.t = self.t.saturating_add(1);
-        Tick {
-            now: Seconds::new(t),
-            time_of_day: TimeOfDay::new(tod).unwrap_or(TimeOfDay::MIDNIGHT),
-            day: u32::try_from(self.start.elapsed().as_secs() / 86_400).unwrap_or(u32::MAX),
-        }
+        self.clock.tick()
     }
 
     fn read(&mut self) -> Readings {
@@ -426,7 +386,7 @@ impl Backend for Vbus2Influx {
     }
 
     fn lateness(&self) -> Option<Duration> {
-        Some(self.late)
+        Some(self.clock.lateness())
     }
 
     fn health(&self) -> Vec<(&'static str, f64)> {

@@ -47,6 +47,72 @@ pub struct Reference {
     pub speed_percent: u8,
 }
 
+/// The control second in real time (shadow mode, the HAT): one tick per
+/// second on a fixed schedule, so the seconds don't drift by the time the
+/// cycle itself takes; local time of day from the time zone.
+pub struct RealTime {
+    zone: jiff::tz::TimeZone,
+    start: Instant,
+    next: Instant,
+    t: u64,
+    late: Duration,
+}
+
+impl RealTime {
+    /// Starts now; the first tick is immediate.
+    #[must_use]
+    pub fn new(zone: jiff::tz::TimeZone) -> Self {
+        let now = Instant::now();
+        Self {
+            zone,
+            start: now,
+            next: now,
+            t: 0,
+            late: Duration::ZERO,
+        }
+    }
+
+    /// Waits for the next second of the schedule. After a long stall
+    /// (suspend, debugger) the schedule restarts instead of racing to
+    /// catch up.
+    pub fn tick(&mut self) -> Tick {
+        let now = Instant::now();
+        self.late = now.saturating_duration_since(self.next);
+        if self.next > now {
+            thread::sleep(self.next.saturating_duration_since(now));
+        } else if now.saturating_duration_since(self.next) > Duration::from_secs(5) {
+            self.next = now;
+        }
+        self.next = self
+            .next
+            .checked_add(Duration::from_secs(1))
+            .unwrap_or(self.next);
+
+        let local = self.zone.to_datetime(jiff::Timestamp::now());
+        // hour < 24, minute and second < 60: no overflow possible.
+        #[allow(clippy::arithmetic_side_effects)]
+        let tod = u32::try_from(
+            i64::from(local.hour()) * 3600
+                + i64::from(local.minute()) * 60
+                + i64::from(local.second()),
+        )
+        .unwrap_or(0);
+        let t = self.t;
+        self.t = self.t.saturating_add(1);
+        Tick {
+            now: Seconds::new(t),
+            time_of_day: TimeOfDay::new(tod).unwrap_or(TimeOfDay::MIDNIGHT),
+            day: u32::try_from(self.start.elapsed().as_secs() / 86_400).unwrap_or(u32::MAX),
+        }
+    }
+
+    /// How late the last tick started against its schedule.
+    #[must_use]
+    pub const fn lateness(&self) -> Duration {
+        self.late
+    }
+}
+
 /// What the daemon needs from the world.
 pub trait Backend {
     /// Waits until the next control second is due and returns its time.
