@@ -3,7 +3,7 @@
 //!
 //! | Part | From | Into the control |
 //! |---|---|---|
-//! | S1 collector | Pt1000 front end (ramp + comparator, references every few seconds) | `collector` |
+//! | S1 collector | Pt1000 front end (ramp + comparator, references every few seconds); **in HAT + shadow the BX's S1** via vbus2influx | `collector` |
 //! | S2 store bottom | 1-Wire bus A | `store_bottom` (required) |
 //! | S3–S5 | 1-Wire bus A | `store_top`, `flow`, `ret` (each optional) |
 //! | S6–S8 | 1-Wire bus B | measured only: web interface, metrics |
@@ -16,7 +16,12 @@
 //! | Mode | Flag | Pump | Heartbeat | Counters/alarms file | Use |
 //! |---|---|---|---|---|---|
 //! | HAT drives | `--hat` | driven | while the control loop runs | `counters.json` | after the changeover (BX disconnected from the pump) |
-//! | HAT + shadow | `--hat --shadow URL` | **not driven** (0 %) | stopped after the self-test: outputs off | `counters-shadow.json` | own sensors, the BX's decision as reference (vbus2influx), before the changeover |
+//! | HAT + shadow | `--hat --shadow URL` | **not driven** (0 %) | stopped after the self-test: outputs off | `counters-shadow.json` | own S2–S10, the BX's S1 and decision (vbus2influx), before the changeover |
+//!
+//! Why S1 from the BX in HAT + shadow: the changeover switch carries the
+//! S1 cable (D31, ARCHITECTURE 9). Before the changeover the collector
+//! sensor is wired to the BX, so the HAT's S1 terminal is open and its S1
+//! reader isn't started at all.
 //!
 //! `--hat-sim` is the same with a simulated HAT (S1 at 1100 Ω, fixed 1-Wire
 //! values): it tests the whole path from the GPIO layer up, on any machine.
@@ -163,7 +168,8 @@ fn sim_rom(slot: Slot) -> String {
 /// The HAT as backend.
 pub struct Hat {
     clock: RealTime,
-    s1: S1,
+    /// `None` in HAT + shadow (S1 is wired to the BX until the changeover).
+    s1: Option<S1>,
     w1: OneWireReader,
     hb: Heartbeat,
     pump: Pump,
@@ -236,7 +242,16 @@ impl Hat {
         // PWM at 0 % before anything can switch the watchdog on.
         let pump = Pump::new(pwm, pwm_readback, o.pwm_hz).map_err(err("PWM"))?;
         let hb = Heartbeat::start(heartbeat, HeartbeatConfig::HAT).map_err(err("heartbeat"))?;
-        let s1 = S1::start(s1, S1Config::REV_B).map_err(err("S1"))?;
+        let s1 = if o.drive {
+            Some(S1::start(s1, S1Config::REV_B).map_err(err("S1"))?)
+        } else {
+            eprintln!(
+                "HAT + shadow: S1 from the BX (its sensor is wired there until the changeover)"
+            );
+            // The select lines are released; config.txt holds them low.
+            drop(s1);
+            None
+        };
         eprintln!(
             "HAT: 1-Wire map {}",
             map.iter()
@@ -331,10 +346,11 @@ impl Backend for Hat {
     }
 
     fn read(&mut self) -> Readings {
+        let mut bx_s1 = Err(SensorFault::Missing);
         if let Some(v) = self.reference.as_mut() {
-            // Only for the BX's decision and passthrough: CoSTOS uses its
-            // own sensors.
-            let _ = v.read();
+            // The BX's decision, its passthrough and its S1; CoSTOS uses
+            // its own S2-S10.
+            bx_s1 = v.read().collector;
             // The BX's inputs 9 and 10 are open (999.9); S9/S10 come from
             // the HAT under the same series names (SW14).
             self.passthrough = v
@@ -346,7 +362,7 @@ impl Backend for Hat {
         }
         self.wd_on = self.watchdog_on();
         Readings {
-            collector: self.s1.reading(),
+            collector: self.s1.as_ref().map_or(bx_s1, S1::reading),
             store_bottom: self.w1.reading(2).unwrap_or(Err(SensorFault::Missing)),
             store_top: self.w1.reading(3),
             flow: self.w1.reading(4),
@@ -376,18 +392,26 @@ impl Backend for Hat {
     }
 
     fn status(&self) -> String {
-        let s = self.s1.stats();
         let (rounds, bulk) = self.w1.rounds();
+        let s1 = self.s1.as_ref().map_or_else(
+            || "from the BX".into(),
+            |s1| {
+                let s = s1.stats();
+                format!(
+                    "{} (v_sat {}, {:.1} % rejected)",
+                    s.ohms.map_or_else(|| "-".into(), |o| format!("{o:.1} Ω")),
+                    s.v_sat.map_or_else(|| "-".into(), |v| format!("{v:.4}")),
+                    s.rejected_share() * 100.0
+                )
+            },
+        );
         format!(
-            "HAT{}: S1 {} (v_sat {}, {:.1} % rejected), 1-Wire {} rounds{}, watchdog {}, pump {}",
+            "HAT{}: S1 {s1}, 1-Wire {} rounds{}, watchdog {}, pump {}",
             if self.kind == HatKind::Sim {
                 " (sim)"
             } else {
                 ""
             },
-            s.ohms.map_or_else(|| "-".into(), |o| format!("{o:.1} Ω")),
-            s.v_sat.map_or_else(|| "-".into(), |v| format!("{v:.4}")),
-            s.rejected_share() * 100.0,
             rounds,
             if bulk == Some(false) {
                 " (no bulk read)"
@@ -443,17 +467,19 @@ impl Backend for Hat {
         if let Some(on) = self.wd_on {
             v.push(("watchdog_on", b(on)));
         }
-        // S1.
-        let s = self.s1.stats();
-        if let Some(o) = s.ohms {
-            v.push(("s1_ohms", o));
+        // S1 (only when the HAT measures it).
+        if let Some(s1) = &self.s1 {
+            let s = s1.stats();
+            if let Some(o) = s.ohms {
+                v.push(("s1_ohms", o));
+            }
+            if let Some(x) = s.v_sat {
+                v.push(("s1_vsat", x));
+            }
+            v.push(("s1_rejected_share", s.rejected_share()));
+            v.push(("s1_failed_windows_total", s.failed as f64));
+            v.push(("s1_selftest_failures_total", s.selftest_failures as f64));
         }
-        if let Some(x) = s.v_sat {
-            v.push(("s1_vsat", x));
-        }
-        v.push(("s1_rejected_share", s.rejected_share()));
-        v.push(("s1_failed_windows_total", s.failed as f64));
-        v.push(("s1_selftest_failures_total", s.selftest_failures as f64));
         // 1-Wire.
         for (slot, st) in self.w1.stats() {
             let name = usize::from(slot)
@@ -565,5 +591,73 @@ mod tests {
                 .any(|&(n, x)| n == "temperature_09" && (x - 12.0).abs() < 1e-6)
         );
         assert!(hat.status().contains("(sim)"));
+    }
+
+    /// HAT + shadow against a tiny vbus2influx: S1 and the decision from
+    /// the BX, S2 from the HAT, the BX's open input 9 not passed through,
+    /// nothing driven.
+    #[test]
+    fn hat_with_shadow() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let payload = format!(
+            r#"{{"time":"{}","temperature_01":61.5,"temperature_02":40.0,"temperature_09":999.9,"temperature_11":20.5,"relay_01":100,"PWM_0_10V_A":55}}"#,
+            jiff::Timestamp::now()
+        );
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut buf = [0_u8; 1024];
+            let _ = s.read(&mut buf).unwrap();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                payload.len()
+            );
+            s.write_all(resp.as_bytes()).unwrap();
+        });
+        let reference = Vbus2Influx::new(
+            format!("http://{addr}/"),
+            crate::vbus::DEFAULT_MAP,
+            crate::vbus::DEFAULT_EXTRA,
+            Duration::from_secs(60),
+            jiff::tz::TimeZone::UTC,
+        );
+        let mut hat = Hat::start(
+            &HatOptions {
+                kind: HatKind::Sim,
+                onewire: BTreeMap::new(),
+                pwm_hz: 500,
+                drive: false,
+                watchdog_test: false,
+            },
+            Some(reference),
+            jiff::tz::TimeZone::UTC,
+        )
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(1200));
+        let r = hat.read();
+        server.join().unwrap();
+        assert!(
+            (r.collector.unwrap().get() - 61.5).abs() < 1e-4,
+            "the BX's S1"
+        );
+        assert!(
+            (r.store_bottom.unwrap().get() - 45.0).abs() < 0.01,
+            "the HAT's S2"
+        );
+        assert_eq!(
+            hat.reference(),
+            Some(Reference {
+                pump_on: true,
+                speed_percent: 55
+            })
+        );
+        let names: Vec<&str> = hat.passthrough().iter().map(|(k, _)| k.as_str()).collect();
+        assert!(names.contains(&"temperature_11") && !names.contains(&"temperature_09"));
+        // Nothing driven, no heartbeat: the watchdog stays off.
+        hat.apply(Duty::new(40).unwrap());
+        assert_eq!(hat._sim.as_ref().unwrap().pwm().1, Duty::OFF);
+        assert_eq!(hat.watchdog_on(), Some(false));
+        assert!(hat.status().contains("S1 from the BX"));
     }
 }
