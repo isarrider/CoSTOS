@@ -14,6 +14,8 @@ costos-cycle.workspace = true
 costos-config.workspace = true
 costos-sim.workspace = true
 costos-web.workspace = true
+# The HAT's hardware layer (--hat, --hat-sim).
+costos-hal.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Plain-HTTP client for the vbus2influx endpoint (no TLS needed on localhost).

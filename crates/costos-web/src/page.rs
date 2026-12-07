@@ -31,6 +31,15 @@ fn mode_text(mode: &Mode) -> String {
     match mode {
         Mode::Simulator { day } => format!("Simulator · day {day}"),
         Mode::Shadow { url } => format!("Shadow mode · {url}"),
+        Mode::Hat { drive, sim } => format!(
+            "HAT{} · {}",
+            if *sim { " (simulated)" } else { "" },
+            if *drive {
+                "CoSTOS drives the pump"
+            } else {
+                "own sensors, the BX controls"
+            }
+        ),
     }
 }
 

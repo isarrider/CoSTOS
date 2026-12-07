@@ -23,6 +23,13 @@ pub enum Mode {
         /// vbus2influx endpoint.
         url: String,
     },
+    /// CoSTOS's own sensors on the HAT (`--hat`, `--hat-sim`).
+    Hat {
+        /// The pump is driven (false: HAT + shadow, the BX controls).
+        drive: bool,
+        /// A simulated HAT.
+        sim: bool,
+    },
 }
 
 /// One sensor.

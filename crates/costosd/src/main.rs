@@ -45,6 +45,7 @@
 
 mod backend;
 mod derived;
+mod hat;
 mod host;
 mod metrics;
 mod persist;
@@ -101,6 +102,14 @@ struct Options {
     /// Days of per-second history kept in memory for the web interface
     /// (`--history`; 0 = none).
     history_days: u32,
+    /// The HAT backend (`--hat`, `--hat-sim`); `None` = no HAT.
+    hat: Option<hat::HatKind>,
+    /// The 1-Wire map from the command line (else `hat.json`).
+    onewire: Option<String>,
+    /// PWM frequency, Hz.
+    pwm_hz: u32,
+    /// Run the watchdog self-test at the start (`--no-watchdog-test`).
+    watchdog_test: bool,
 }
 
 /// One-off settings commands (until the web interface exists).
@@ -113,13 +122,26 @@ enum SettingsCmd {
 }
 
 const USAGE: &str = "\
-usage: costosd --state-dir DIR [--sim | --shadow URL] [options]
+usage: costosd --state-dir DIR [--sim | --shadow URL | --hat [--shadow URL]] [options]
 
   --state-dir DIR      settings revisions, counters and latched alarms
                        (created if missing)
   --sim                simulator backend (default)
   --acknowledge-alarms clear the saved latched alarms and the pump inhibit
                        at the start (after the cause has been fixed)
+
+HAT (CoSTOS's own sensors and pump output, ARCHITECTURE 10.1 M4):
+  --hat                the HAT on this Raspberry Pi: S1 Pt1000, S2-S10
+                       1-Wire, pump PWM, watchdog. With --shadow URL too:
+                       own sensors, the BX's decision as reference, the
+                       pump NOT driven (before the changeover)
+  --hat-sim            the same with a simulated HAT (any machine)
+  --onewire MAP        which 1-Wire sensor is which, e.g.
+                       S2=28-0123456789ab,S3=28-...; default: hat.json in
+                       the state directory. S2 is required
+                       (costos-bringup onewire lists the sensors)
+  --pwm-hz N           pump PWM frequency, 100-1000 Hz (default 500)
+  --no-watchdog-test   skip the watchdog self-test at the start (10-20 s)
 
 shadow mode (the BX Plus controls, CoSTOS only decides):
   --shadow URL         read the BX values from vbus2influx's endpoint,
@@ -186,6 +208,10 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String>
         web: None,
         acknowledge: false,
         history_days: 7,
+        hat: None,
+        onewire: None,
+        pwm_hz: costos_hal::pump::DEFAULT_FREQ_HZ,
+        watchdog_test: true,
     };
     let mut note = String::from("imported");
     let mut it = args.into_iter();
@@ -194,6 +220,17 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String>
         match a.as_str() {
             "--state-dir" => o.state_dir = PathBuf::from(value("--state-dir")?),
             "--sim" => {}
+            "--hat" => o.hat = Some(hat::HatKind::Real),
+            "--hat-sim" => o.hat = Some(hat::HatKind::Sim),
+            "--onewire" => o.onewire = Some(value("--onewire")?),
+            "--no-watchdog-test" => o.watchdog_test = false,
+            "--pwm-hz" => {
+                let v = value("--pwm-hz")?;
+                o.pwm_hz = v.parse().map_err(|e| format!("--pwm-hz {v}: {e}"))?;
+                if !(100..=1000).contains(&o.pwm_hz) {
+                    return Err(format!("--pwm-hz {v}: 100-1000 (the board's range)"));
+                }
+            }
             "--day-of-year" => {
                 o.day_of_year = value("--day-of-year")?
                     .parse()
@@ -514,34 +551,59 @@ fn run(o: &Options) -> Result<(), String> {
         counters.pump_seconds / 3600
     );
 
-    let (mut backend, total): (Box<dyn Backend>, u64) = match &o.vbus {
-        Some(url) => {
-            // TZ (e.g. Europe/Berlin) or the system zone; the anti-seize
-            // window and the night check need local time.
-            let zone = jiff::tz::TimeZone::try_system().unwrap_or_else(|e| {
-                eprintln!("time zone: {e}; using UTC");
-                jiff::tz::TimeZone::UTC
-            });
-            eprintln!(
-                "shadow mode: {url}, sensors {:?}, stale after {} s, zone {}",
-                o.vbus_map,
-                o.vbus_stale,
-                zone.iana_name().unwrap_or("(unnamed)")
-            );
-            let b = vbus::Vbus2Influx::new(
-                url.clone(),
-                o.vbus_map,
-                o.vbus_extra,
-                Duration::from_secs(o.vbus_stale),
-                zone,
-            );
-            (Box::new(b), o.seconds.unwrap_or(u64::MAX))
+    // Real time (shadow, HAT) runs until stopped; the simulator its days.
+    let real_time = o.vbus.is_some() || o.hat.is_some();
+    // TZ (e.g. Europe/Berlin) or the system zone; the anti-seize window and
+    // the night check need local time.
+    let zone = || {
+        jiff::tz::TimeZone::try_system().unwrap_or_else(|e| {
+            eprintln!("time zone: {e}; using UTC");
+            jiff::tz::TimeZone::UTC
+        })
+    };
+    let vbus = o.vbus.as_ref().map(|url| {
+        let zone = zone();
+        eprintln!(
+            "shadow mode: {url}, sensors {:?}, stale after {} s, zone {}",
+            o.vbus_map,
+            o.vbus_stale,
+            zone.iana_name().unwrap_or("(unnamed)")
+        );
+        vbus::Vbus2Influx::new(
+            url.clone(),
+            o.vbus_map,
+            o.vbus_extra,
+            Duration::from_secs(o.vbus_stale),
+            zone,
+        )
+    });
+    let mut backend: Box<dyn Backend> = match (o.hat, vbus) {
+        (Some(kind), reference) => {
+            let onewire = match kind {
+                hat::HatKind::Real => hat::load_map(&o.state_dir, o.onewire.as_deref())?,
+                hat::HatKind::Sim => std::collections::BTreeMap::new(),
+            };
+            let drive = reference.is_none();
+            Box::new(hat::Hat::start(
+                &hat::HatOptions {
+                    kind,
+                    onewire,
+                    pwm_hz: o.pwm_hz,
+                    drive,
+                    watchdog_test: o.watchdog_test,
+                },
+                reference,
+                zone(),
+            )?)
         }
-        None => (
-            Box::new(Simulator::new(o.day_of_year, o.store, o.speed)),
-            o.seconds
-                .unwrap_or_else(|| u64::from(o.days).saturating_mul(86_400)),
-        ),
+        (None, Some(v)) => Box::new(v),
+        (None, None) => Box::new(Simulator::new(o.day_of_year, o.store, o.speed)),
+    };
+    let total = if real_time {
+        o.seconds.unwrap_or(u64::MAX)
+    } else {
+        o.seconds
+            .unwrap_or_else(|| u64::from(o.days).saturating_mul(86_400))
     };
     let mut state = CycleState::start(counters).with_latched(latched);
     let mut last_latched = latched;
@@ -577,8 +639,9 @@ fn run(o: &Options) -> Result<(), String> {
         None => None,
     };
     // VBus channel numbers of S1..S5 for the series names: the shadow
-    // mapping, or 1..5 for the simulator.
-    let channels = if o.vbus.is_some() {
+    // mapping, or 1..5 for the simulator and the HAT (whose S1..S5 replace
+    // the BX's inputs 1..5).
+    let channels = if o.vbus.is_some() && o.hat.is_none() {
         o.vbus_map
     } else {
         vbus::DEFAULT_MAP
@@ -602,15 +665,19 @@ fn run(o: &Options) -> Result<(), String> {
         // mode runs in real time: the wall clock. The simulator may run
         // accelerated: its own seconds from the start, so a simulated day
         // lands as a day in VictoriaMetrics and in the history.
-        let ts = if o.vbus.is_some() {
+        let ts = if real_time {
             metrics::now_ms()
         } else {
             sim_start_ms.saturating_add(tick.now.get().saturating_mul(1000))
         };
         if let Some(w) = &web {
-            let mode = match &o.vbus {
-                Some(url) => costos_web::snapshot::Mode::Shadow { url: url.clone() },
-                None => costos_web::snapshot::Mode::Simulator { day: tick.day },
+            let mode = match (o.hat, &o.vbus) {
+                (Some(kind), _) => costos_web::snapshot::Mode::Hat {
+                    drive: o.vbus.is_none(),
+                    sim: kind == hat::HatKind::Sim,
+                },
+                (None, Some(url)) => costos_web::snapshot::Mode::Shadow { url: url.clone() },
+                (None, None) => costos_web::snapshot::Mode::Simulator { day: tick.day },
             };
             w.publish(
                 webview::snapshot(
@@ -635,7 +702,11 @@ fn run(o: &Options) -> Result<(), String> {
                 .is_some()
                 .then(|| shadow::Class::of(out.duty.percent() > 0, backend.reference()));
             let [x6, x7, x8] = backend.extra();
-            let [n6, n7, n8] = if o.vbus.is_some() {
+            let [n6, n7, n8] = if o.hat.is_some() {
+                // The HAT's S6..S8 under the VBus channel numbers they
+                // replace.
+                vbus::DEFAULT_EXTRA
+            } else if o.vbus.is_some() {
                 o.vbus_extra
             } else {
                 [0; 3]
@@ -808,6 +879,18 @@ mod tests {
         let o = parse_args(args("--state-dir x --shadow http://192.168.1.20:11110/")).unwrap();
         assert_eq!(o.vbus.as_deref(), Some("http://192.168.1.20:11110/"));
         assert!(parse_args(args("--state-dir x --shadow")).is_err());
+        // The HAT: alone or with --shadow; the PWM within the board's range.
+        let o = parse_args(args(
+            "--state-dir x --hat --onewire S2=28-0123456789ab --pwm-hz 250",
+        ))
+        .unwrap();
+        assert_eq!(o.hat, Some(hat::HatKind::Real));
+        assert_eq!(o.pwm_hz, 250);
+        assert!(o.watchdog_test);
+        let o = parse_args(args("--state-dir x --hat-sim --no-watchdog-test")).unwrap();
+        assert_eq!(o.hat, Some(hat::HatKind::Sim));
+        assert!(!o.watchdog_test);
+        assert!(parse_args(args("--state-dir x --hat --pwm-hz 50")).is_err());
         assert!(parse_args(args("--state-dir x --shadow https://x/")).is_err());
         assert!(parse_args(args("--state-dir x --shadow 192.168.1.20")).is_err());
         assert!(parse_args(args("--state-dir x --shadow http://")).is_err());

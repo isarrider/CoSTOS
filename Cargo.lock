@@ -177,6 +177,7 @@ dependencies = [
  "costos-config",
  "costos-core",
  "costos-cycle",
+ "costos-hal",
  "costos-safety",
  "costos-sim",
  "costos-web",
