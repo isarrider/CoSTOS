@@ -7,7 +7,7 @@
 //! | S2 store bottom | 1-Wire bus A | `store_bottom` (required) |
 //! | S3–S5 | 1-Wire bus A | `store_top`, `flow`, `ret` (each optional) |
 //! | S6–S8 | 1-Wire bus B | measured only: web interface, metrics |
-//! | S9, S10 cold/hot water | 1-Wire bus B | measured only: metrics `costos_temperature_s9/s10_celsius` |
+//! | S9, S10 cold/hot water | 1-Wire bus B | measured only: metrics `costos_temperature_09` / `_10` (the names SW14 plans) |
 //! | Pump 1 | hardware PWM, GPIO 18 (500 Hz) | the duty |
 //! | Watchdog | heartbeat GPIO 24, readback GPIO 20 | heartbeat only while cycles succeed |
 //!
@@ -175,6 +175,8 @@ pub struct Hat {
     drive: bool,
     /// HAT + shadow: the BX's decision from vbus2influx.
     reference: Option<Vbus2Influx>,
+    /// Its passthrough without the channels the HAT measures itself.
+    passthrough: Vec<(String, f64)>,
     selftest: Option<Result<SelfTestReport, SelfTestError>>,
     /// The last readback check, and since when the duty is unchanged.
     pwm_last: Option<PwmCheck>,
@@ -278,6 +280,7 @@ impl Hat {
             _relay: relay,
             drive: o.drive,
             reference,
+            passthrough: Vec::new(),
             selftest,
             pwm_last: None,
             steady: 0,
@@ -332,6 +335,14 @@ impl Backend for Hat {
             // Only for the BX's decision and passthrough: CoSTOS uses its
             // own sensors.
             let _ = v.read();
+            // The BX's inputs 9 and 10 are open (999.9); S9/S10 come from
+            // the HAT under the same series names (SW14).
+            self.passthrough = v
+                .passthrough()
+                .iter()
+                .filter(|(k, _)| k != "temperature_09" && k != "temperature_10")
+                .cloned()
+                .collect();
         }
         self.wd_on = self.watchdog_on();
         Readings {
@@ -405,7 +416,7 @@ impl Backend for Hat {
     }
 
     fn passthrough(&self) -> &[(String, f64)] {
-        self.reference.as_ref().map_or(&[], Backend::passthrough)
+        &self.passthrough
     }
 
     fn lateness(&self) -> Option<Duration> {
@@ -452,10 +463,7 @@ impl Backend for Hat {
                 v.push((n, st.faults as f64));
             }
         }
-        for (slot, name) in [
-            (9, "temperature_s9_celsius"),
-            (10, "temperature_s10_celsius"),
-        ] {
+        for (slot, name) in [(9, "temperature_09"), (10, "temperature_10")] {
             if let Some(Ok(c)) = self.w1.reading(slot) {
                 v.push((name, f64::from(c.get())));
             }
@@ -554,7 +562,7 @@ mod tests {
         let h = hat.health();
         assert!(
             h.iter()
-                .any(|&(n, x)| n == "temperature_s9_celsius" && (x - 12.0).abs() < 1e-6)
+                .any(|&(n, x)| n == "temperature_09" && (x - 12.0).abs() < 1e-6)
         );
         assert!(hat.status().contains("(sim)"));
     }
