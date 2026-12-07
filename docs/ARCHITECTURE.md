@@ -275,10 +275,38 @@ costs, from `cargo run -p costos-pt1000 --example jitter`:
 | 100 µs | 0.92 K | 0.62 K | 🔴 for S4/S5 |
 
 The bench test on the 2× prototype has to show which row the Pi 4 and
-Pi 5 are in under load: `costos-bringup s1 --ohms R` (bring-up 3.4). One
-reading is one 350 ms window, so σ per reading is a bit above the 0.5 s
-column: on the simulated HAT at 20 µs, 0.15 / 0.22 / 0.29 K at 25 / 100 /
-200 °C (the ramp is flatter at high resistance), the mean within 0.02 K.
+Pi 5 are in under load: `costos-bringup s1 --ohms R` (bring-up 3.4).
+
+**Where the noise of a reading comes from, and the averaging**
+(`cargo run --release -p costos-pt1000 --example s1_noise_split`: the
+reader's real window sequence, 350 ms = 25 periods per window, 20 µs
+jitter, 1 % late interrupts):
+
+| Reading | 25 °C | 100 °C | 200 °C | Delay | Rating |
+|---|---|---|---|---|---|
+| one sensor window, newest references (first version) | 0.17 K | 0.24 K | 0.27 K | — | 🟡 |
+| … with perfect references (the sensor window's share) | 0.12 K | 0.16 K | 0.22 K | — | — |
+| … with a perfect sensor window (the calibration's share) | 0.11 K | 0.17 K | 0.16 K | — | — |
+| A: mean of the last 2 sensor windows | 0.14 K | 0.19 K | 0.21 K | +0.4 s | 🟡 |
+| **A + D4: and each reference over its last 4** (built) | **0.10 K** | **0.14 K** | **0.17 K** | +0.4 s; references ≈ 3.5 s | 🟢 |
+| A + D8 | 0.10 K | 0.13 K | 0.16 K | references ≈ 8 s | 🟢 no gain worth it |
+
+The two shares add as squares, so averaging only the sensor windows (A)
+gains ÷ 1.2, not ÷ √2: two neighbouring sensor windows share two of
+their three reference measurements. Averaging the references too (D)
+takes the rest. The reference delay only follows the board's
+temperature drift, which takes minutes. On the simulated HAT through the
+whole reader (bring-up 3.4): 0.105 / 0.145 / 0.179 K, the mean within
+0.05 K.
+
+**Glitches are not faults.** At 1 % late interrupts a window sometimes
+keeps fewer than the 20 periods the decoder needs. The reader keeps the
+last good reading for up to 2 s through such a window (and skips a
+failed reference window, whose older measurements stay valid), because
+the safety supervisor stops the pump on any sensor fault for at least
+the 60 s minimum off time. Open and short are reported from the window
+that sees them; 1-Wire does the same for CRC errors, power-on values and
+unconfirmed jumps (3 s), but not for a missing sensor.
 - Faults: the LTC2983 and the MAX31865 both detect open and short
   circuits directly. Values outside the plausible range count as faults
   too.
@@ -983,7 +1011,7 @@ the BX display:
 | What | How good | Consequence | Rating |
 |---|---|---|---|
 | Pt1000, absolute | Class B (the usual kind): ±(0.3 K + 0.5 % of the temperature), so ±0.4 K at 20 °C, ±0.6 K at 60 °C, ±0.9 K at 120 °C | A second decimal says nothing about the true temperature | — |
-| HAT electronics | ±0.3 K uncalibrated, about ±0.1 K after the two-point calibration (10.2, SW11); about 0.12 K RMS noise per reading (5.1) | Each reading's second decimal is noise | — |
+| HAT electronics | ±0.3 K uncalibrated, about ±0.1 K after the two-point calibration (10.2, SW11); about 0.10–0.17 K RMS noise per reading at 25–200 °C (5.1) | Each reading's second decimal is noise | — |
 | Averages over time | 60 readings average the noise down to about 0.015 K, so slow trends below 0.1 K are real | Keep them: but rounding each reading to 0.1 K loses nothing here, because the noise (0.12 K) is larger than the step and the rounded readings average out to the true value | 🟢 |
 | Control | ΔT is a difference (offsets partly cancel), hysteresis several kelvin | Works **unrounded**; rounding in the control path would only add error | 🟢 |
 | Metrics, `/api/status`, web page, history | — | **0.1 K** for temperatures, ΔT and the settings in K; whole W for power and Wh; 0.01 kWh; 0.1 % for percentages; integers and flags as they are; the vbus2influx passthrough as it arrives (already rounded). One rule by series name (`costosd/src/metrics.rs: decimals`) and one at the snapshot (`webview.rs: tenth`) | 🟢 |

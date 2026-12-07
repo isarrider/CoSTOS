@@ -140,29 +140,43 @@ and compares with the resistor's temperature by IEC 60751 (1000 Ω = 0 °C,
 | Value | 🟢 | 🟡 | 🔴 |
 |---|---|---|---|
 | error of the mean | ≤ 0.5 K | ≤ 1.0 K | more: a reference resistor, the divider, the decoder constants |
-| σ of the readings | ≤ 0.25 K | ≤ 0.5 K | more: the Pi's interrupt latency is too poor |
-| failed windows | 0 | ≤ 5 % | more |
+| σ of the readings, at room temperature (1100 Ω) | ≤ 0.15 K | ≤ 0.5 K | more: the Pi's interrupt latency is too poor |
+| failed windows (held through) | ≤ 5 % | ≤ 15 % | more |
+| faulted seconds (what reaches the control) | 0 | ≤ 1 % | more |
 
-The σ limits come from the jitter table in ARCHITECTURE 5.1: each reading
-is one 350 ms window, so 20 µs of interrupt jitter gives about 0.15 K at
-25 °C and 0.3 K at 200 °C (the ramp is flatter at high resistance).
-**Measured on the simulated HAT** (20 µs jitter, 1 % late interrupts):
+**How a reading is made** (ARCHITECTURE 5.1): the reader averages the
+last two sensor windows, and each reference over its last four
+measurements. The noise of a single window comes about half from the
+sensor window and half from the calibration (the references are timed
+with the same interrupt jitter), so averaging only the sensor windows
+would have gained little; `cargo run --release -p costos-pt1000 --example
+s1_noise_split [jitter_us]` shows the split.
 
-| Resistor | °C | σ | Error | 
-|---|---|---|---|
-| 1100 Ω | 25.7 | 0.15 K | +0.01 K |
-| 1385.1 Ω | 100.0 | 0.22 K | +0.01 K |
-| 1758.6 Ω | 200.0 | 0.29 K | +0.01 K |
+**Failed windows vs faulted seconds.** A window can fail without the
+sensor being at fault: late interrupts left fewer than 20 of its 25
+periods. The reader then keeps the last good reading for up to 2 s
+(about three windows) and only reports a fault if the problem lasts.
+That matters because the safety supervisor stops the pump on any sensor
+fault, for at least the 60 s minimum off time. "Faulted seconds" are
+what the control would actually see; anything above 0 needs looking at.
 
-So at 200 °C the simulated board is just 🟡 by the σ limit. For the
-control this is harmless (it decides on ΔT with a hysteresis of several
-K), and the display rounds to 0.1 K. If the real Pi is worse, a reading
-per second could average two windows (0.12 K at 20 µs, ARCHITECTURE 5.1).
+**Measured on the simulated HAT** (20 µs jitter, 1 % late interrupts,
+120 s each):
+
+| Resistor | °C | σ | Error | Failed windows | Faulted seconds | Verdict |
+|---|---|---|---|---|---|---|
+| 1100 Ω | 25.7 | 0.105 K | −0.02 K | 0 % | 0 | 🟢 |
+| 1385.1 Ω | 100.0 | 0.145 K | −0.04 K | 0 % | 0 | 🟢 |
+| 1758.6 Ω | 200.0 | 0.179 K | −0.05 K | 0.6 % | 0 | 🟡 by σ only: the limit is meant for room temperature; the ramp is flatter at high resistance |
+
+The σ limit is tied to the room-temperature reading on purpose: 🟢 there
+means the Pi is at 20 µs of jitter or better, the row the design assumes.
 
 Also run it under load (`stress-ng --cpu 4` in a second terminal), on the
 Pi 4 and the Pi 5: the jitter table's question is which row each Pi is in.
-Last, an open terminal and a short: `costosd` must report them as faults
-(the tool shows `OpenCircuit` / `ShortCircuit` under "faulted seconds").
+Last, an open terminal and a short: they must show up as faults at once,
+not held (the tool lists `OpenCircuit` / `ShortCircuit` under "faulted
+seconds", and the verdict is 🔴).
 
 ### 3.5 `onewire`
 
@@ -172,7 +186,10 @@ costos-bringup onewire --rounds 20
 
 Lists every sensor on both buses with its value, once a second. A sensor
 reading exactly 85.000 °C is still at its power-on value (🟡: supply or
-read too early). To find out which ROM ID is which, warm one sensor in
+read too early). The tool shows the raw values; `costosd` treats a single
+CRC error, power-on value or implausible jump as a glitch and keeps the
+last good value for up to 3 s, so only a lasting problem reaches the
+control (a sensor gone from the bus is reported at once). To find out which ROM ID is which, warm one sensor in
 your hand and watch which value rises. The tool ends with a skeleton of
 the map:
 
@@ -227,8 +244,8 @@ All `costos_` + the name, every second:
 | `watchdog_on`, `heartbeat_beating` | readback (GPIO 20) and heartbeat now | 0 while driving |
 | `s1_ohms`, `s1_vsat` | S1 resistance without the 50 Ω, the comparator's saturation (fraction of the rail) | v_sat drifts far from ≈ 0.035 |
 | `s1_rejected_share` | late-interrupt periods thrown away | ≫ 5 % |
-| `s1_failed_windows_total`, `s1_selftest_failures_total` | windows without a reading, failed calibrations | rising |
-| `onewire_faults_s2_total` … `_s10_total` | per sensor: CRC, power-on value, jumps, missing | rising |
+| `s1_failed_windows_total`, `s1_selftest_failures_total` | windows without a reading (held through if short), failed calibrations | rising faster than a few per hour |
+| `onewire_faults_s2_total` … `_s10_total` | per sensor: CRC, power-on value, jumps, missing; glitches held through count too | rising fast (a few a day are normal on long cables) |
 | `temperature_09`, `temperature_10` | S9 cold water in, S10 hot water out (SW14) | — |
 | `pwm_readback_ok`, `pwm_readback_percent` | the terminal against the command | 0 for more than a few seconds |
 | `pwm_mismatches_total`, `pwm_errors_total` | | rising |
