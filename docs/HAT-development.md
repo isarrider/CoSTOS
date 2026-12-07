@@ -556,6 +556,22 @@ with the same script and by eye.
 then the HAT check runs again by itself; on green, its `hat-fab` files
 are the order. Only the onewire edition is ordered (D31).
 
+**Check of the upload of 2 Dec 2026, evening — ready to order** (branch
+`CoSTOS_Hats_2026_12_02_v2`; HAT check run 46936374117, green):
+
+| Point | Found | Rating |
+|---|---|---|
+| HAT check | Green for both editions: KiCad 7 DRC clean, ground rules, BOM against the board, Gerbers, placement | 🟢 |
+| Netlist against the noon upload | Unchanged | 🟢 |
+| J1 | Now C2977589 (ZHOURI 2.54-2*20, 8.5 mm body; with the Pi's 2.54 mm header base about 11 mm spacing, flush with the 11 mm standoffs); 40 pads, 48.26 mm span, drill 1.02 mm as the datasheet says. The only BOM change | 🟢 |
+| Terminal labels | Checked pin by pin against the nets: J6 PT1+ PT1− · 5V DQ GND (1W-A) · 5V DQ GND (1W-B), J2 PWM GND FB, J4 +5V REL, each at its pin's height | 🟢 |
+| Still at the order | JLCPCB's placement preview: diodes, transistors and comparators the right way round (record any correction in `ROTATION_FIX`) | 🟡 one look |
+
+**Order:** 2 × the onewire edition (`CoSTOS_HAT_RevB`, D31), with the
+files from that run's `hat-fab` download (kept 30 days) or from
+`python3 tools/fab/fab.py` on the branch. After the order, the branch is
+merged as planned (below).
+
 **HAT check and order files (`tools/fab/fab.py`, CI job "HAT check").**
 Every upload is checked the same way with real KiCad 7, and the files
 for JLCPCB come out of the same run:
