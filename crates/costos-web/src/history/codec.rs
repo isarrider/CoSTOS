@@ -5,34 +5,53 @@
 //! moves a few hundredths of a kelvin per second, the pump speed and the
 //! flags hardly ever change, and the time stamps are one second apart. So
 //! each series of a block is stored as the *difference* to the previous
-//! second, and those differences need only a few bits. This is the same
-//! family of methods time-series databases use (delta encoding plus bit
-//! packing, as in VictoriaMetrics, Prometheus or "Simple-8b"/"FOR").
+//! second: mostly zeros and small numbers, which zstd then squeezes. This
+//! is the same family of methods time-series databases use (delta
+//! encoding, then a general compressor over the columns).
 //!
-//! **Steps, per block (10 minutes = 600 samples), per column:**
+//! **Steps, per block (10 minutes = 600 samples):**
 //!
 //! 1. *Fixed point.* Temperatures and ΔT in 0.01 K, heat output in 0.1 W,
 //!    as integers ([`Fixed`]). This is the only rounding in the whole
 //!    method (see "lossless" below).
-//! 2. *Delta.* Each value minus the one before (the first: minus zero). For
+//! 2. *Columns.* All 600 time stamps, then all masks, then all S1 values,
+//!    and so on: similar numbers next to each other, which is what a
+//!    compressor finds best.
+//! 3. *Delta.* Each value minus the one before (the first: minus zero). For
 //!    the time stamps: the difference minus 1000 ms, so exact seconds give
-//!    0 and only jitter and gaps cost bits.
-//! 3. *Zigzag.* Signed to unsigned: 0, −1, 1, −2, 2 … → 0, 1, 2, 3, 4 …, so
-//!    small differences of either sign are small numbers.
-//! 4. *Bit packing in groups of 64.* One byte says how many bits the
-//!    largest number of the group needs (0 … 64), then the 64 numbers at
-//!    exactly that width (the first value of a column, its absolute start,
-//!    gets a group of its own). Where most differences are 0 (a value
-//!    held for a few seconds, then a jump: vbus2influx updates about every
-//!    5 s), a *sparse* group is smaller: one bit per second "changed or
-//!    not", then only the changed values. Each group takes whichever of
-//!    the two is smaller. A group that does not change at all (a constant
-//!    pump speed, no alarm, a sensor that holds its value) costs one byte
-//!    for 64 seconds.
+//!    0 and only jitter and gaps cost anything.
+//! 4. *Zigzag, then varint.* Signed to unsigned (0, −1, 1, −2, 2 … → 0, 1,
+//!    2, 3, 4 …), then written in as few bytes as needed, 7 bits a byte
+//!    (LEB128): a held value is one `0` byte, a 0.1 K step one byte, any
+//!    jump still exact.
+//! 5. *zstd level 9* over the whole block (the C library, the same one the
+//!    metric buffer uses). Long runs of `0` bytes (held values, constant
+//!    columns, missing sensors) and repeating step patterns (vbus2influx's
+//!    5-second updates) cost next to nothing.
 //!
 //! Missing values (NaN) are a bit in a per-second presence mask (itself a
 //! column, so "always present" costs nearly nothing); the value column
-//! then repeats the last value, which keeps the differences small.
+//! then repeats the last value, which keeps the differences at zero.
+//!
+//! **Why zstd instead of hand-written bit packing** (until 2026-12-08 the
+//! columns were bit-packed in groups of 64, with sparse groups for held
+//! values). Measured with the example `history_size` (7 days each,
+//! bytes per second including the bookkeeping; query = all 7 days):
+//!
+//! | Method | Recorded BX days (shadow) | HAT-like noise | Smooth synthetic | Query | Rating |
+//! |---|---|---|---|---|---|
+//! | Bit packing (until 2026-12-08) | 1.19 | 5.64 | 1.03 | 35–47 ms | 🟡 |
+//! | Bit packing, then zstd -3 on top | ≈ 0.8 | ≈ 4.9 | ≈ 0.6 | ≈ +50 % | 🟡 slower |
+//! | Plain fixed-point values (rows or columns), zstd -3 … -19 | 2.6–3.3 | 6.2–9.8 | 3.4–3.8 | | 🔴 |
+//! | **Columns of differences as varints, zstd -9** (now) | **0.62** | **3.16** | **0.41** | 43–50 ms | 🟢 |
+//!
+//! About half the memory, and some 400 lines of bit arithmetic replaced
+//! by a few varint helpers. zstd finds what the bit packing had to be
+//! told: runs of held values, the repeating 5-second step pattern,
+//! constant columns. The extra level costs nothing that matters: a block
+//! is packed once every ten minutes (well under a millisecond), and
+//! unpacking takes the same time at any level. The history is never
+//! written to disk, so the format can change freely between versions.
 //!
 //! **Lossless?** After step 1, yes: [`decode`] gives back exactly the
 //! fixed-point samples [`encode`] got (tested on random data). Step 1
@@ -48,8 +67,6 @@ use crate::snapshot::TEMPS;
 const TEMP_SCALE: f32 = 100.0;
 /// Heat output: tenths of a watt.
 const HEAT_SCALE: f32 = 10.0;
-/// Values per bit-packing group.
-const GROUP: usize = 64;
 
 /// The presence and flag bits of a sample, one mask per second.
 mod bit {
@@ -171,208 +188,78 @@ impl Fixed {
     }
 }
 
-// --- bits -----------------------------------------------------------------
+// --- the integer columns --------------------------------------------------
 
-/// Appends values of a given bit width, least significant bit first.
-#[derive(Default)]
-struct BitWriter {
-    out: Vec<u8>,
-    acc: u128,
-    n: u32,
-}
+/// zstd level for a block: once every ten minutes, so a strong level is
+/// cheap (well under a millisecond here); unpacking costs the same at any
+/// level.
+const LEVEL: i32 = 9;
 
-// The bit arithmetic below is bounded: `width` ≤ 64 (checked by the
-// callers' `min(64)` and the width computation) and `n` < 72 bits pending
-// in a 128-bit accumulator, so no shift or sum can overflow.
-#[allow(clippy::arithmetic_side_effects)]
-impl BitWriter {
-    fn put(&mut self, v: u64, width: u32) {
-        if width == 0 {
-            return;
-        }
-        let v = if width >= 64 {
-            v
-        } else {
-            v & ((1_u64 << width) - 1)
-        };
-        self.acc |= u128::from(v) << self.n;
-        self.n += width;
-        while self.n >= 8 {
-            #[allow(clippy::cast_possible_truncation)] // the low byte, on purpose
-            self.out.push(self.acc as u8);
-            self.acc >>= 8;
-            self.n -= 8;
-        }
-    }
+/// A block unpacks to at most this much: 600 samples × 19 columns × at
+/// most 10 varint bytes, plus the header; generous against damage.
+const MAX_RAW: usize = 1 << 20;
 
-    fn byte(&mut self, b: u8) {
-        self.put(u64::from(b), 8);
-    }
-
-    fn finish(mut self) -> Vec<u8> {
-        if self.n > 0 {
-            #[allow(clippy::cast_possible_truncation)]
-            self.out.push(self.acc as u8);
-        }
-        self.out
-    }
-}
-
-/// Reads what [`BitWriter`] wrote. Reading past the end gives zeros (a
-/// block is only ever read as written; the tests cover that).
-struct BitReader<'a> {
-    data: &'a [u8],
-    pos: usize,
-    acc: u128,
-    n: u32,
-}
-
-// Bounded as in `BitWriter`: `width` ≤ 64, `n` < 72.
-#[allow(clippy::arithmetic_side_effects)]
-impl<'a> BitReader<'a> {
-    const fn new(data: &'a [u8]) -> Self {
-        Self {
-            data,
-            pos: 0,
-            acc: 0,
-            n: 0,
-        }
-    }
-
-    fn get(&mut self, width: u32) -> u64 {
-        if width == 0 {
-            return 0;
-        }
-        while self.n < width {
-            let b = self.data.get(self.pos).copied().unwrap_or(0);
-            self.pos = self.pos.saturating_add(1);
-            self.acc |= u128::from(b) << self.n;
-            self.n += 8;
-        }
-        let mask = if width >= 64 {
-            u128::from(u64::MAX)
-        } else {
-            (1_u128 << width) - 1
-        };
-        #[allow(clippy::cast_possible_truncation)] // masked to `width` ≤ 64 bits
-        let v = (self.acc & mask) as u64;
-        self.acc >>= width;
-        self.n -= width;
-        v
-    }
-}
-
+/// Signed to unsigned, small magnitudes stay small: 0, −1, 1, −2 … → 0, 1,
+/// 2, 3 …
 const fn zigzag(v: i64) -> u64 {
     #[allow(clippy::cast_sign_loss)] // the zigzag mapping, on purpose
     let r = ((v << 1) ^ (v >> 63)) as u64;
     r
 }
 
+/// Undoes [`zigzag`].
 const fn unzigzag(u: u64) -> i64 {
     #[allow(clippy::cast_possible_wrap)] // the inverse mapping, on purpose
     let r = ((u >> 1) as i64) ^ ((u & 1) as i64).wrapping_neg();
     r
 }
 
-/// Marks a sparse group in its width byte (the width itself is 0 … 64).
-const SPARSE: u8 = 0x80;
-
-/// Writes one group: one width byte, then either all values at that width
-/// (dense), or, when that is smaller, a map with one bit per value saying
-/// "changed" and only the changed (non-zero) values (sparse, marked by
-/// [`SPARSE`] in the width byte). Sparse wins where a value holds for a
-/// few seconds and then jumps, as vbus2influx's 5-second updates do.
-fn put_group(w: &mut BitWriter, g: &[u64]) {
-    let width = g
-        .iter()
-        .map(|v| 64_u32.saturating_sub(v.leading_zeros()))
-        .max()
-        .unwrap_or(0);
-    let n = u32::try_from(g.len()).unwrap_or(u32::MAX);
-    let changed = u32::try_from(g.iter().filter(|v| **v != 0).count()).unwrap_or(u32::MAX);
-    let dense_bits = n.saturating_mul(width);
-    let sparse_bits = n.saturating_add(changed.saturating_mul(width));
-    #[allow(clippy::cast_possible_truncation)] // 0 … 64
-    let wb = width as u8;
-    if width > 0 && sparse_bits < dense_bits {
-        w.byte(SPARSE | wb);
-        for &v in g {
-            w.put(u64::from(v != 0), 1);
-        }
-        for &v in g.iter().filter(|v| **v != 0) {
-            w.put(v, width);
-        }
-    } else {
-        w.byte(wb);
-        for &v in g {
-            w.put(v, width);
-        }
+/// Appends `v` as a varint (LEB128): 7 bits a byte, the high bit set on
+/// every byte but the last. 0 … 127 take one byte, a `u64` at most ten.
+fn put_varint(out: &mut Vec<u8>, mut v: u64) {
+    while v >= 0x80 {
+        #[allow(clippy::cast_possible_truncation)] // the low 7 bits, on purpose
+        out.push((v as u8) | 0x80);
+        v >>= 7;
     }
+    #[allow(clippy::cast_possible_truncation)] // < 0x80
+    out.push(v as u8);
 }
 
-/// Reads one group of `k` values written by [`put_group`].
-fn get_group(r: &mut BitReader<'_>, k: usize, out: &mut Vec<u64>) {
-    let wb = u8::try_from(r.get(8)).unwrap_or(0);
-    let width = u32::from(wb & !SPARSE).min(64);
-    if wb & SPARSE != 0 {
-        let map: Vec<bool> = (0..k).map(|_| r.get(1) != 0).collect();
-        for changed in map {
-            out.push(if changed { r.get(width) } else { 0 });
-        }
-    } else {
-        for _ in 0..k {
-            out.push(r.get(width));
+/// Reads what [`put_varint`] wrote at `*pos`; `None` past the end or on
+/// more than ten bytes (a damaged block).
+fn get_varint(data: &[u8], pos: &mut usize) -> Option<u64> {
+    let mut v = 0_u64;
+    for shift in (0..70).step_by(7) {
+        let b = *data.get(*pos)?;
+        *pos = pos.checked_add(1)?;
+        v |= u64::from(b & 0x7f).checked_shl(shift)?;
+        if b & 0x80 == 0 {
+            return Some(v);
         }
     }
+    None
 }
 
-/// Writes one column of differences (already zigzagged): the first value
-/// alone in its own group (it is the absolute start value, e.g. 2000 for
-/// 20.00 °C, and would otherwise widen its whole group), the rest in
-/// groups of [`GROUP`].
-fn put_column(w: &mut BitWriter, vals: &[u64]) {
-    let Some((&head, rest)) = vals.split_first() else {
-        return;
-    };
-    put_group(w, &[head]);
-    for g in rest.chunks(GROUP) {
-        put_group(w, g);
+/// Appends a column of differences: each value (or, where `present` is
+/// false, the previous one held) minus the one before, zigzagged, as
+/// varints.
+fn put_column(out: &mut Vec<u8>, vals: impl Iterator<Item = (i64, bool)>) {
+    let mut prev = 0_i64;
+    for (v, present) in vals {
+        let v = if present { v } else { prev };
+        put_varint(out, zigzag(v.wrapping_sub(prev)));
+        prev = v;
     }
 }
 
 /// Reads `n` values of one column written by [`put_column`].
-fn get_column(r: &mut BitReader<'_>, n: usize) -> Vec<u64> {
-    let mut out = Vec::with_capacity(n);
-    if n > 0 {
-        get_group(r, 1, &mut out);
-    }
-    while out.len() < n {
-        let k = n.saturating_sub(out.len()).min(GROUP);
-        get_group(r, k, &mut out);
-    }
-    out
-}
-
-/// Differences of an integer series, zigzagged; `hold` replaces values
-/// whose presence bit is clear by the previous one first.
-fn deltas(vals: impl Iterator<Item = (i64, bool)>) -> Vec<u64> {
+fn get_column(data: &[u8], pos: &mut usize, n: usize) -> Option<Vec<i64>> {
     let mut prev = 0_i64;
-    vals.map(|(v, present)| {
-        let v = if present { v } else { prev };
-        let d = zigzag(v.wrapping_sub(prev));
-        prev = v;
-        d
-    })
-    .collect()
-}
-
-/// Undoes [`deltas`].
-fn undelta(ds: &[u64]) -> Vec<i64> {
-    let mut prev = 0_i64;
-    ds.iter()
-        .map(|&d| {
-            prev = prev.wrapping_add(unzigzag(d));
-            prev
+    (0..n)
+        .map(|_| {
+            prev = prev.wrapping_add(unzigzag(get_varint(data, pos)?));
+            Some(prev)
         })
         .collect()
 }
@@ -381,95 +268,131 @@ fn undelta(ds: &[u64]) -> Vec<i64> {
 
 /// Packs samples into a block (they must be in time order; at most
 /// `u16::MAX` of them).
+///
+/// Layout before zstd: the count (`u16`, little endian); then, if any, the
+/// first time stamp (`i64`, little endian), the other time stamps as
+/// varints of "difference minus 1000 ms", and the 17 columns mask, S1 …
+/// S10, ΔT, heat, speed, requested, state, BX speed, each as varints of
+/// differences (`put_column`).
 #[must_use]
 pub fn encode(samples: &[Fixed]) -> Vec<u8> {
-    let mut w = BitWriter::default();
     let n = u16::try_from(samples.len()).unwrap_or(u16::MAX);
     let samples = samples.get(..usize::from(n)).unwrap_or(samples);
-    w.put(u64::from(n), 16);
-    let Some(first) = samples.first() else {
-        return w.finish();
-    };
-    #[allow(clippy::cast_sign_loss)] // stored as raw bits, read back as i64
-    w.put(first.t_ms as u64, 64);
-    // Time: difference minus one second, so steady seconds cost 0 bits.
-    let mut prev = first.t_ms;
-    let t: Vec<u64> = samples
-        .iter()
-        .map(|s| {
-            let d = s.t_ms.wrapping_sub(prev).wrapping_sub(1000);
+    // Mostly one byte per value; sized so it rarely grows.
+    let mut raw = Vec::with_capacity(samples.len().saturating_mul(20).saturating_add(10));
+    raw.extend_from_slice(&n.to_le_bytes());
+    if let Some(first) = samples.first() {
+        raw.extend_from_slice(&first.t_ms.to_le_bytes());
+        // Time: difference minus one second, so steady seconds are 0.
+        let mut prev = first.t_ms;
+        for s in samples.iter().skip(1) {
+            put_varint(
+                &mut raw,
+                zigzag(s.t_ms.wrapping_sub(prev).wrapping_sub(1000)),
+            );
             prev = s.t_ms;
-            zigzag(d)
-        })
-        .collect();
-    put_column(&mut w, t.get(1..).unwrap_or(&[]));
-    put_column(
-        &mut w,
-        &deltas(samples.iter().map(|s| (i64::from(s.mask), true))),
-    );
-    for k in 0..TEMPS {
+        }
+        put_column(&mut raw, samples.iter().map(|s| (i64::from(s.mask), true)));
+        for k in 0..TEMPS {
+            put_column(
+                &mut raw,
+                samples.iter().map(|s| {
+                    (
+                        i64::from(s.temps.get(k).copied().unwrap_or(0)),
+                        s.mask & (1 << k) != 0,
+                    )
+                }),
+            );
+        }
         put_column(
-            &mut w,
-            &deltas(samples.iter().map(|s| {
-                (
-                    i64::from(s.temps.get(k).copied().unwrap_or(0)),
-                    s.mask & (1 << k) != 0,
-                )
-            })),
-        );
-    }
-    put_column(
-        &mut w,
-        &deltas(
+            &mut raw,
             samples
                 .iter()
                 .map(|s| (i64::from(s.delta_t), s.mask & bit::DELTA_T != 0)),
-        ),
-    );
-    put_column(
-        &mut w,
-        &deltas(
+        );
+        put_column(
+            &mut raw,
             samples
                 .iter()
                 .map(|s| (i64::from(s.heat), s.mask & bit::HEAT != 0)),
-        ),
-    );
-    let small: [fn(&Fixed) -> u8; 4] = [|s| s.speed, |s| s.requested, |s| s.status, |s| s.bx];
-    for field in small {
-        put_column(
-            &mut w,
-            &deltas(samples.iter().map(|s| (i64::from(field(s)), true))),
         );
+        let small: [fn(&Fixed) -> u8; 4] = [|s| s.speed, |s| s.requested, |s| s.status, |s| s.bx];
+        for field in small {
+            put_column(
+                &mut raw,
+                samples.iter().map(|s| (i64::from(field(s)), true)),
+            );
+        }
     }
-    w.finish()
+    // zstd on a buffer in memory fails only on an impossible level or out
+    // of memory; the raw form is a valid (if larger) fallback that
+    // `decode` cannot read, so an empty block is the honest answer then.
+    zstd::bulk::compress(&raw, LEVEL).unwrap_or_default()
 }
 
-/// Unpacks a block made by [`encode`].
+/// Unpacks a block made by [`encode`]. A damaged block (never written
+/// here, only read as written; the tests cover it) gives no samples
+/// instead of a panic.
 #[must_use]
 pub fn decode(block: &[u8]) -> Vec<Fixed> {
-    let mut r = BitReader::new(block);
-    let n = usize::try_from(r.get(16)).unwrap_or(0);
+    unzstd(block)
+        .and_then(|raw| decode_raw(&raw))
+        .unwrap_or_default()
+}
+
+thread_local! {
+    /// One decompression context per thread, reused: a query unpacks up
+    /// to 4 464 blocks (31 days), and a fresh context each time would cost
+    /// an allocation of its own per block.
+    static UNZSTD: std::cell::RefCell<Option<zstd::bulk::Decompressor<'static>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// zstd back to the raw layout. The buffer is sized from the size the
+/// frame header states (`encode` always writes it), at most [`MAX_RAW`];
+/// sizing it at [`MAX_RAW`] every time would allocate 1 MB per block.
+fn unzstd(block: &[u8]) -> Option<Vec<u8>> {
+    let size = zstd::zstd_safe::get_frame_content_size(block).ok()??;
+    let size = usize::try_from(size).ok().filter(|s| *s <= MAX_RAW)?;
+    UNZSTD.with(|cell| {
+        let mut slot = cell.try_borrow_mut().ok()?;
+        if slot.is_none() {
+            *slot = zstd::bulk::Decompressor::new().ok();
+        }
+        let d = slot.as_mut()?;
+        let raw = d.decompress(block, size).ok()?;
+        (raw.len() == size).then_some(raw)
+    })
+}
+
+/// [`decode`] after zstd: the layout [`encode`] describes.
+fn decode_raw(raw: &[u8]) -> Option<Vec<Fixed>> {
+    let n = usize::from(u16::from_le_bytes(raw.get(..2)?.try_into().ok()?));
     if n == 0 {
-        return Vec::new();
+        return Some(Vec::new());
     }
-    #[allow(clippy::cast_possible_wrap)] // raw bits written by `encode`
-    let t0 = r.get(64) as i64;
-    let tds = get_column(&mut r, n.saturating_sub(1));
+    let t0 = i64::from_le_bytes(raw.get(2..10)?.try_into().ok()?);
+    let mut pos = 10_usize;
     let mut t = Vec::with_capacity(n);
     t.push(t0);
     let mut prev = t0;
-    for d in tds {
-        prev = prev.wrapping_add(unzigzag(d)).wrapping_add(1000);
+    for _ in 1..n {
+        prev = prev
+            .wrapping_add(unzigzag(get_varint(raw, &mut pos)?))
+            .wrapping_add(1000);
         t.push(prev);
     }
-    let int = |r: &mut BitReader<'_>| undelta(&get_column(r, n));
-    let mask = int(&mut r);
-    let temps: Vec<Vec<i64>> = (0..TEMPS).map(|_| int(&mut r)).collect();
-    let delta_t = int(&mut r);
-    let heat = int(&mut r);
-    let small: Vec<Vec<i64>> = (0..4).map(|_| int(&mut r)).collect();
+    let mask = get_column(raw, &mut pos, n)?;
+    let temps: Vec<Vec<i64>> = (0..TEMPS)
+        .map(|_| get_column(raw, &mut pos, n))
+        .collect::<Option<_>>()?;
+    let delta_t = get_column(raw, &mut pos, n)?;
+    let heat = get_column(raw, &mut pos, n)?;
+    let small: Vec<Vec<i64>> = (0..4)
+        .map(|_| get_column(raw, &mut pos, n))
+        .collect::<Option<_>>()?;
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // written from these types
-    (0..n)
+    let out = (0..n)
         .map(|i| {
             let at = |c: &Vec<i64>| c.get(i).copied().unwrap_or(0);
             let mut tt = [0_i32; TEMPS];
@@ -503,7 +426,8 @@ pub fn decode(block: &[u8]) -> Vec<Fixed> {
                 mask: m,
             }
         })
-        .collect()
+        .collect();
+    Some(out)
 }
 
 #[cfg(test)]
@@ -511,7 +435,9 @@ pub fn decode(block: &[u8]) -> Vec<Fixed> {
     clippy::arithmetic_side_effects,
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
-    clippy::cast_precision_loss
+    clippy::cast_precision_loss,
+    clippy::indexing_slicing,
+    clippy::unwrap_used
 )]
 mod tests {
     use super::*;
@@ -572,22 +498,48 @@ mod tests {
     }
 
     /// Lossless after the fixed-point step: random values, gaps, missing
-    /// values, every block length up to two groups and a full block.
+    /// values, short blocks and a full one.
     #[test]
     fn round_trip_is_exact() {
-        for (seed, n) in [
-            (1, 0),
-            (2, 1),
-            (3, 2),
-            (4, 63),
-            (5, 64),
-            (6, 65),
-            (7, 129),
-            (8, 600),
-        ] {
+        for (seed, n) in [(1, 0), (2, 1), (3, 2), (4, 63), (5, 64), (7, 129), (8, 600)] {
             let b = random_block(seed, n);
             assert_eq!(decode(&encode(&b)), b, "seed {seed}, n {n}");
         }
+    }
+
+    /// Extreme values still round-trip: the largest jumps, a clock far
+    /// back, values at the type limits.
+    #[test]
+    fn extremes_round_trip() {
+        let mut b = random_block(9, 4);
+        b[0].t_ms = i64::MIN + 5;
+        b[1].t_ms = i64::MAX - 5;
+        b[1].temps[0] = i32::MAX;
+        b[1].mask |= 1;
+        b[2].temps[0] = i32::MIN;
+        b[2].mask |= 1;
+        b[3].heat = i32::MIN;
+        b[3].mask |= bit::HEAT;
+        assert_eq!(decode(&encode(&b)), b);
+        for v in [0, 1, 127, 128, 16_383, 16_384, u64::MAX] {
+            let mut out = Vec::new();
+            put_varint(&mut out, v);
+            let mut pos = 0;
+            assert_eq!(get_varint(&out, &mut pos), Some(v));
+            assert_eq!(pos, out.len());
+        }
+    }
+
+    /// A damaged block gives no samples, never a panic.
+    #[test]
+    fn damaged_block_is_empty() {
+        let packed = encode(&random_block(10, 600));
+        assert!(decode(&packed[..packed.len() / 2]).is_empty());
+        assert!(decode(b"not zstd").is_empty());
+        assert!(decode(&[]).is_empty());
+        // Valid zstd, but the columns end too early.
+        let short = zstd::bulk::compress(&[5, 0, 1, 2, 3, 4, 5, 6, 7, 8, 0], 3).unwrap();
+        assert!(decode(&short).is_empty());
     }
 
     /// The fixed-point step: 0.01 K and 0.1 W, NaN kept as missing.
@@ -605,7 +557,7 @@ mod tests {
         assert!(back.delta_t.is_nan());
     }
 
-    /// Constant series cost one byte per 64 seconds per column.
+    /// A constant block is a few dozen bytes for ten minutes.
     #[test]
     fn constant_block_is_tiny() {
         let mut s = Sample::empty(0);
@@ -618,16 +570,14 @@ mod tests {
             })
             .collect();
         let bytes = encode(&b).len();
-        // 2 + 8 header, 19 columns × (10 groups × 1 byte + the start
-        // value): about 225 bytes, under 0.4 byte per second.
-        assert!(bytes < 240, "{bytes}");
+        assert!(bytes < 60, "{bytes}");
         assert_eq!(decode(&encode(&b)), b);
     }
 
-    /// Held values (a jump every 5th second, as from vbus2influx) take
-    /// sparse groups: about a third of the dense size, still exact.
+    /// Held values (a 0.1 K step every 5th second, as from vbus2influx):
+    /// well under a byte per second for the whole sample.
     #[test]
-    fn held_values_go_sparse() {
+    fn held_values_are_cheap() {
         let b: Vec<Fixed> = (0..600)
             .map(|k: i64| {
                 let mut s = Sample::empty(k * 1000);
@@ -635,19 +585,8 @@ mod tests {
                 Fixed::of(&s)
             })
             .collect();
-        let mut dense = BitWriter::default();
-        let vals = deltas(b.iter().map(|s| (i64::from(s.temps[0]), true)));
-        for g in vals.chunks(GROUP) {
-            let width = g.iter().map(|v| 64 - v.leading_zeros()).max().unwrap_or(0);
-            dense.byte(width as u8);
-            for &v in g {
-                dense.put(v, width);
-            }
-        }
-        let mut sparse = BitWriter::default();
-        put_column(&mut sparse, &vals);
-        let (d, s) = (dense.finish().len(), sparse.finish().len());
-        assert!(s * 2 < d, "sparse {s} vs dense {d}");
+        let bytes = encode(&b).len();
+        assert!(bytes < 120, "{bytes}");
         assert_eq!(decode(&encode(&b)), b);
     }
 

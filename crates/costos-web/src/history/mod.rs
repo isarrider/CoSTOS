@@ -15,15 +15,16 @@
 //!
 //! **Packed.** The newest ten minutes stay as they are (a push costs
 //! nothing); every full ten minutes are packed into a block ([`codec`]:
-//! fixed point, differences, bit packing, sparse groups for held values).
-//! Measured with the `history_size` example (7 days each):
+//! fixed point, columns of differences as varints, then zstd level 9).
+//! Measured with the `history_size` example (7 days each; in brackets the
+//! hand-written bit packing used until 2026-12-08):
 //!
 //! | Data | Bytes per second | Per day | 31 days | Gain |
 //! |---|---|---|---|---|
-//! | Recorded BX days via vbus2influx (shadow mode) | 1.2 | 0.10 MB | 3.2 MB | 54× |
-//! | The same with HAT-like noise on S1–S8 (0.12 K RMS, handed over in 0.1 K) | 5.6 | 0.49 MB | 15 MB | 11× |
-//! | The HAT with all ten sensors noisy (estimate: two more noisy columns) | ≈ 7 | ≈ 0.6 MB | ≈ 19 MB | ≈ 9× |
-//! | Smooth synthetic (like the simulator) | 1.0 | 0.09 MB | 2.8 MB | 62× |
+//! | Recorded BX days via vbus2influx (shadow mode) | 0.62 (1.19) | 0.05 MB | 1.7 MB | 103× (54×) |
+//! | The same with HAT-like noise on S1–S8 (0.12 K RMS, handed over in 0.1 K) | 3.16 (5.64) | 0.27 MB | 8.5 MB | 20× (11×) |
+//! | The HAT with all ten sensors noisy (estimate: two more noisy columns) | ≈ 4 | ≈ 0.35 MB | ≈ 11 MB | ≈ 16× |
+//! | Smooth synthetic (like the simulator) | 0.41 (1.03) | 0.04 MB | 1.1 MB | 156× (62×) |
 //!
 //! Lossless after rounding to 0.01 K and 0.1 W ([`codec`] explains). Noise
 //! is what costs: it cannot be compressed, so the HAT's sensors set the
@@ -36,8 +37,8 @@
 //! the state numbers take the bucket's last value; "alarm" and "inhibit"
 //! are true if they were true at any second of the bucket, so a short
 //! alarm never averages away. The result is columnar JSON (one array per
-//! series), which charts use directly. Seven days take about 40 ms here
-//! (a few hundred on a Pi).
+//! series), which charts use directly. Seven days take about 45 ms here
+//! (a few hundred on a Pi), as with the bit packing before.
 //!
 //! **Concurrency.** The control loop pushes once a second under a write
 //! lock held for nanoseconds (packing a block once every ten minutes takes
@@ -54,7 +55,7 @@ use std::sync::Arc;
 use serde::Serialize;
 
 /// The largest history: 31 days of seconds (`--history 31`). Longer
-/// would fit in memory (15 MB for 31 days of HAT data), but a query over
+/// would fit in memory (about 11 MB for 31 days of HAT data), but a query over
 /// all of it unpacks every second; per-block summaries would lift that.
 pub const MAX_SECONDS: u64 = 31 * 86_400;
 

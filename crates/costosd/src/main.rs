@@ -179,8 +179,8 @@ metrics (ARCHITECTURE 6.5):
                        (read-only overview for now, ARCHITECTURE 7)
   --history DAYS       per-second history kept in memory (packed) for the
                        web interface and /api/history, independent of
-                       VictoriaMetrics; about 0.1 MB a day in shadow mode,
-                       0.5 MB with the HAT; lost on restart
+                       VictoriaMetrics; about 0.05 MB a day in shadow mode,
+                       0.35 MB with the HAT; lost on restart
                        (default 7, 0 = off, at most 31)
   --no-clock-wait      send metrics at once after a boot, even before NTP
                        has set the clock (default: hold them until
@@ -710,15 +710,15 @@ fn run(o: &Options) -> Result<(), String> {
             let w = costos_web::Web::start(addr, u64::from(o.history_days).saturating_mul(86_400))
                 .map_err(|e| format!("--web {addr}: {e}"))?;
             if o.history_days > 0 {
-                // Measured (ARCHITECTURE 7.1): ≈ 1.2 B/s on vbus2influx
-                // data, ≈ 5.6 B/s with HAT-like noise on S1-S8; with all
-                // ten sensors noisy (the HAT's S1-S10) about 7 B/s,
-                // 0.6 MB a day (estimate: two more noisy columns).
+                // Measured (ARCHITECTURE 7.1): ≈ 0.6 B/s on vbus2influx
+                // data, ≈ 3.2 B/s with HAT-like noise on S1-S8; with all
+                // ten sensors noisy (the HAT's S1-S10) about 4 B/s,
+                // 0.35 MB a day (estimate: two more noisy columns).
                 eprintln!(
                     "history: {} days in memory, packed (about {:.1}-{:.1} MB when full)",
                     o.history_days,
-                    f64::from(o.history_days) * 0.1,
-                    f64::from(o.history_days) * 0.6
+                    f64::from(o.history_days) * 0.05,
+                    f64::from(o.history_days) * 0.35
                 );
             }
             eprintln!("web: http://{}/", w.addr());
