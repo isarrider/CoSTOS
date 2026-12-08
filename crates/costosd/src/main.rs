@@ -47,6 +47,7 @@
 #[macro_use]
 mod log;
 mod backend;
+mod clock;
 mod derived;
 mod draw;
 mod hat;
@@ -101,6 +102,8 @@ struct Options {
     metrics: Option<String>,
     metrics_token: Option<String>,
     metrics_buffer: usize,
+    /// Hold metric samples until the clock is synced (`--no-clock-wait`).
+    clock_wait: bool,
     /// Web interface address (`--web`).
     web: Option<std::net::SocketAddr>,
     /// Clear the saved latched alarms and the inhibit at the start.
@@ -175,6 +178,9 @@ metrics (ARCHITECTURE 6.5):
                        VictoriaMetrics; about 0.1 MB a day in shadow mode,
                        0.5 MB with the HAT; lost on restart
                        (default 7, 0 = off, at most 31)
+  --no-clock-wait      send metrics at once after a boot, even before NTP
+                       has set the clock (default: hold them until
+                       systemd-timesyncd reports the sync, then re-stamp)
   --metrics-buffer N   samples kept while VictoriaMetrics is unreachable
                        (memory only, default 21600 = 6 h)
 
@@ -211,6 +217,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String>
         metrics: None,
         metrics_token: None,
         metrics_buffer: 21_600,
+        clock_wait: true,
         web: None,
         acknowledge: false,
         history_days: 7,
@@ -226,6 +233,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String>
         match a.as_str() {
             "--state-dir" => o.state_dir = PathBuf::from(value("--state-dir")?),
             "--sim" => {}
+            "--no-clock-wait" => o.clock_wait = false,
             "--hat" => o.hat = Some(hat::HatKind::Real),
             "--hat-sim" => o.hat = Some(hat::HatKind::Sim),
             "--onewire" => o.onewire = Some(value("--onewire")?),
@@ -626,6 +634,26 @@ fn run(o: &Options) -> Result<(), String> {
         eprintln!("metrics: {url} (queue up to {} samples)", o.metrics_buffer);
         metrics::Metrics::start(url, o.metrics_token.clone(), o.metrics_buffer)
     });
+    // Metric samples wait for a synced clock (real time only: the
+    // simulator stamps its own seconds).
+    let (mut clock_gate, clock_how) = clock::ClockGate::new(
+        std::path::Path::new(clock::TIMESYNC_DIR),
+        o.clock_wait && real_time && metrics.is_some(),
+        o.metrics_buffer,
+    );
+    if metrics.is_some() && real_time {
+        match clock_how {
+            clock::Wait::Holding => eprintln!(
+                "metrics: holding samples until systemd-timesyncd has set the clock, then re-stamping them"
+            ),
+            clock::Wait::Synced => {}
+            clock::Wait::NotWaiting if o.clock_wait => eprintln!(
+                "metrics: can't tell whether the clock is synced (no {}): sending at once",
+                clock::TIMESYNC_DIR
+            ),
+            clock::Wait::NotWaiting => {}
+        }
+    }
     let sim_start_ms = metrics::now_ms();
     let web = match o.web {
         Some(addr) => {
@@ -754,7 +782,7 @@ fn run(o: &Options) -> Result<(), String> {
                     numbers.get(i).copied().unwrap_or(0),
                 )
             });
-            m.push(metrics::sample(
+            let sample = metrics::sample(
                 &out,
                 channels,
                 extra,
@@ -778,11 +806,25 @@ fn run(o: &Options) -> Result<(), String> {
                     // Health of the Pi itself (left out where /sys lacks it).
                     d.extend(host::series());
                     d.extend(m.series());
+                    d.push(("clock_holding", f64::from(u8::from(clock_gate.holding()))));
+                    #[allow(clippy::cast_precision_loss)]
+                    d.push(("clock_held_dropped_total", clock_gate.dropped() as f64));
                     d
                 },
                 class,
                 ts,
-            ));
+            );
+            let was_holding = clock_gate.holding();
+            let ready = clock_gate.pass(ts, sample);
+            if was_holding && !clock_gate.holding() {
+                eprintln!(
+                    "metrics: clock synced, sending {} held samples re-stamped",
+                    ready.len()
+                );
+            }
+            for s in ready {
+                m.push(s);
+            }
         }
         if let Some(cmp) = comparison.as_mut() {
             let events = cmp.observe(
@@ -940,6 +982,12 @@ mod tests {
         assert_eq!(o.hat, Some(hat::HatKind::Sim));
         assert!(!o.watchdog_test);
         assert!(parse_args(args("--state-dir x --hat --pwm-hz 50")).is_err());
+        assert!(parse_args(args("--state-dir x")).unwrap().clock_wait);
+        assert!(
+            !parse_args(args("--state-dir x --no-clock-wait"))
+                .unwrap()
+                .clock_wait
+        );
         assert!(parse_args(args("--state-dir x --shadow https://x/")).is_err());
         assert!(parse_args(args("--state-dir x --shadow 192.168.1.20")).is_err());
         assert!(parse_args(args("--state-dir x --shadow http://")).is_err());
