@@ -11,7 +11,7 @@
 #
 # Run in shadow mode on the Pi that runs vbus2influx:
 #   docker run -d --name costos --network host \
-#     -v /srv/costos:/data -e TZ=Europe/Berlin \
+#     -v costos:/data -e TZ=Europe/Berlin \
 #     ghcr.io/isarrider/costos --shadow http://localhost:11110/
 # (vbus2influx elsewhere: its address instead of localhost.)
 #
@@ -20,7 +20,7 @@
 # (the Pi 5 from scratch and a tighter way without --privileged:
 # docs/bring-up.md sections 6 and 7):
 #   docker run -d --name costos --restart unless-stopped --network host --privileged \
-#     -v /srv/costos:/data -e TZ=Europe/Berlin \
+#     -v costos:/data -e TZ=Europe/Berlin \
 #     ghcr.io/isarrider/costos --hat --shadow http://localhost:11110/
 # (after a boot the metrics wait until the host's kernel reports the
 # clock synchronized; the container shares that kernel, no mount needed).
@@ -29,7 +29,9 @@
 #   docker run --rm --privileged --entrypoint /costos-bringup \
 #     ghcr.io/isarrider/costos s1 --ohms 1100
 #
-# /data must be mounted (-v host-dir:/data): it holds the settings
+# /data must be mounted: a named volume created once (docker volume create
+# costos, then -v costos:/data, as above), or a host directory
+# (-v /some/dir:/data). It holds the settings
 # revisions and the counters. The image declares no VOLUME on purpose, so
 # Docker never creates an anonymous volume that silently takes the state
 # and is lost on the next `docker rm`.

@@ -2004,8 +2004,9 @@ with the switch on CoSTOS. The steps from a new board to both:
 #### Running shadow mode
 
 ```sh
+docker volume create costos   # once
 docker run -d --name costos --restart unless-stopped --network host \
-  -v /srv/costos:/data -e TZ=Europe/Berlin \
+  -v costos:/data -e TZ=Europe/Berlin \
   ghcr.io/isarrider/costos --shadow http://localhost:11110/ \
   --metrics http://localhost:8428 --web 0.0.0.0:8080
 docker logs -f costos
@@ -2021,10 +2022,13 @@ Docker network. Without arguments the image runs one simulated day.
 **After a "no circulation" inhibit** (the pump stays off across restarts
 until acknowledged): fix the cause, then start the container once more
 with the same arguments plus `--acknowledge-alarms`, e.g. `docker run
---rm -v costos-data:/data ghcr.io/isarrider/costos --shadow URL
+--rm -v costos:/data ghcr.io/isarrider/costos --shadow URL
 --acknowledge-alarms --seconds 1`, and start the normal container again.
 
-**`/data` must be mounted** (`-v host-dir:/data`): it holds the settings
+**`/data` must be mounted**: the named volume `costos` (`docker volume
+create costos` once, then `-v costos:/data`; on DietPi it lies in
+`/mnt/dietpi_userdata/docker-data/volumes/costos/_data`) or a host
+directory (`-v /some/dir:/data`). It holds the settings
 revisions, the counters and the latched alarms. The image declares no `VOLUME` on purpose, so
 Docker never puts the state into an anonymous volume that is lost on the
 next `docker rm`.

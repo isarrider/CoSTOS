@@ -213,15 +213,15 @@ the map:
 Replace each `S?` with its slot (S2 store bottom, required; S3 store top,
 S4 solar flow, S5 solar return; S6–S8 measured only; S9 cold water in,
 S10 hot water out; HAT-development 4.3) and save it as `hat.json` in the
-state directory, e.g. `/mnt/dietpi_userdata/costos/hat.json` (DietPi with
-Docker, section 6) or `/var/lib/costos/hat.json` (native, section 5).
+state directory, e.g. `/mnt/dietpi_userdata/docker-data/volumes/costos/_data/hat.json` (DietPi with
+Docker: the volume `costos`, section 6) or `/var/lib/costos/hat.json` (native, section 5).
 
 ## 4. CoSTOS on the HAT
 
 **Beside the BX** (shadow, before the changeover):
 
 ```
-costosd --state-dir /srv/costos --hat --shadow http://localhost:11110/
+costosd --state-dir /var/lib/costos --hat --shadow http://localhost:11110/
 ```
 
 CoSTOS reads S2–S10 itself and decides every second; the BX's decision
@@ -235,7 +235,7 @@ as well. Counters and alarms go to the shadow files.
 **CoSTOS drives the pump** (after the changeover):
 
 ```
-costosd --state-dir /srv/costos --hat
+costosd --state-dir /var/lib/costos --hat
 ```
 
 What happens at the start, in order: PWM to 0 %, relay off, the S1 and
@@ -322,7 +322,7 @@ wrong time.
 |---|---|---|
 | under 5 min | the footer: "… held for the clock" | nothing: normal after a boot |
 | 5 min and more | a large red banner on the web interface, a warning in the log | check the NTP daemon: `chronyc tracking` (6.1 step 2; `timedatectl` only with D-Bus), the network |
-| for good (no network to a time server) | the same | set the clock by hand, then confirm it: `date -s "2026-12-08 15:04:00"`, then `touch /var/lib/costos/clock-set` (Docker: `touch /mnt/dietpi_userdata/costos/clock-set` on the host). The kernel keeps reporting "unsynchronized" after a manual set, so CoSTOS needs this file; it is removed once used |
+| for good (no network to a time server) | the same | set the clock by hand, then confirm it: `date -s "2026-12-08 15:04:00"`, then `touch /var/lib/costos/clock-set` (Docker: `touch /mnt/dietpi_userdata/docker-data/volumes/costos/_data/clock-set` on the host). The kernel keeps reporting "unsynchronized" after a manual set, so CoSTOS needs this file; it is removed once used |
 
 A restart of costosd while holding keeps the held samples (saved with
 the boot's id); after a *reboot* their times can't be placed any more
@@ -369,7 +369,7 @@ metrics wait for NTP after a boot without any mount.
 | 3 | Update | `dietpi-update`, then `apt update && apt full-upgrade` | any current kernel (≥ 5.10 has the 1-Wire bulk read) |
 | 4 | `config.txt`: 1-Wire, outputs low, PWM | `nano /boot/firmware/config.txt`, the lines of section 2; **don't** switch 1-Wire on in `dietpi-config` (it adds a `w1-gpio` on GPIO 4 a second time); leave I²C and SPI off; `reboot` | `ls /sys/bus/w1/devices/` → `w1_bus_master1`, `w1_bus_master2`; `ls /sys/class/pwm/` → a chip |
 | 5 | Docker | `dietpi-software install 162` (Docker Compose is 134, Portainer 185 if wanted) | `docker run --rm hello-world` |
-| 6 | The image and the state directory | `docker pull ghcr.io/isarrider/costos`; `mkdir -p /mnt/dietpi_userdata/costos` (DietPi's place for application data) | |
+| 6 | The image and the state directory, a named Docker volume | `docker pull ghcr.io/isarrider/costos`; `docker volume create costos` | `docker volume inspect costos --format '{{.Mountpoint}}'` → `/mnt/dietpi_userdata/docker-data/volumes/costos/_data` (DietPi keeps Docker's data in `/mnt/dietpi_userdata/docker-data`); that is where `hat.json` and `clock-set` go |
 
 **Time sync, the ways** (step 2). costosd looks at the kernel's
 "synchronized" status when it starts. The kernel keeps an estimate of
@@ -415,7 +415,7 @@ from the same image as CoSTOS (`--entrypoint /costos-bringup`) with
 | 4 | Relay | … `relay` | it clicks (3.3) |
 | 5 | S1 | … `s1 --ohms 1100`, then 1385.1 and 1758.6 Ω; under load once (3.4) | 🟢 at 1100 Ω |
 | 6 | 1-Wire | … `onewire --rounds 20` with the sensors on their terminals (3.5); if they are already mounted at the store, do this in 6.3 instead | every sensor answers |
-| 7 | *(if 6 was done)* the map | the skeleton into `/mnt/dietpi_userdata/costos/hat.json`, warming one sensor at a time (3.5) | |
+| 7 | *(if 6 was done)* the map | the skeleton into `/mnt/dietpi_userdata/docker-data/volumes/costos/_data/hat.json`, warming one sensor at a time (3.5) | |
 | 8 | Clean up | `apt purge gpiod raspi-utils-core && apt autoremove` if step 1 was done (or keep them: a few hundred KB) | `docker ps -a` shows no test container |
 
 After 6.2 the Pi is exactly the base system of 6.1, plus `hat.json`.
@@ -432,7 +432,7 @@ from 2, 6.1 and 6.2 (details there):
 | 3 | Up to date | `dietpi-update`, `apt full-upgrade` | | 1-Wire bulk read (kernel ≥ 5.10) |
 | 4 | The HAT's lines in `/boot/firmware/config.txt` (section 2), then `reboot`; 1-Wire **not** via `dietpi-config` | `nano /boot/firmware/config.txt` | `ls /sys/bus/w1/devices/` → `w1_bus_master1`, `w1_bus_master2`; `ls /sys/class/pwm/` → a chip | the HAT |
 | 5 | Docker | `dietpi-software install 162` | `docker run --rm hello-world` | running CoSTOS |
-| 6 | The image and the state directory | `docker pull ghcr.io/isarrider/costos`, `mkdir -p /mnt/dietpi_userdata/costos` | | |
+| 6 | The image and the state directory (a named volume) | `docker pull ghcr.io/isarrider/costos`, `docker volume create costos` | `docker volume inspect costos --format '{{.Mountpoint}}'` → `/mnt/dietpi_userdata/docker-data/volumes/costos/_data` | the counters, settings, `hat.json` |
 | 7 | Reachable from the Pi: vbus2influx (the BX's data, `--shadow`) and VictoriaMetrics **v1.114.0 or later** | `curl -s http://localhost:11110/ \| head`; `curl -s http://victoriametrics:8428/metrics \| grep vm_app_version` | an answer each | shadow mode, metrics |
 | — | The bench tests of 6.2 (watchdog, pump output, relay, S1) | | | **not** needed for shadow mode: the changeover switch stays on the BX, the HAT drives nothing. Needed **before the changeover** at the latest. At the store with the switch on BX they reach nothing but the HAT's own terminals: the pump output into a dummy load or scope, the S1 test with its resistors on the HAT's S1 input; the relay test only while nothing is wired to the relay's contact |
 
@@ -446,7 +446,7 @@ measures S2–S10 itself and decides alongside (section 4).
 | # | Step | Command / action | Check |
 |---|---|---|---|
 | 1 | Wire S2–S10 to the HAT (1W-A: S2–S5, 1W-B: S6–S10), the changeover switch on BX | HAT-development 4.3 | |
-| 2 | *(if not done in 6.2)* the 1-Wire map | `docker run --rm --privileged --entrypoint /costos-bringup ghcr.io/isarrider/costos onewire --rounds 30`, warm one sensor at a time, write `/mnt/dietpi_userdata/costos/hat.json` | every sensor answers, none at 85 °C |
+| 2 | *(if not done in 6.2)* the 1-Wire map | `docker run --rm --privileged --entrypoint /costos-bringup ghcr.io/isarrider/costos onewire --rounds 30`, warm one sensor at a time, write `/mnt/dietpi_userdata/docker-data/volumes/costos/_data/hat.json` | every sensor answers, none at 85 °C |
 | 3 | Start CoSTOS beside the BX | the command below, vbus2influx running | `docker logs -f costos`: "HAT: first readings after …", "HAT + shadow: S1 from the BX", "clock: the kernel reports it synchronized", the status lines |
 | 4 | Look at it | web interface on port 8080: S1–S10 plausible, the shadow card; Grafana: `costos_*` beside `vbus2influx_*` | S2–S5 within about 1 K of the BX's sensors |
 | 5 | Let it run | days, sunny ones among them; `costos_shadow_agree_today_percent` and the differences (ARCHITECTURE 9) | agreement as expected |
@@ -454,7 +454,7 @@ measures S2–S10 itself and decides alongside (section 4).
 ```
 docker run -d --name costos --restart unless-stopped --network host \
   --privileged --stop-timeout 20 \
-  -v /mnt/dietpi_userdata/costos:/data \
+  -v costos:/data \
   -e TZ=Europe/Berlin \
   ghcr.io/isarrider/costos --hat --shadow http://localhost:11110/ \
   --web 0.0.0.0:8080 --metrics http://victoriametrics:8428
@@ -582,7 +582,7 @@ docker run -d --name costos --restart unless-stopped --network host \
   $(for d in /dev/gpiochip*; do printf -- '--device %s ' "$d"; done) \
   -v /sys:/sys \
   --cap-drop ALL \
-  -v /mnt/dietpi_userdata/costos:/data \
+  -v costos:/data \
   -e TZ=Europe/Berlin \
   ghcr.io/isarrider/costos --hat --shadow http://localhost:11110/
 ```

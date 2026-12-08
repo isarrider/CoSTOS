@@ -127,8 +127,9 @@ cargo run --release -p costosd -- --state-dir /tmp/costos --shadow http://localh
 expected differences to the BX: [ARCHITECTURE 9](docs/ARCHITECTURE.md#running-shadow-mode)):
 
 ```sh
+docker volume create costos   # once: the state (settings, counters, alarms)
 docker run -d --name costos --restart unless-stopped --network host \
-  -v /srv/costos:/data -e TZ=Europe/Berlin \
+  -v costos:/data -e TZ=Europe/Berlin \
   ghcr.io/isarrider/costos --shadow http://localhost:11110/ \
   --metrics http://localhost:8428 --web 0.0.0.0:8080
 ```
