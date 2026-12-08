@@ -370,17 +370,23 @@ metrics wait for NTP after a boot without any mount.
 | 5 | Docker | `dietpi-software install 162` (Docker Compose is 134, Portainer 185 if wanted) | `docker run --rm hello-world` |
 | 6 | The image and the state directory | `docker pull ghcr.io/isarrider/costos`; `mkdir -p /mnt/dietpi_userdata/costos` (DietPi's place for application data) | |
 
-**Time sync, the two ways** (step 2). CoSTOS needs the kernel's
-"synchronized" status to stay set: the kernel sets "unsynchronized"
-again by itself about 9 h after the last correction, so a client that
-runs only at boot and daily can make costosd hold the metrics after a
-restart late in the day (until the next sync).
+**Time sync, the ways** (step 2). costosd looks at the kernel's
+"synchronized" status when it starts. The kernel keeps an estimate of
+the clock's possible error that grows by 0.5 ms every second without a
+correction; above 16 s, after 32 000 s or about 9 h, it sets
+"unsynchronized" again by itself. A time client that corrects the clock
+less often than that lets the status lapse in between, and a costosd
+started in such a gap (an update, a restart) holds the metrics until
+the next correction, or until `clock-set` (section 5). A running
+costosd is not affected: it only waits once, at its start.
 
 | Way | Commands | Check | Rating |
 |---|---|---|---|
 | **chrony** (DietPi leaves time sync alone, chrony replaces systemd-timesyncd): steps the clock at once after a boot, then keeps it within milliseconds; better on a Pi without a battery clock | `/boot/dietpi/func/dietpi-set_software ntpd-mode custom`, then `apt update && apt install chrony` (apt removes systemd-timesyncd; chrony's Debian defaults use the Debian pool). Optional: `libsensors5`, so `htop` can show the CPU temperature | `chronyc sources -v && chronyc sourcestats && chronyc activity && chronyc serverstats && chronyc tracking` (tracking: "Leap status : Normal"), then `timedatectl` | 🟢 recommended |
 | systemd-timesyncd as a daemon | `dietpi-config` → Advanced Options → Time sync mode → **4: Daemon + Drift** (`CONFIG_NTP_MODE=4` in `dietpi.txt`) | `timedatectl timesync-status` | 🟢 |
-| DietPi's modes 1–3 (boot / daily / hourly, then stopped) | default | `timedatectl` | 🟡 see above |
+| DietPi mode 3: at boot and hourly | `CONFIG_NTP_MODE=3` | `timedatectl` | 🟢 the status never lapses (an hour < 9 h) |
+| DietPi mode 2: at boot and daily (the default) | `CONFIG_NTP_MODE=2` | `timedatectl` | 🟡 lapses from about 9 h after each daily run until the next one: a costosd restarted then holds until it |
+| DietPi mode 1: at boot only | `CONFIG_NTP_MODE=1` | `timedatectl` | 🔴 lapses for good about 9 h after the boot: every later costosd start holds until `clock-set` or a reboot |
 
 ### 6.2 Bench test (temporary)
 
@@ -459,7 +465,7 @@ alarms, settings, `hat.json` and the unsent metrics).
 
 | Topic | DietPi | Consequence for CoSTOS | Rating |
 |---|---|---|---|
-| Time sync | default: systemd-timesyncd at boot and daily only | chrony or timesyncd as a daemon (6.1 step 2): the clock stays synced and the kernel's status with it, which the metrics' clock gate reads. With the default modes a restart of costosd late in the day can hold the metrics until the next sync | 🟢 chrony or mode 4 |
+| Time sync | default: systemd-timesyncd at boot and daily only (mode 2) | chrony, or timesyncd as a daemon or hourly (6.1 step 2): the kernel's "synchronized" status, which the metrics' clock gate reads at the start, stays set. With the daily default a costosd restarted more than about 9 h after the last sync holds the metrics until the next one | 🟢 chrony, mode 4 or 3 |
 | Logs | DietPi-RAMlog keeps `/var/log` in RAM | `docker logs` lives under `/var/lib/docker` on the card, not affected; the system journal is lost at a reboot. Counters, alarms and settings are in the state directory | 🟢 |
 | `config.txt` | `/boot/firmware/config.txt`, `dietpi-config` edits it too | add the HAT's lines by hand once; `dietpi-config` leaves foreign lines alone | 🟢 |
 | `gpio=` lines in `config.txt` | the firmware applies them before Linux; a pin an overlay claims ignores them | none of the HAT's outputs is claimed by an overlay; the bench test's watchdog and PWM steps prove them | 🟢 |

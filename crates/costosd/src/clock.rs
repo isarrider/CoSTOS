@@ -34,14 +34,15 @@
 //! | Status can't be read (not Linux; a seccomp filter without `adjtimex`) | samples go out at once (logged once at the start) |
 //! | `--no-clock-wait` | the same, by choice |
 //!
-//! **A daemon is needed that keeps running.** The kernel sets
-//! `STA_UNSYNC` again by itself once its error estimate passes 16 s,
-//! about 9 h after the last correction. With an NTP client that runs
-//! only at boot and once a day (DietPi's default time-sync modes 1–3), a
-//! restart of costosd late in the day can find the flag set although the
-//! clock is fine, and holds the metrics until the next sync. chrony or
-//! systemd-timesyncd as a daemon (DietPi mode 4) keep it cleared
-//! (bring-up 6.1).
+//! **The status must not lapse.** The kernel's error estimate grows by
+//! 0.5 ms a second without a correction; past 16 s (32 000 s, about
+//! 9 h) it sets `STA_UNSYNC` again by itself. A client that corrects
+//! less often (DietPi's mode 2, daily, the default; mode 1, boot only)
+//! leaves gaps in which a starting costosd finds the flag set although
+//! the clock is fine, and holds the metrics until the next correction or
+//! `clock-set`. chrony, systemd-timesyncd as a daemon (DietPi mode 4) or
+//! hourly (mode 3) keep it cleared (bring-up 6.1). Only the start is
+//! affected: a running gate never starts holding again.
 //!
 //! The control itself doesn't wait: it needs local time only for the
 //! anti-seize window and the night check, and a clock that is a few
