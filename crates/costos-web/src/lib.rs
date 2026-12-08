@@ -26,6 +26,7 @@
 //! holding anything up. The same call adds the second to the in-memory
 //! history (`--history`), which the web side reads under a lock.
 
+pub mod auth;
 pub mod diagram;
 pub mod history;
 pub mod page;
@@ -38,11 +39,14 @@ use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use axum::Router;
-use axum::extract::{FromRef, Path, Query, State};
-use axum::http::{StatusCode, header};
+use axum::extract::{ConnectInfo, Form, FromRef, FromRequestParts, Path, Query, State};
+use axum::http::request::Parts;
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
-use axum::response::{Html, IntoResponse, Json, Response};
-use axum::routing::get;
+use axum::response::{Html, IntoResponse, Json, Redirect, Response};
+use axum::routing::{get, post};
+
+use auth::{Auth, AuthError, Session};
 use tokio::sync::watch;
 use tokio_stream::StreamExt as _;
 use tokio_stream::wrappers::WatchStream;
@@ -64,6 +68,14 @@ pub struct AppState {
     pub latest: watch::Receiver<Latest>,
     /// The short-term history.
     pub history: SharedHistory,
+    /// Users and sessions.
+    pub auth: Arc<Auth>,
+}
+
+impl FromRef<AppState> for Arc<Auth> {
+    fn from_ref(s: &AppState) -> Self {
+        Arc::clone(&s.auth)
+    }
 }
 
 impl FromRef<AppState> for watch::Receiver<Latest> {
@@ -88,7 +100,9 @@ pub struct Web {
 impl Web {
     /// Binds `addr` and starts serving in a background thread, keeping
     /// `history_seconds` of history in memory (0 = none).
-    pub fn start(addr: SocketAddr, history_seconds: u64) -> io::Result<Self> {
+    /// `auth` holds the users and sessions (`Auth::open` on the state
+    /// directory).
+    pub fn start(addr: SocketAddr, history_seconds: u64, auth: Arc<Auth>) -> io::Result<Self> {
         let std_listener = std::net::TcpListener::bind(addr)?;
         std_listener.set_nonblocking(true)?;
         let bound = std_listener.local_addr()?;
@@ -97,6 +111,7 @@ impl Web {
         let state = AppState {
             latest: rx,
             history: Arc::clone(&history),
+            auth,
         };
         std::thread::Builder::new()
             .name("costos-web".into())
@@ -119,7 +134,10 @@ impl Web {
                             return;
                         }
                     };
-                    if let Err(e) = axum::serve(listener, router(state)).await {
+                    // With the client's address, for the login's guessing
+                    // guard (`auth`).
+                    let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
+                    if let Err(e) = axum::serve(listener, app).await {
                         eprintln!("web: {e}");
                     }
                 });
@@ -169,7 +187,325 @@ pub fn router(state: AppState) -> Router {
         .route("/api/history", get(history_api))
         .route("/healthz", get(healthz))
         .route("/assets/{file}", get(asset))
+        .route("/login", get(login_page).post(login_post))
+        .route("/logout", post(logout_post))
+        .route("/setup", get(setup_page).post(setup_post))
+        .route("/users", get(users_page))
+        .route("/users/add", post(users_add))
+        .route("/users/remove", post(users_remove))
+        .route("/users/password", post(users_password))
         .with_state(state)
+}
+
+// --- login, sessions, users (`auth`) ------------------------------------
+
+/// The session cookie's name.
+const COOKIE: &str = "costos_session";
+
+/// The client's address, for the guessing guard. Without one (tests,
+/// which call the router directly) the unspecified address.
+struct ClientIp(std::net::IpAddr);
+
+impl<S: Send + Sync> FromRequestParts<S> for ClientIp {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
+        Ok(Self(
+            parts
+                .extensions
+                .get::<ConnectInfo<SocketAddr>>()
+                .map_or(std::net::IpAddr::from([0, 0, 0, 0]), |c| c.0.ip()),
+        ))
+    }
+}
+
+/// The session cookie's token, if the request carries one.
+fn cookie_token(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .find_map(|kv| {
+            let (k, v) = kv.trim().split_once('=')?;
+            (k == COOKIE && !v.is_empty()).then(|| v.to_owned())
+        })
+}
+
+/// The live session of this request: its token and the session.
+fn current(auth: &Auth, headers: &HeaderMap) -> Option<(String, Session)> {
+    let token = cookie_token(headers)?;
+    let s = auth.session(&token)?;
+    Some((token, s))
+}
+
+/// A `Set-Cookie` value: the session (30 days) or, with `None`, its
+/// removal. `HttpOnly` (no script reads it), `SameSite=Strict` (no other
+/// site's form sends it); no `Secure`, since the device speaks plain
+/// HTTP in the local network (7.5).
+fn set_cookie(token: Option<&str>) -> HeaderValue {
+    let v = match token {
+        Some(t) => format!(
+            "{COOKIE}={t}; Path=/; HttpOnly; SameSite=Strict; Max-Age={}",
+            auth::SESSION_IDLE.as_secs()
+        ),
+        None => format!("{COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"),
+    };
+    HeaderValue::from_str(&v).unwrap_or_else(|_| HeaderValue::from_static(""))
+}
+
+/// Go to `to`, setting (or clearing) the session cookie on the way.
+fn redirect_with_cookie(to: &str, token: Option<&str>) -> Response {
+    let mut r = Redirect::to(to).into_response();
+    r.headers_mut()
+        .insert(header::SET_COOKIE, set_cookie(token));
+    r
+}
+
+/// Only a path on this device is a place to go after logging in: never
+/// another site (`//evil`, `https://…`).
+fn safe_next(next: &str) -> &str {
+    if next.starts_with('/') && !next.starts_with("//") && !next.contains('\\') {
+        next
+    } else {
+        "/"
+    }
+}
+
+/// Runs the password hashing (tens to hundreds of ms) on the blocking
+/// threads, not on the one that serves every page and the live updates.
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    tokio::task::spawn_blocking(f).await.ok()
+}
+
+/// A logged-in POST: the session and its form token must match.
+// The error is a ready response (redirect or 403), handed straight back by
+// the handler; boxing it would only add a step.
+#[allow(clippy::result_large_err)]
+fn check_post(auth: &Auth, headers: &HeaderMap, csrf: &str) -> Result<(String, Session), Response> {
+    match current(auth, headers) {
+        None => Err(Redirect::to("/login").into_response()),
+        Some((t, s)) if s.csrf == csrf => Ok((t, s)),
+        Some(_) => Err((
+            StatusCode::FORBIDDEN,
+            "the form is out of date: reload the page",
+        )
+            .into_response()),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct NextQuery {
+    next: Option<String>,
+}
+
+async fn login_page(State(auth): State<Arc<Auth>>, Query(q): Query<NextQuery>) -> Response {
+    if auth.needs_setup() {
+        return Redirect::to("/setup").into_response();
+    }
+    let next = q.next.unwrap_or_else(|| "/".into());
+    Html(page::login(None, safe_next(&next)).into_string()).into_response()
+}
+
+#[derive(serde::Deserialize)]
+struct LoginForm {
+    name: String,
+    password: String,
+    #[serde(default)]
+    next: String,
+}
+
+async fn login_post(
+    State(auth): State<Arc<Auth>>,
+    ClientIp(ip): ClientIp,
+    Form(f): Form<LoginForm>,
+) -> Response {
+    let a = Arc::clone(&auth);
+    let name = f.name.clone();
+    let r = blocking(move || a.login(ip, &name, &f.password)).await;
+    match r {
+        Some(Ok(token)) => {
+            eprintln!("web: {} logged in from {ip}", f.name);
+            redirect_with_cookie(safe_next(&f.next), Some(&token))
+        }
+        Some(Err(e)) => {
+            if matches!(e, AuthError::Locked(_)) {
+                eprintln!("web: login from {ip} locked after wrong passwords");
+            }
+            (
+                StatusCode::UNAUTHORIZED,
+                Html(page::login(Some(&e.to_string()), safe_next(&f.next)).into_string()),
+            )
+                .into_response()
+        }
+        None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct CsrfForm {
+    #[serde(default)]
+    csrf: String,
+}
+
+async fn logout_post(
+    State(auth): State<Arc<Auth>>,
+    headers: HeaderMap,
+    Form(f): Form<CsrfForm>,
+) -> Response {
+    match check_post(&auth, &headers, &f.csrf) {
+        Ok((token, s)) => {
+            auth.logout(&token);
+            eprintln!("web: {} logged out", s.user);
+            redirect_with_cookie("/", None)
+        }
+        Err(r) => r,
+    }
+}
+
+async fn setup_page(State(auth): State<Arc<Auth>>) -> Response {
+    if !auth.needs_setup() {
+        return Redirect::to("/login").into_response();
+    }
+    Html(page::setup(None).into_string()).into_response()
+}
+
+#[derive(serde::Deserialize)]
+struct SetupForm {
+    code: String,
+    name: String,
+    password: String,
+    password2: String,
+}
+
+async fn setup_post(
+    State(auth): State<Arc<Auth>>,
+    ClientIp(ip): ClientIp,
+    Form(f): Form<SetupForm>,
+) -> Response {
+    let fail = |e: &str| {
+        (
+            StatusCode::BAD_REQUEST,
+            Html(page::setup(Some(e)).into_string()),
+        )
+            .into_response()
+    };
+    if f.password != f.password2 {
+        return fail("the two passwords differ");
+    }
+    let a = Arc::clone(&auth);
+    let name = f.name.clone();
+    match blocking(move || a.setup(&f.code, &name, &f.password)).await {
+        Some(Ok(token)) => {
+            eprintln!("web: first user {} made from {ip}", f.name);
+            redirect_with_cookie("/users", Some(&token))
+        }
+        Some(Err(e)) => fail(&e.to_string()),
+        None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// The users page for a session, with a message.
+fn users_view(auth: &Auth, s: &Session, msg: Option<(bool, &str)>) -> Response {
+    let who = page::Who {
+        user: &s.user,
+        csrf: &s.csrf,
+    };
+    Html(page::users(who, &auth.user_names(), msg).into_string()).into_response()
+}
+
+async fn users_page(State(auth): State<Arc<Auth>>, headers: HeaderMap) -> Response {
+    match current(&auth, &headers) {
+        Some((_, s)) => users_view(&auth, &s, None),
+        None => Redirect::to("/login?next=/users").into_response(),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct AddForm {
+    #[serde(default)]
+    csrf: String,
+    name: String,
+    password: String,
+}
+
+async fn users_add(
+    State(auth): State<Arc<Auth>>,
+    headers: HeaderMap,
+    Form(f): Form<AddForm>,
+) -> Response {
+    let s = match check_post(&auth, &headers, &f.csrf) {
+        Ok((_, s)) => s,
+        Err(r) => return r,
+    };
+    let a = Arc::clone(&auth);
+    let name = f.name.clone();
+    match blocking(move || a.add_user(&name, &f.password)).await {
+        Some(Ok(())) => {
+            eprintln!("web: {} added the user {}", s.user, f.name);
+            users_view(&auth, &s, Some((true, &format!("{} added", f.name))))
+        }
+        Some(Err(e)) => users_view(&auth, &s, Some((false, &e.to_string()))),
+        None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct RemoveForm {
+    #[serde(default)]
+    csrf: String,
+    name: String,
+}
+
+async fn users_remove(
+    State(auth): State<Arc<Auth>>,
+    headers: HeaderMap,
+    Form(f): Form<RemoveForm>,
+) -> Response {
+    let s = match check_post(&auth, &headers, &f.csrf) {
+        Ok((_, s)) => s,
+        Err(r) => return r,
+    };
+    match auth.remove_user(&s.user, &f.name) {
+        Ok(()) => {
+            eprintln!("web: {} removed the user {}", s.user, f.name);
+            users_view(&auth, &s, Some((true, &format!("{} removed", f.name))))
+        }
+        Err(e) => users_view(&auth, &s, Some((false, &e.to_string()))),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct PasswordForm {
+    #[serde(default)]
+    csrf: String,
+    current: String,
+    new: String,
+    new2: String,
+}
+
+async fn users_password(
+    State(auth): State<Arc<Auth>>,
+    headers: HeaderMap,
+    Form(f): Form<PasswordForm>,
+) -> Response {
+    let (token, s) = match check_post(&auth, &headers, &f.csrf) {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    if f.new != f.new2 {
+        return users_view(&auth, &s, Some((false, "the two new passwords differ")));
+    }
+    let a = Arc::clone(&auth);
+    let user = s.user.clone();
+    match blocking(move || a.change_password(&user, &f.current, &f.new, &token)).await {
+        Some(Ok(())) => {
+            eprintln!("web: {} changed their password", s.user);
+            users_view(&auth, &s, Some((true, "password changed")))
+        }
+        Some(Err(e)) => users_view(&auth, &s, Some((false, &e.to_string()))),
+        None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
 }
 
 /// Query parameters of `/api/history`.
@@ -217,14 +553,37 @@ async fn history_api(State(h): State<SharedHistory>, Query(q): Query<HistoryQuer
     Json(series).into_response()
 }
 
-async fn index(State(rx): State<watch::Receiver<Latest>>) -> Html<String> {
-    let snap = rx.borrow().clone();
-    Html(page::overview(snap.as_deref()).into_string())
+/// The logged-in user for the header, if any.
+fn who_of(auth: &Auth, headers: &HeaderMap) -> Option<Session> {
+    current(auth, headers).map(|(_, s)| s)
 }
 
-async fn history_page(State(h): State<SharedHistory>) -> Html<String> {
+async fn index(
+    State(rx): State<watch::Receiver<Latest>>,
+    State(auth): State<Arc<Auth>>,
+    headers: HeaderMap,
+) -> Html<String> {
+    let snap = rx.borrow().clone();
+    let s = who_of(&auth, &headers);
+    let who = s.as_ref().map(|s| page::Who {
+        user: &s.user,
+        csrf: &s.csrf,
+    });
+    Html(page::overview(snap.as_deref(), who).into_string())
+}
+
+async fn history_page(
+    State(h): State<SharedHistory>,
+    State(auth): State<Arc<Auth>>,
+    headers: HeaderMap,
+) -> Html<String> {
     let capacity = h.read().unwrap_or_else(PoisonError::into_inner).capacity();
-    Html(page::history(capacity).into_string())
+    let s = who_of(&auth, &headers);
+    let who = s.as_ref().map(|s| page::Who {
+        user: &s.user,
+        csrf: &s.csrf,
+    });
+    Html(page::history(capacity, who).into_string())
 }
 
 async fn events(
@@ -357,8 +716,9 @@ mod tests {
 
     #[test]
     fn start_binds_and_reports_busy_port() {
-        let web = Web::start("127.0.0.1:0".parse().unwrap(), 60).unwrap();
-        assert!(Web::start(web.addr(), 0).is_err());
+        let auth = Arc::new(Auth::in_memory());
+        let web = Web::start("127.0.0.1:0".parse().unwrap(), 60, Arc::clone(&auth)).unwrap();
+        assert!(Web::start(web.addr(), 0, auth).is_err());
         web.publish(Snapshot::example(), 1000);
         assert_eq!(web.history_len(), (1, 60));
     }
@@ -367,7 +727,178 @@ mod tests {
         AppState {
             latest: rx,
             history: Arc::new(RwLock::new(History::new(seconds))),
+            auth: Arc::new(Auth::in_memory()),
         }
+    }
+
+    /// A request, optionally with the session cookie and a form body;
+    /// returns status, the `Location` and `Set-Cookie` headers, and the
+    /// body.
+    async fn send(
+        app: Router,
+        method: &str,
+        uri: &str,
+        cookie: Option<&str>,
+        form: Option<&str>,
+    ) -> (StatusCode, String, String, String) {
+        let mut r = Request::builder().method(method).uri(uri);
+        if let Some(t) = cookie {
+            r = r.header(header::COOKIE, format!("other=1; {COOKIE}={t}"));
+        }
+        if form.is_some() {
+            r = r.header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+        }
+        let resp = app
+            .oneshot(r.body(Body::from(form.unwrap_or("").to_owned())).unwrap())
+            .await
+            .unwrap();
+        let h = |n: header::HeaderName| {
+            resp.headers()
+                .get(n)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_owned()
+        };
+        let (loc, set) = (h(header::LOCATION), h(header::SET_COOKIE));
+        let status = resp.status();
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            loc,
+            set,
+            String::from_utf8_lossy(&bytes).into_owned(),
+        )
+    }
+
+    /// The whole login flow over HTTP: setup with the code, the cookie,
+    /// the users page, the form token, logout; and what is refused.
+    #[tokio::test]
+    async fn login_flow() {
+        let (_tx, rx) = watch::channel::<Latest>(None);
+        let st = state(rx, 0);
+        let code = st.auth.setup_code().unwrap();
+        let app = router(st.clone());
+
+        // Not logged in: the users page sends to the login, the login (no
+        // users yet) to the setup; the overview is public and offers it.
+        let r = send(app.clone(), "GET", "/users", None, None).await;
+        assert_eq!(
+            (r.0, r.1.as_str()),
+            (StatusCode::SEE_OTHER, "/login?next=/users")
+        );
+        let r = send(app.clone(), "GET", "/login", None, None).await;
+        assert_eq!(r.1, "/setup");
+        assert!(get_text(app.clone(), "/").await.1.contains(">Log in<"));
+
+        // Setup: wrong code, differing passwords, then right.
+        let r = send(
+            app.clone(),
+            "POST",
+            "/setup",
+            None,
+            Some("code=nope&name=alex&password=longenough&password2=longenough"),
+        )
+        .await;
+        assert_eq!(r.0, StatusCode::BAD_REQUEST);
+        assert!(r.3.contains("wrong setup code"));
+        let r = send(
+            app.clone(),
+            "POST",
+            "/setup",
+            None,
+            Some(&format!(
+                "code={code}&name=alex&password=longenough&password2=other123"
+            )),
+        )
+        .await;
+        assert!(r.3.contains("differ"));
+        let r = send(
+            app.clone(),
+            "POST",
+            "/setup",
+            None,
+            Some(&format!(
+                "code={code}&name=alex&password=longenough&password2=longenough"
+            )),
+        )
+        .await;
+        assert_eq!((r.0, r.1.as_str()), (StatusCode::SEE_OTHER, "/users"));
+        assert!(
+            r.2.contains("HttpOnly") && r.2.contains("SameSite=Strict"),
+            "{}",
+            r.2
+        );
+        let token =
+            r.2.split(';')
+                .next()
+                .unwrap()
+                .split_once('=')
+                .unwrap()
+                .1
+                .to_owned();
+
+        // Logged in: the page, with the user and the form token.
+        let r = send(app.clone(), "GET", "/users", Some(&token), None).await;
+        assert_eq!(r.0, StatusCode::OK);
+        assert!(r.3.contains("alex") && r.3.contains("Log out"));
+        let csrf = st.auth.session(&token).unwrap().csrf;
+        assert!(r.3.contains(&csrf));
+
+        // A POST without (or with a wrong) form token is refused.
+        let r = send(
+            app.clone(),
+            "POST",
+            "/users/add",
+            Some(&token),
+            Some("name=sam&password=password2"),
+        )
+        .await;
+        assert_eq!(r.0, StatusCode::FORBIDDEN);
+        let r = send(
+            app.clone(),
+            "POST",
+            "/users/add",
+            Some(&token),
+            Some(&format!("csrf={csrf}&name=sam&password=password2")),
+        )
+        .await;
+        assert!(r.3.contains("sam added"), "{}", r.3);
+        assert_eq!(st.auth.user_names(), ["alex", "sam"]);
+
+        // Login: wrong, then right, and only to a path on this device.
+        let r = send(
+            app.clone(),
+            "POST",
+            "/login",
+            None,
+            Some("name=sam&password=wrongwrong&next=/users"),
+        )
+        .await;
+        assert_eq!(r.0, StatusCode::UNAUTHORIZED);
+        assert!(r.3.contains("wrong name or password"));
+        let r = send(
+            app.clone(),
+            "POST",
+            "/login",
+            None,
+            Some("name=sam&password=password2&next=//evil.example"),
+        )
+        .await;
+        assert_eq!((r.0, r.1.as_str()), (StatusCode::SEE_OTHER, "/"));
+
+        // Logout ends the session and clears the cookie.
+        let r = send(
+            app.clone(),
+            "POST",
+            "/logout",
+            Some(&token),
+            Some(&format!("csrf={csrf}")),
+        )
+        .await;
+        assert!(r.2.contains("Max-Age=0"));
+        assert!(st.auth.session(&token).is_none());
+        let r = send(app.clone(), "GET", "/setup", None, None).await;
+        assert_eq!(r.1, "/login", "setup only once");
     }
 
     /// `/api/history`: the last N seconds, averaged to the points asked

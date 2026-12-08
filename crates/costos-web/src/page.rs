@@ -172,10 +172,28 @@ const SCROLL_JS: &str = r"
 enum Page {
     Overview,
     History,
+    Users,
+    Account,
 }
 
-/// The page links in the header; the current one is marked.
-fn nav(current: Page) -> Markup {
+/// The logged-in user, as the pages need it: the name to show and the
+/// session's form token for every form (CSRF, `crate::auth`).
+#[derive(Clone, Copy, Debug)]
+pub struct Who<'a> {
+    /// The user's name.
+    pub user: &'a str,
+    /// The session's form token.
+    pub csrf: &'a str,
+}
+
+/// The hidden form field with the session's form token.
+fn csrf_field(who: Who<'_>) -> Markup {
+    html! { input type="hidden" name="csrf" value=(who.csrf); }
+}
+
+/// The page links in the header; the current one is marked. On the right:
+/// "Log in", or the user with "Users" and "Log out".
+fn nav(current: Page, who: Option<Who<'_>>) -> Markup {
     let link = |page: Page, href: &str, text: &str| {
         html! {
             @if page == current { a href=(href) aria-current="page" { (text) } }
@@ -186,15 +204,167 @@ fn nav(current: Page) -> Markup {
         nav class="pages" {
             (link(Page::Overview, "/", "Overview"))
             (link(Page::History, "/history", "History"))
+            @if let Some(w) = who {
+                (link(Page::Users, "/users", "Users"))
+                form class="logout" method="post" action="/logout" {
+                    (csrf_field(w))
+                    span class="who" { (w.user) }
+                    button type="submit" class="link" { "Log out" }
+                }
+            } @else {
+                (link(Page::Account, "/login", "Log in"))
+            }
         }
     }
+}
+
+/// A plain page (log in, first user, users): head, header, `body`.
+fn frame(title: &str, current: Page, who: Option<Who<'_>>, body: &Markup) -> Markup {
+    html! {
+        (DOCTYPE)
+        html lang="en" {
+            head {
+                meta charset="utf-8";
+                meta name="viewport" content="width=device-width, initial-scale=1";
+                title { "CoSTOS – " (title) }
+                link rel="stylesheet" href="/assets/style.css";
+            }
+            body {
+                header {
+                    span class="brand" { "CoSTOS" }
+                    span class="mode" { (title) }
+                    (nav(current, who))
+                }
+                main class="narrow" { (body) }
+            }
+        }
+    }
+}
+
+/// A message above a form: an error (red) or a confirmation.
+fn message(m: Option<(bool, &str)>) -> Markup {
+    html! {
+        @if let Some((ok, text)) = m {
+            @if ok { p class="msg ok" { (text) } } @else { p class="msg err" role="alert" { (text) } }
+        }
+    }
+}
+
+/// The login page. `next` is where to go afterwards (a path).
+#[must_use]
+pub fn login(error: Option<&str>, next: &str) -> Markup {
+    frame(
+        "log in",
+        Page::Account,
+        None,
+        &html! {
+            section class="card form" {
+                h2 { "Log in" }
+                p class="hint" { "Watching needs no login; changing anything does." }
+                (message(error.map(|e| (false, e))))
+                form method="post" action="/login" {
+                    input type="hidden" name="next" value=(next);
+                    label { "Name" input name="name" autocomplete="username" required autofocus; }
+                    label { "Password" input type="password" name="password" autocomplete="current-password" required; }
+                    button type="submit" { "Log in" }
+                }
+            }
+        },
+    )
+}
+
+/// The page for the first user, with the setup code from the log.
+#[must_use]
+pub fn setup(error: Option<&str>) -> Markup {
+    frame(
+        "first user",
+        Page::Account,
+        None,
+        &html! {
+            section class="card form" {
+                h2 { "Make the first user" }
+                p class="hint" {
+                    "There are no users yet. The setup code is in the log of the device: "
+                    code { "docker logs costos 2>&1 | grep setup" }
+                    " (or the system journal). It works once."
+                }
+                (message(error.map(|e| (false, e))))
+                form method="post" action="/setup" {
+                    label { "Setup code" input name="code" autocomplete="off" required autofocus; }
+                    label { "Name" input name="name" autocomplete="username" required; }
+                    label { "Password (at least 8 characters)"
+                        input type="password" name="password" autocomplete="new-password" minlength="8" required; }
+                    label { "Password again"
+                        input type="password" name="password2" autocomplete="new-password" minlength="8" required; }
+                    button type="submit" { "Make the user and log in" }
+                }
+            }
+        },
+    )
+}
+
+/// The users page: the list (remove), a new user, the own password.
+#[must_use]
+pub fn users(who: Who<'_>, names: &[String], msg: Option<(bool, &str)>) -> Markup {
+    frame(
+        "users",
+        Page::Users,
+        Some(who),
+        &html! {
+            (message(msg))
+            section class="card form" {
+                h2 { "Users" }
+                p class="hint" { "Every user may change everything. Who changed what is logged." }
+                ul class="users" {
+                    @for n in names {
+                        li {
+                            span { (n) }
+                            @if n.as_str() == who.user {
+                                span class="hint" { " (you)" }
+                            } @else {
+                                form method="post" action="/users/remove" {
+                                    (csrf_field(who))
+                                    input type="hidden" name="name" value=(n);
+                                    button type="submit" class="link danger" { "remove" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            section class="card form" {
+                h2 { "New user" }
+                form method="post" action="/users/add" {
+                    (csrf_field(who))
+                    label { "Name" input name="name" autocomplete="off" required; }
+                    label { "Password (at least 8 characters)"
+                        input type="password" name="password" autocomplete="new-password" minlength="8" required; }
+                    button type="submit" { "Add" }
+                }
+            }
+            section class="card form" {
+                h2 { "Your password" }
+                form method="post" action="/users/password" {
+                    (csrf_field(who))
+                    label { "Current password"
+                        input type="password" name="current" autocomplete="current-password" required; }
+                    label { "New password (at least 8 characters)"
+                        input type="password" name="new" autocomplete="new-password" minlength="8" required; }
+                    label { "New password again"
+                        input type="password" name="new2" autocomplete="new-password" minlength="8" required; }
+                    button type="submit" { "Change" }
+                }
+                p class="hint" { "Your other logged-in browsers are logged out." }
+            }
+        },
+    )
 }
 
 /// The history page: the frame for `history.js`, which draws the charts
 /// from `/api/history`. `capacity_s` is the history length kept
 /// (`--history`), 0 = off.
 #[must_use]
-pub fn history(capacity_s: usize) -> Markup {
+pub fn history(capacity_s: usize, who: Option<Who<'_>>) -> Markup {
     html! {
         (DOCTYPE)
         html lang="en" {
@@ -209,7 +379,7 @@ pub fn history(capacity_s: usize) -> Markup {
                 header {
                     span class="brand" { "CoSTOS" }
                     span class="mode" { "history, from memory" }
-                    (nav(Page::History))
+                    (nav(Page::History, who))
                 }
                 main id="history" data-capacity=(capacity_s) {
                     div class="hbar" {
@@ -235,7 +405,7 @@ pub fn history(capacity_s: usize) -> Markup {
 /// The whole overview page. `snap` is `None` before the first control
 /// second.
 #[must_use]
-pub fn overview(snap: Option<&Snapshot>) -> Markup {
+pub fn overview(snap: Option<&Snapshot>, who: Option<Who<'_>>) -> Markup {
     html! {
         (DOCTYPE)
         html lang="en" {
@@ -262,7 +432,7 @@ pub fn overview(snap: Option<&Snapshot>) -> Markup {
                     span class="mode" {
                         @if let Some(s) = snap { (mode_text(&s.mode)) } @else { "starting" }
                     }
-                    (nav(Page::Overview))
+                    (nav(Page::Overview, who))
                 }
                 main id="live" hx-ext="sse" sse-connect="/events" sse-swap="live" {
                     @if let Some(s) = snap {
@@ -284,7 +454,7 @@ mod tests {
     #[test]
     fn overview_page() {
         let s = Snapshot::example();
-        let page = overview(Some(&s)).into_string();
+        let page = overview(Some(&s), None).into_string();
         assert!(page.starts_with("<!DOCTYPE html>"));
         assert!(page.contains(r#"sse-connect="/events""#));
         assert!(page.contains("Simulator · day 0"));
@@ -296,7 +466,7 @@ mod tests {
             "no banners when all is well"
         );
         assert!(
-            overview(None)
+            overview(None, None)
                 .into_string()
                 .contains("Waiting for the first")
         );

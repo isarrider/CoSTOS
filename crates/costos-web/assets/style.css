@@ -180,6 +180,24 @@ svg.diagram .val { font-weight: 700; font-size: 18px; font-variant-numeric: tabu
 nav.pages { display: flex; gap: 0.9rem; margin-left: auto; font-size: 0.95rem; }
 nav.pages a { color: var(--muted); text-decoration: none; }
 nav.pages a[aria-current="page"] { color: var(--ink); font-weight: 600; }
+nav.pages form.logout { display: inline-flex; gap: 0.4rem; align-items: baseline; margin: 0; }
+nav.pages .who { color: var(--ink); }
+/* A button that looks like a link (log out, remove). */
+button.link { background: none; border: 0; padding: 0; color: var(--muted); font: inherit; cursor: pointer; text-decoration: underline; }
+button.link.danger { color: var(--alarm); }
+
+/* Forms: log in, first user, users. */
+main.narrow { max-width: 32rem; margin: 1rem auto; display: grid; gap: 1rem; }
+.card.form label { display: grid; gap: 0.25rem; margin: 0.6rem 0; font-size: 0.95rem; }
+.card.form input { font: inherit; padding: 0.45rem 0.5rem; border: 1px solid var(--line); border-radius: 0.35rem; background: transparent; color: inherit; }
+.card.form button[type="submit"]:not(.link) { font: inherit; padding: 0.5rem 1rem; margin-top: 0.4rem; border-radius: 0.35rem; border: 0; background: var(--ink); color: var(--card); cursor: pointer; }
+.card.form .hint { color: var(--muted); font-size: 0.9rem; }
+.msg { padding: 0.6rem 0.8rem; border-radius: 0.35rem; margin: 0; }
+.msg.err { background: var(--alarm); color: #fff; }
+.msg.ok { background: var(--accent); color: #fff; }
+ul.users { list-style: none; padding: 0; margin: 0.5rem 0; }
+ul.users li { display: flex; gap: 0.6rem; align-items: baseline; padding: 0.3rem 0; border-bottom: 1px solid #8883; }
+ul.users li form { margin-left: auto; }
 
 /* ---- History charts (history.js) ---------------------------------------- */
 
