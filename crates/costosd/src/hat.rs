@@ -297,9 +297,19 @@ impl Hat {
                 .collect::<Vec<_>>()
                 .join(",")
         );
+        let w1_count = map.len();
         let w1 = OneWireReader::start(onewire, map, OneWireConfig::HAT).map_err(err("1-Wire"))?;
 
         wait_for_first_readings(s1.as_ref(), &w1, FIRST_READINGS);
+        if let Some(why) = w1.bulk_problem() {
+            eprintln!(
+                "HAT: 1-Wire without the bulk conversion ({why}): each sensor converts on its \
+                 own, a round of {} sensors takes about {:.1} s. As a non-root user install \
+                 packaging/99-costos.rules (docs/bring-up.md 5)",
+                w1_count,
+                f64::from(u32::try_from(w1_count).unwrap_or(u32::MAX)) * 0.75
+            );
+        }
 
         let selftest = o.watchdog_test.then(|| {
             eprintln!("watchdog self-test (about 10-20 s, the PWM stays at 0 %)...");

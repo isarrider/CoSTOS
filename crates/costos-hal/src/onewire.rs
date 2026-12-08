@@ -28,6 +28,14 @@
 //! reported at once: the kernel only drops a sensor after several failed
 //! bus searches, so it is real. The fault counters count every glitch.
 //!
+//! **Without the bulk conversion** (an old kernel, or no permission to
+//! write `therm_bulk_read`: it is root's unless a udev rule hands it to
+//! the `gpio` group, `packaging/99-costos.rules`) every sensor converts
+//! when it is read, 750 ms each, one after the other: a round of nine
+//! sensors takes about 7 s. The stale limit and the glitch hold then
+//! stretch to twice the measured round time, so the values are slower but
+//! not faults; [`OneWireReader::bulk_problem`] says why, for the log.
+//!
 //! A sensor that isn't in the map is simply not read.
 
 use std::collections::BTreeMap;
@@ -95,6 +103,16 @@ struct State {
     stats: BTreeMap<Slot, SensorStats>,
     rounds: u64,
     bulk: Option<bool>,
+    /// Why the bulk trigger failed, if it did.
+    bulk_error: Option<String>,
+    /// How long the last round took.
+    round_time: Duration,
+}
+
+/// A limit stretched to twice the round time when rounds are slow
+/// (module docs: without the bulk conversion).
+fn stretched(limit: Duration, round_time: Duration) -> Duration {
+    limit.max(round_time.saturating_mul(2))
 }
 
 fn lock(s: &Mutex<State>) -> MutexGuard<'_, State> {
@@ -159,6 +177,7 @@ impl OneWireReader {
                     while !stop.load(Ordering::Relaxed) {
                         let t0 = Instant::now();
                         round(bus.as_mut(), &map, cfg, &state);
+                        lock(&state).round_time = t0.elapsed();
                         let rest = cfg.period.saturating_sub(t0.elapsed());
                         // Sleep in short steps so a stop is quick.
                         let slept = Instant::now();
@@ -183,12 +202,25 @@ impl OneWireReader {
         if !self.map.contains_key(&slot) {
             return None;
         }
-        Some(
-            match lock(&self.state).tracks.get(&slot).and_then(|t| t.reading) {
-                Some((r, at)) if at.elapsed() <= self.stale_after => r,
-                _ => Err(SensorFault::Stale),
-            },
-        )
+        let s = lock(&self.state);
+        let limit = stretched(self.stale_after, s.round_time);
+        Some(match s.tracks.get(&slot).and_then(|t| t.reading) {
+            Some((r, at)) if at.elapsed() <= limit => r,
+            _ => Err(SensorFault::Stale),
+        })
+    }
+
+    /// Why the bulk conversion isn't used, if it isn't: the trigger
+    /// failed (with the error), or the kernel has none. `None` while it
+    /// works, and before the first round.
+    #[must_use]
+    pub fn bulk_problem(&self) -> Option<String> {
+        let s = lock(&self.state);
+        match (s.bulk, &s.bulk_error) {
+            (_, Some(e)) => Some(format!("the bulk trigger failed: {e}")),
+            (Some(false), None) => Some("the kernel has no therm_bulk_read".into()),
+            _ => None,
+        }
     }
 
     /// Counters per slot.
@@ -222,7 +254,18 @@ fn round(
     cfg: OneWireConfig,
     state: &Mutex<State>,
 ) {
-    let bulk = bus.start_conversion().unwrap_or(false);
+    let bulk = match bus.start_conversion() {
+        Ok(b) => {
+            lock(state).bulk_error = None;
+            b
+        }
+        // E.g. permission denied: every read converts on its own then.
+        Err(e) => {
+            lock(state).bulk_error = Some(e.to_string());
+            false
+        }
+    };
+    let hold = stretched(cfg.hold, lock(state).round_time);
     if bulk {
         thread::sleep(cfg.conversion);
     }
@@ -234,7 +277,7 @@ fn round(
         // A glitch keeps a good value younger than `hold` (module docs).
         let keep = r.is_err()
             && r != Err(SensorFault::Missing)
-            && matches!(track.reading, Some((Ok(_), at)) if at.elapsed() <= cfg.hold);
+            && matches!(track.reading, Some((Ok(_), at)) if at.elapsed() <= hold);
         if !keep {
             track.reading = Some((r, Instant::now()));
         }
@@ -431,5 +474,54 @@ mod tests {
             gone < Duration::from_millis(150),
             "missing at once: {gone:?}"
         );
+    }
+
+    /// A bus whose bulk trigger is refused and whose reads are slow, like
+    /// `w1_therm` converting on every read without permission.
+    struct SlowBus;
+
+    impl OneWire for SlowBus {
+        fn devices(&mut self) -> std::io::Result<Vec<String>> {
+            Ok(vec!["28-000000000002".into()])
+        }
+        fn start_conversion(&mut self) -> std::io::Result<bool> {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "Permission denied",
+            ))
+        }
+        fn read_millicelsius(&mut self, _rom: &str) -> Result<i32, OneWireError> {
+            thread::sleep(Duration::from_millis(150));
+            Ok(45_000)
+        }
+    }
+
+    /// Slow rounds stretch the stale limit instead of turning into faults,
+    /// and the reason is reported.
+    #[test]
+    fn without_bulk_read() {
+        let cfg = OneWireConfig {
+            period: Duration::from_millis(10),
+            conversion: Duration::from_millis(1),
+            // Shorter than a round (150 ms read + nothing else).
+            stale_after: Duration::from_millis(100),
+            hold: Duration::from_millis(50),
+        };
+        let r = OneWireReader::start(
+            Box::new(SlowBus),
+            parse_map("S2=28-000000000002").unwrap(),
+            cfg,
+        )
+        .unwrap();
+        let t0 = Instant::now();
+        while r.rounds().0 < 3 && t0.elapsed() < Duration::from_secs(3) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        // Sampled many times across rounds: never stale.
+        for _ in 0..40 {
+            assert_eq!(r.reading(2), Some(c(45.0)));
+            thread::sleep(Duration::from_millis(7));
+        }
+        assert!(r.bulk_problem().unwrap().contains("Permission denied"));
     }
 }

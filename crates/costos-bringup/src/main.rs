@@ -290,13 +290,22 @@ fn run_onewire(mut bus: Box<dyn OneWire>, rounds: u32) -> Result<Verdict, String
     }
     let mut verdict = Verdict::Green;
     for round in 1..=rounds {
-        let bulk = bus.start_conversion().map_err(|e| e.to_string())?;
+        // A refused trigger (not root, no udev rule) isn't fatal: every
+        // read then converts on its own, 750 ms per sensor.
+        let (bulk, why) = match bus.start_conversion() {
+            Ok(b) => (b, String::new()),
+            Err(e) => (false, format!(": {e}, see docs/bring-up.md 5")),
+        };
         if bulk {
             thread::sleep(Duration::from_millis(800));
         }
         println!(
             "\nround {round}{}",
-            if bulk { "" } else { " (no bulk read)" }
+            if bulk {
+                String::new()
+            } else {
+                format!(" (no bulk read{why})")
+            }
         );
         println!("| ROM ID | °C | Note |");
         println!("|---|---|---|");
