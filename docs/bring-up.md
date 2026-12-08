@@ -398,7 +398,8 @@ docker run -d --name costos --restart unless-stopped --network host \
 `--stop-timeout 20` gives the daemon time to save the counters, the
 alarms and the unsent metrics at a `docker stop` or a reboot (Docker's
 default is 10 s, then it kills). While VictoriaMetrics is unreachable
-the samples wait: 24 h uncompressed, then compressed, up to 512 MB
+the samples wait: 1 h uncompressed, then compressed losslessly, up to
+512 MB (about 31 days)
 (`--metrics-raw-hours`, `--metrics-buffer-mb`; ARCHITECTURE 6.5).
 
 **The changeover** (phase 2, when the shadow days are convincing):

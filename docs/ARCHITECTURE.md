@@ -926,7 +926,7 @@ tested against a real VictoriaMetrics):
 | Health | `costos_uptime_seconds`, `costos_cycle_ms` (time the cycle took), `costos_tick_late_ms`, `costos_metrics_waiting`, `costos_metrics_sent_total`, `costos_metrics_dropped_total`, `costos_clock_holding` and `costos_clock_held_dropped_total` (samples held until the clock is set); with the HAT its diagnostics (watchdog self-test and timeout, S1 resistance, v_sat and rejected share, 1-Wire faults per sensor, PWM readback; bring-up 4.1); shadow mode `costos_vbus_data_age_seconds`, `costos_vbus_unusable_seconds_total`; on a Pi `costos_pi_cpu_celsius` and `costos_pi_throttled` (firmware bit field, 0 = fine, bits 0/16 = under-voltage; left out where `/sys` lacks the files, a plain `docker run` sees them) | Pump feedback (FB1) | 🟢 |
 | Timestamps | The cycle's own second in ms (real time: wall clock; simulator: its simulated seconds from the start). After a boot, while systemd-timesyncd hasn't synced the clock, samples are held and then re-stamped from the monotonic clock (`clock.rs`, below) | — | 🟢 |
 | Sending | A thread of its own; each request carries the newest sample plus up to 599 of the oldest waiting; a sample leaves the queue only after a 2xx; backoff 1 s doubling to 60 s; optional bearer token (`--metrics-token`) | Basic auth | 🟢 |
-| Buffer | In memory (`buffer.rs`): uncompressed for `--metrics-raw-hours` (default 24; 2.3 KB a sample, about 200 MB a day), then **losslessly compressed** in gzip blocks of 10 minutes (measured 12.4×, about 16 MB a day), sent as stored with `Content-Encoding: gzip`; `--metrics-buffer-mb` (default 512) caps both: 24 h plus about 19 days. Beyond it the oldest are dropped and counted. What is unsent at a stop goes to the state directory (`metrics-queue.txt`, `metrics-queue.blocks/*.gz`) and is sent first after the next start | A continuous spill to disk (would survive a crash or power cut; decided against for the SD card's sake, below) | 🟢 |
+| Buffer | In memory (`buffer.rs`): uncompressed for `--metrics-raw-hours` (default 1; 2.3 KB a sample, about 8 MB an hour), then **losslessly compressed** in gzip blocks of 10 minutes (measured 12.4×, about 16 MB a day), sent as stored with `Content-Encoding: gzip`; `--metrics-buffer-mb` (default 512) caps both: about 31 days of outage. Beyond it the oldest are dropped and counted. What is unsent at a stop goes to the state directory (`metrics-queue.txt`, `metrics-queue.blocks/*.gz`) and is sent first after the next start | A continuous spill to disk (would survive a crash or power cut; decided against for the SD card's sake, below) | 🟢 |
 
 Useful queries in Grafana: `costos_temperature_01 or
 vbus2influx_temperature_01` (both controllers' collector reading),
@@ -997,7 +997,7 @@ supply).
 - **Buffering**: a sender thread reads from a queue, so a slow or
   unreachable database never affects the control loop.
   - Samples go into an in-memory buffer: uncompressed for the newest
-    `--metrics-raw-hours` (default 24), older ones losslessly compressed
+    `--metrics-raw-hours` (default 1), older ones losslessly compressed
     (gzip, 10-minute blocks), at most `--metrics-buffer-mb` (default 512)
     in all; when full, the oldest are dropped and counted.
 
@@ -1005,7 +1005,12 @@ supply).
     |---|---|---|---|
     | Uncompressed text, 56 lines | 2.3 KB | ≈ 200 MB | 🟡 RAM if kept long |
     | gzip -1 / -6 / -9, 600-sample blocks | 233 / 187 / 174 B (10.0 / 12.4 / 13.3×) | ≈ 20 / 16 / 15 MB | 🟢 level 6 chosen |
+    | zstd -3 / xz -6 (for comparison) | 90 / 51 B (25.8 / 45.8×) | ≈ 7.8 / 4.4 MB | 🟡 zstd only in recent VictoriaMetrics, xz not at all; both C libraries |
 
+    **Decided 2026-12-08**: 1 h uncompressed (a day would hold about
+    200 MB of RAM for no gain: the compression is lossless), then gzip,
+    which every VictoriaMetrics reads as it is and which needs no C code
+    (`buffer.rs` has the comparison).
     Most of a sample is series names and the millisecond time stamp on
     every line, which is why it compresses so well.
   - When VictoriaMetrics is back, the newest sample goes with every
@@ -2117,7 +2122,7 @@ the two don't collide (older commit messages still use the old names).
 | D1 | ~~`AGENTS.md` / `GEMINI.md`~~ | **Done**: both point AI tools to CONTRIBUTING.md | — | — | 🟢 |
 | M1 | Live settings in `costosd` | Apply a new revision at a cycle boundary without a restart; draft → review → apply with diff and author (7.3) | — | 1 session | 🟡 |
 | M2 | ~~Persist the latched alarms~~ | **Done**: `alarms.json` beside the counters, written when the latched state changes, restored at the start (the inhibit holds from the first second), `--acknowledge-alarms` (6.3). Tested: an inhibited pump stays off a whole sunny simulated day after a restart. Open: acknowledging from the web interface | — | — | 🟢 |
-| M3 | ~~Runtime around the loop~~ | **Done**: SIGTERM saves the counters, Docker image (6.3), metrics push with a buffer (24 h uncompressed, then lossless gzip, 512 MB by default), saved across a restart, samples held until the clock is synced and re-stamped (6.5); log priorities for the journal; systemd unit with notify and watchdog, sandboxed (6.6, bring-up 5); 1-Wire without bulk conversion slower but not faulty. Open: release binaries and a tarball/`.deb` from CI. Decided against: a continuous disk spill, `tracing` | — | small | 🟢 |
+| M3 | ~~Runtime around the loop~~ | **Done**: SIGTERM saves the counters, Docker image (6.3), metrics push with a buffer (1 h uncompressed, then lossless gzip, 512 MB by default), saved across a restart, samples held until the clock is synced and re-stamped (6.5); log priorities for the journal; systemd unit with notify and watchdog, sandboxed (6.6, bring-up 5); 1-Wire without bulk conversion slower but not faulty. Open: release binaries and a tarball/`.deb` from CI. Decided against: a continuous disk spill, `tracing` | — | small | 🟢 |
 | M4 | ~~Hardware backend~~ | **Done in software**: `costos-hal` (Linux and simulated HAT, S1 and 1-Wire readers, pump with readback check, heartbeat only while cycles succeed, watchdog self-test at every start), `costosd --hat` (with `--shadow`: own S2–S10, the BX's S1 and decision, pump not driven), `costos-bringup` (docs/bring-up.md). Open: the bench test on the real RevB board, and the S1 offset after the changeover (bring-up 4.2) | the board | bench: 1 afternoon | 🟢 |
 | SW11 | Optional two-point calibration per channel | Gain and offset per channel in the settings document (`costos-config`), applied in `costos-cycle` before the offset; the web interface guides through it (connect 1000 Ω, confirm, connect about 1400 Ω, confirm). Recommended at least for S4/S5 (HAT D27, 4.1); now DS18B20s, so it is their ice-water / near-boiling calibration in H5 entered as gain and offset | H5, web interface | small | 🟡 |
 | SW12 | Night check of S4 against S5 | S4 reads 0.4–1.0 K above S5 at night in the BX recording, more in summer than in November (8.1). Find out how much of it is real (heat from the store reaching the flow pipe) before an automatic night zeroing of the pair is considered; with the DS18B20s, compare after their calibration | H5 | small | 🟢 |
