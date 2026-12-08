@@ -290,6 +290,8 @@ jitter, 1 % late interrupts):
 | A: mean of the last 2 sensor windows | 0.14 K | 0.19 K | 0.21 K | +0.4 s | 🟡 |
 | **A + D4: and each reference over its last 4** (built) | **0.10 K** | **0.14 K** | **0.17 K** | +0.4 s; references ≈ 3.5 s | 🟢 |
 | A + D8 | 0.10 K | 0.13 K | 0.16 K | references ≈ 8 s | 🟢 no gain worth it |
+| A4 + D8: last 4 sensor windows, references over 8 | 0.07 K | 0.10 K | 0.12 K | ≈ 2.6 s span; references ≈ 9 s | 🟢 the fallback (below) |
+| B: A + D4 with 700 ms windows | 0.07 K | 0.10 K | 0.12 K | ≈ 2.2 s span; a sensor value only every 1.5 s | 🟡 not chosen |
 
 The two shares add as squares, so averaging only the sensor windows (A)
 gains ÷ 1.2, not ÷ √2: two neighbouring sensor windows share two of
@@ -298,6 +300,19 @@ takes the rest. The reference delay only follows the board's
 temperature drift, which takes minutes. On the simulated HAT through the
 whole reader (bring-up 3.4): 0.105 / 0.145 / 0.179 K, the mean within
 0.05 K.
+
+**Longer windows (B) vs more averaging (decided 2026-12-08).** The noise
+depends only on how many ramp periods go into one reading, so 700 ms
+windows and twice as many averaged 350 ms windows give the same σ and
+about the same delay. B would also halve the update rate, make four
+reference measurements span about 14 s (over `ref_max_age`), and let one
+failed window leave a 3 s gap, longer than the 2 s glitch hold. So: A +
+D4 stays as built; **if `costos-bringup s1` on the real Pi lands in the
+50 µs row** (σ above 0.15 K at room temperature), the fallback is A4 + D8:
+`S1Config::REV_B` `sensor_avg: 4`, `ref_avg: 8`, `ref_max_age` 10 → 20 s.
+0.10 K is already the display's resolution and the control decides on
+ΔT with several K of hysteresis, so there is nothing to gain before
+that.
 
 **Glitches are not faults.** At 1 % late interrupts a window sometimes
 keeps fewer than the 20 periods the decoder needs. The reader keeps the

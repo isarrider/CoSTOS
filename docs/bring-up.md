@@ -172,6 +172,12 @@ what the control would actually see; anything above 0 needs looking at.
 The σ limit is tied to the room-temperature reading on purpose: 🟢 there
 means the Pi is at 20 µs of jitter or better, the row the design assumes.
 
+**If σ at 1100 Ω comes out 🟡** (above 0.15 K, the Pi is nearer 50 µs):
+switch to the fallback in ARCHITECTURE 5.1, averaging more windows
+instead of longer ones: in `crates/costos-hal/src/s1.rs`, `S1Config::REV_B`
+`sensor_avg: 4`, `ref_avg: 8`, `ref_max_age: 20 s`. That divides σ by
+about 1.4 for about 1.5 s more delay; then repeat the test.
+
 Also run it under load (`stress-ng --cpu 4` in a second terminal), on the
 Pi 4 and the Pi 5: the jitter table's question is which row each Pi is in.
 Last, an open terminal and a short: they must show up as faults at once,
