@@ -45,6 +45,7 @@
 
 mod backend;
 mod derived;
+mod draw;
 mod hat;
 mod host;
 mod metrics;
@@ -607,6 +608,8 @@ fn run(o: &Options) -> Result<(), String> {
             .unwrap_or_else(|| u64::from(o.days).saturating_mul(86_400))
     };
     let mut state = CycleState::start(counters).with_latched(latched);
+    // Hot-water draws from S9/S10 (SW14); thresholds to tune with data.
+    let mut draws = draw::DrawDetector::new(draw::DrawConfig::default());
     let mut last_latched = latched;
     let stop = Arc::new(AtomicBool::new(false));
     for sig in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
@@ -662,6 +665,26 @@ fn run(o: &Options) -> Result<(), String> {
         backend.apply(out.duty);
 
         let tod = tick.time_of_day.get();
+        // Hot-water draws from S9/S10 (extra slots 3 and 4), measured only.
+        let extra_now = backend.extra();
+        let valid = |r: Option<costos_core::Reading>| r.and_then(Result::ok).map(|c| c.get());
+        if let Some(d) = draws.observe(
+            tod,
+            valid(extra_now.get(3).copied().flatten()),
+            valid(extra_now.get(4).copied().flatten()),
+        ) {
+            eprintln!(
+                "day {} {}  hot water drawn from {} for about {:.1} min (cold {}, hot {})",
+                tick.day,
+                hm(tod),
+                hm(d.start_tod),
+                f64::from(d.seconds) / 60.0,
+                d.s9_min
+                    .map_or_else(|| "-".into(), |c| format!("{c:.1} °C")),
+                d.s10_max
+                    .map_or_else(|| "-".into(), |c| format!("{c:.1} °C")),
+            );
+        }
         // This second's time stamp for the metrics and the history. Shadow
         // mode runs in real time: the wall clock. The simulator may run
         // accelerated: its own seconds from the start, so a simulated day
@@ -693,6 +716,7 @@ fn run(o: &Options) -> Result<(), String> {
                         extra: backend.extra(),
                         store_kwh: derived::store(&out, &store_model).map(|(_, k)| k),
                         upper_coil_dt: derived::upper_coil_delta_t(&backend.extra()),
+                        hot_water: draws.today().map(|(n, min)| (draws.active(), n, min)),
                     },
                 ),
                 i64::try_from(ts).unwrap_or(i64::MAX),
@@ -731,6 +755,7 @@ fn run(o: &Options) -> Result<(), String> {
                     }
                     // Speed control internals, for tuning.
                     d.push(("speed_level_percent", f64::from(state.speed_level())));
+                    d.extend(draws.series());
                     // Health: of the daemon, the source and the push.
                     d.push(("uptime_seconds", started.elapsed().as_secs_f64()));
                     d.push(("cycle_ms", cycle_start.elapsed().as_secs_f64() * 1000.0));

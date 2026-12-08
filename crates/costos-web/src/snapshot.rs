@@ -92,6 +92,19 @@ pub struct Counters {
     pub starts: u64,
     /// Pump electricity, kWh.
     pub pump_kwh: f64,
+    /// Hot-water draws (from S9/S10), if either is measured.
+    pub hot_water: Option<HotWater>,
+}
+
+/// Hot-water draws, detected from S9/S10 (costosd `draw`).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct HotWater {
+    /// A draw is in progress.
+    pub drawing: bool,
+    /// Draws finished today.
+    pub draws_today: u32,
+    /// Minutes drawn today (the running draw included).
+    pub minutes_today: f64,
 }
 
 /// Shadow mode only: the BX's own decision and the agreement so far.
@@ -200,6 +213,11 @@ impl Snapshot {
                 pump_hours: 812.3,
                 starts: 2051,
                 pump_kwh: 21.4,
+                hot_water: Some(HotWater {
+                    drawing: false,
+                    draws_today: 3,
+                    minutes_today: 7.5,
+                }),
             },
             shadow: None,
             settings: "revision 1 (first start: reference installation)".into(),

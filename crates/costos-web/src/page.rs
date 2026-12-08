@@ -19,7 +19,7 @@
 //! | Pump | State, speed, what the control chain requested (differs while the supervisor reduces) |
 //! | Control | ΔT, ΔT control, speed control, anti-seize, store maximum |
 //! | Shadow | Shadow mode only: the BX's pump and speed, this second's comparison, today's agreement |
-//! | Counters | Heat, pump hours, starts, pump electricity |
+//! | Counters | Heat, pump hours, starts, pump electricity, hot-water draws today (with S9/S10) |
 //! | Footer | Settings revision, metrics push state |
 
 use maud::{DOCTYPE, Markup, html};
@@ -130,6 +130,15 @@ pub fn live(s: &Snapshot) -> Markup {
                 (kv("Pump running", format!("{:.0} h", s.counters.pump_hours)))
                 (kv("Pump starts", s.counters.starts))
                 (kv("Pump electricity", format!("{:.1} kWh", s.counters.pump_kwh)))
+                @if let Some(hw) = &s.counters.hot_water {
+                    (kv("Hot water today", format!(
+                        "{} draw{}, {:.0} min{}",
+                        hw.draws_today,
+                        if hw.draws_today == 1 { "" } else { "s" },
+                        hw.minutes_today,
+                        if hw.drawing { " · drawing now" } else { "" }
+                    )))
+                }
             }
         }
         footer {

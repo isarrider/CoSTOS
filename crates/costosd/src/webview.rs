@@ -5,8 +5,9 @@
 
 use costos_core::{Celsius, Reading};
 use costos_cycle::CycleOutput;
-use costos_web::snapshot::EXTRA;
-use costos_web::snapshot::{Control, Counters, Mode, Pump, Sensor, Shadow, Snapshot};
+use costos_web::snapshot::{
+    Control, Counters, EXTRA, HotWater, Mode, Pump, Sensor, Shadow, Snapshot,
+};
 
 use crate::backend::Reference;
 use crate::shadow::{Class, Totals};
@@ -31,6 +32,9 @@ pub struct Context<'a> {
     pub store_kwh: Option<f64>,
     /// Upper coil S6 − S7, K.
     pub upper_coil_dt: Option<f64>,
+    /// Hot-water draws (drawing now, draws today, minutes today), if S9
+    /// or S10 is measured.
+    pub hot_water: Option<(bool, u32, f64)>,
 }
 
 /// Rounded to 0.1, the precision shown and sent everywhere (see
@@ -118,6 +122,11 @@ pub fn snapshot(out: &CycleOutput, ctx: Context<'_>) -> Snapshot {
         pump_hours: c.pump_seconds as f64 / 3600.0,
         starts: c.starts,
         pump_kwh: c.pump_wh as f64 / 1000.0,
+        hot_water: ctx.hot_water.map(|(drawing, n, min)| HotWater {
+            drawing,
+            draws_today: n,
+            minutes_today: (min * 10.0).round() / 10.0,
+        }),
     };
     let shadow = ctx.shadow.map(|(bx, day)| Shadow {
         bx_pump_on: bx.map(|b| b.pump_on),
@@ -207,6 +216,7 @@ mod tests {
                 extra: [Some(Ok(Celsius::from_const(35.0))), None, None, None, None],
                 store_kwh: Some(12.3),
                 upper_coil_dt: None,
+                hot_water: Some((true, 2, 5.25)),
             },
         );
         assert_eq!(s.sensors[0].celsius, Some(60.0));
@@ -221,5 +231,7 @@ mod tests {
         assert_eq!(s.shadow.unwrap().class, "NoReference");
         assert_eq!(s.extra[0].celsius, Some(35.0));
         assert!(!s.extra[1].configured);
+        let hw = s.counters.hot_water.unwrap();
+        assert!(hw.drawing && hw.draws_today == 2 && (hw.minutes_today - 5.3).abs() < 1e-9);
     }
 }
