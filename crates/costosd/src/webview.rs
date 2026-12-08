@@ -5,6 +5,7 @@
 
 use costos_core::{Celsius, Reading};
 use costos_cycle::CycleOutput;
+use costos_web::snapshot::EXTRA;
 use costos_web::snapshot::{Control, Counters, Mode, Pump, Sensor, Shadow, Snapshot};
 
 use crate::backend::Reference;
@@ -24,8 +25,8 @@ pub struct Context<'a> {
     pub metrics: Option<String>,
     /// Shadow mode: the BX's decision this second and today's totals.
     pub shadow: Option<(Option<Reference>, &'a Totals)>,
-    /// S6..S8, measured only.
-    pub extra: [Option<Reading>; 3],
+    /// S6..S10, measured only.
+    pub extra: [Option<Reading>; EXTRA],
     /// Store content above its reference temperature, kWh.
     pub store_kwh: Option<f64>,
     /// Upper coil S6 − S7, K.
@@ -122,11 +123,13 @@ pub fn snapshot(out: &CycleOutput, ctx: Context<'_>) -> Snapshot {
             sensor("S5", "return", r.ret),
         ],
         extra: {
-            let [e6, e7, e8] = ctx.extra;
+            let [e6, e7, e8, e9, e10] = ctx.extra;
             [
                 sensor("S6", "to store", e6),
                 sensor("S7", "to house", e7),
                 sensor("S8", "house return", e8),
+                sensor("S9", "cold water", e9),
+                sensor("S10", "hot water", e10),
             ]
         },
         pump: Pump {
@@ -187,7 +190,7 @@ mod tests {
                 settings: "revision 1",
                 metrics: None,
                 shadow: Some((None, &day)),
-                extra: [Some(Ok(Celsius::from_const(35.0))), None, None],
+                extra: [Some(Ok(Celsius::from_const(35.0))), None, None, None, None],
                 store_kwh: Some(12.3),
                 upper_coil_dt: None,
             },

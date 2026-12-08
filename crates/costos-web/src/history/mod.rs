@@ -7,7 +7,7 @@
 //! independent of the metrics push.
 //!
 //! **What.** One [`Sample`] per control second, the values a chart needs:
-//! S1–S8, the pump speed (commanded and requested), ΔT, the heat output,
+//! S1–S10, the pump speed (commanded and requested), ΔT, the heat output,
 //! a few state numbers and, in shadow mode, the BX's speed. Unpacked, a
 //! sample is 64 bytes (5.5 MB a day). Nothing is written to disk: after a
 //! restart the history starts empty (VictoriaMetrics keeps the long view;
@@ -46,6 +46,7 @@
 
 pub mod codec;
 
+use crate::snapshot::TEMPS;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
@@ -71,7 +72,7 @@ pub struct Sample {
     /// Unix time, ms (the simulator: its own time line, as in the metrics).
     pub t_ms: i64,
     /// S1 … S8, °C; NaN = no valid value or not configured.
-    pub temps: [f32; 8],
+    pub temps: [f32; TEMPS],
     /// Commanded pump speed, %.
     pub speed: u8,
     /// Speed the control asked for before the supervisor, %.
@@ -98,7 +99,7 @@ impl Sample {
     pub const fn empty(t_ms: i64) -> Self {
         Self {
             t_ms,
-            temps: [f32::NAN; 8],
+            temps: [f32::NAN; TEMPS],
             speed: 0,
             requested: 0,
             delta_t_status: 0,
@@ -114,7 +115,7 @@ impl Sample {
     /// The chart values of a [`crate::Snapshot`], at `t_ms`.
     #[must_use]
     pub fn from_snapshot(s: &crate::Snapshot, t_ms: i64) -> Self {
-        let mut temps = [f32::NAN; 8];
+        let mut temps = [f32::NAN; TEMPS];
         for (slot, sensor) in temps.iter_mut().zip(s.sensors.iter().chain(s.extra.iter())) {
             *slot = sensor.celsius.unwrap_or(f32::NAN);
         }
@@ -202,7 +203,7 @@ pub struct Series {
     /// Bucket start, Unix ms.
     pub t: Vec<i64>,
     /// S1 … S8 (index 0 = S1), °C, bucket means.
-    pub temps: [Vec<Option<f32>>; 8],
+    pub temps: [Vec<Option<f32>>; TEMPS],
     /// Commanded speed, %, bucket mean.
     pub speed: Vec<f32>,
     /// Requested speed, %, bucket mean.
@@ -525,7 +526,7 @@ impl View {
 /// One bucket being averaged.
 #[derive(Clone, Copy, Default)]
 struct Acc {
-    temps: [Mean; 8],
+    temps: [Mean; TEMPS],
     speed: Mean,
     requested: Mean,
     bx: Mean,

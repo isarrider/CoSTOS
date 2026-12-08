@@ -42,6 +42,7 @@
 //! flags are integers anyway and the time stamps keep their milliseconds.
 
 use super::Sample;
+use crate::snapshot::TEMPS;
 
 /// Temperatures and ΔT: hundredths of a kelvin.
 const TEMP_SCALE: f32 = 100.0;
@@ -52,19 +53,22 @@ const GROUP: usize = 64;
 
 /// The presence and flag bits of a sample, one mask per second.
 mod bit {
-    /// S1 … S8 valid: bits 0 … 7.
-    pub const DELTA_T: u16 = 1 << 8;
-    pub const HEAT: u16 = 1 << 9;
-    pub const ALARM: u16 = 1 << 10;
-    pub const INHIBIT: u16 = 1 << 11;
-    pub const INTERVENTION: u16 = 1 << 12;
+    /// S1 … S10 valid: bits 0 … 9 (`TEMPS` = 10); the flags above them,
+    /// bit 14 the highest, so the mask still fits a `u16`.
+    pub const DELTA_T: u16 = 1 << 10;
+    pub const HEAT: u16 = 1 << 11;
+    pub const ALARM: u16 = 1 << 12;
+    pub const INHIBIT: u16 = 1 << 13;
+    pub const INTERVENTION: u16 = 1 << 14;
+    // The temperatures' bits must stay below the first flag.
+    const _: () = assert!(super::TEMPS <= 10);
 }
 
 /// A sample in fixed point: what a block stores.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Fixed {
     t_ms: i64,
-    temps: [i32; 8],
+    temps: [i32; TEMPS],
     delta_t: i32,
     heat: i32,
     speed: u8,
@@ -102,7 +106,7 @@ impl Fixed {
     #[must_use]
     pub fn of(s: &Sample) -> Self {
         let mut mask = 0_u16;
-        let mut temps = [0_i32; 8];
+        let mut temps = [0_i32; TEMPS];
         for (k, (slot, v)) in temps.iter_mut().zip(s.temps).enumerate() {
             if let Some(x) = to_fixed(v, TEMP_SCALE) {
                 *slot = x;
@@ -137,7 +141,7 @@ impl Fixed {
     #[must_use]
     pub fn sample(&self) -> Sample {
         let has = |b: u16| self.mask & b != 0;
-        let mut temps = [f32::NAN; 8];
+        let mut temps = [f32::NAN; TEMPS];
         for (k, (slot, v)) in temps.iter_mut().zip(self.temps).enumerate() {
             if has(1 << k) {
                 *slot = from_fixed(v, TEMP_SCALE);
@@ -403,7 +407,7 @@ pub fn encode(samples: &[Fixed]) -> Vec<u8> {
         &mut w,
         &deltas(samples.iter().map(|s| (i64::from(s.mask), true))),
     );
-    for k in 0..8 {
+    for k in 0..TEMPS {
         put_column(
             &mut w,
             &deltas(samples.iter().map(|s| {
@@ -460,7 +464,7 @@ pub fn decode(block: &[u8]) -> Vec<Fixed> {
     }
     let int = |r: &mut BitReader<'_>| undelta(&get_column(r, n));
     let mask = int(&mut r);
-    let temps: Vec<Vec<i64>> = (0..8).map(|_| int(&mut r)).collect();
+    let temps: Vec<Vec<i64>> = (0..TEMPS).map(|_| int(&mut r)).collect();
     let delta_t = int(&mut r);
     let heat = int(&mut r);
     let small: Vec<Vec<i64>> = (0..4).map(|_| int(&mut r)).collect();
@@ -468,7 +472,7 @@ pub fn decode(block: &[u8]) -> Vec<Fixed> {
     (0..n)
         .map(|i| {
             let at = |c: &Vec<i64>| c.get(i).copied().unwrap_or(0);
-            let mut tt = [0_i32; 8];
+            let mut tt = [0_i32; TEMPS];
             let m = at(&mask) as u16;
             for (k, slot) in tt.iter_mut().enumerate() {
                 // A missing value was stored as the held one: back to 0,
@@ -605,7 +609,7 @@ mod tests {
     #[test]
     fn constant_block_is_tiny() {
         let mut s = Sample::empty(0);
-        s.temps = [20.0; 8];
+        s.temps = [20.0; TEMPS];
         let b: Vec<Fixed> = (0..600)
             .map(|k| {
                 let mut x = s;
@@ -614,9 +618,9 @@ mod tests {
             })
             .collect();
         let bytes = encode(&b).len();
-        // 2 + 8 header, 17 columns × (10 groups × 1 byte + the start
-        // value): about 200 bytes, a third of a byte per second.
-        assert!(bytes < 220, "{bytes}");
+        // 2 + 8 header, 19 columns × (10 groups × 1 byte + the start
+        // value): about 225 bytes, under 0.4 byte per second.
+        assert!(bytes < 240, "{bytes}");
         assert_eq!(decode(&encode(&b)), b);
     }
 

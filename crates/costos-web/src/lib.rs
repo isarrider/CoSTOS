@@ -395,7 +395,7 @@ mod tests {
         assert_eq!(v["t"].as_array().unwrap().len(), 60);
         // The window ends at the newest sample.
         assert_eq!(v["t"][59], 1_000_000 + 3590 * 1000);
-        assert_eq!(v["temps"].as_array().unwrap().len(), 8);
+        assert_eq!(v["temps"].as_array().unwrap().len(), 10, "S1..S10");
         // The page carries the history length for the script, and the
         // script is served.
         let (code, page) = get_text(app.clone(), "/history").await;

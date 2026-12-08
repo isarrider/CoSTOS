@@ -53,6 +53,7 @@ mod shadow;
 mod vbus;
 mod webview;
 
+use costos_web::snapshot::EXTRA;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -149,7 +150,7 @@ shadow mode (the BX Plus controls, CoSTOS only decides):
                        switched)
   --vbus-sensors LIST  vbus2influx temperature_NN for S1..S5, 0 = none
                        (default 1,2,3,4,5)
-  --vbus-extra LIST    temperature_NN for S6..S8, measured only and shown in
+  --vbus-extra LIST    temperature_NN for S6..S8 (or S6..S10), measured only and shown in
                        the web interface, 0 = none (default 6,7,8)
   --vbus-stale S       data older than S seconds counts as a sensor fault
                        (default 60)
@@ -701,17 +702,22 @@ fn run(o: &Options) -> Result<(), String> {
             let class = comparison
                 .is_some()
                 .then(|| shadow::Class::of(out.duty.percent() > 0, backend.reference()));
-            let [x6, x7, x8] = backend.extra();
-            let [n6, n7, n8] = if o.hat.is_some() {
-                // The HAT's S6..S8 under the VBus channel numbers they
-                // replace.
-                vbus::DEFAULT_EXTRA
+            // Metric numbers of S6..S10: the HAT's own (06..10), the
+            // shadow mapping, or none (the simulator has no S6..S10).
+            let numbers = if o.hat.is_some() {
+                vbus::HAT_EXTRA
             } else if o.vbus.is_some() {
                 o.vbus_extra
             } else {
-                [0; 3]
+                [0; EXTRA]
             };
-            let extra = [(x6, n6), (x7, n7), (x8, n8)];
+            let readings = backend.extra();
+            let extra: [(Option<Reading>, u8); EXTRA] = std::array::from_fn(|i| {
+                (
+                    readings.get(i).copied().flatten(),
+                    numbers.get(i).copied().unwrap_or(0),
+                )
+            });
             m.push(metrics::sample(
                 &out,
                 channels,

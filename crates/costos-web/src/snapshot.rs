@@ -110,6 +110,12 @@ pub struct Shadow {
     pub class: String,
 }
 
+/// Measured-only sensors: S6 … S10.
+pub const EXTRA: usize = 5;
+
+/// All temperatures of a second: S1 … S5 and the measured-only S6 … S10.
+pub const TEMPS: usize = 5 + EXTRA;
+
 /// One control second for the interface.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Snapshot {
@@ -120,8 +126,9 @@ pub struct Snapshot {
     /// S1 collector, S2 store bottom, S3 store top, S4 flow, S5 return.
     pub sensors: [Sensor; 5],
     /// Measured only: S6 heat pump → store, S7 store → house, S8 house
-    /// return (not configured where there are none, e.g. the simulator).
-    pub extra: [Sensor; 3],
+    /// return, S9 cold water in, S10 hot water out (not configured where
+    /// there are none: the simulator; S9/S10 only with the HAT).
+    pub extra: [Sensor; EXTRA],
     /// The pump.
     pub pump: Pump,
     /// Control states.
@@ -167,6 +174,8 @@ impl Snapshot {
                 s("S6", "to store", Some(35.2)),
                 s("S7", "to house", Some(38.9)),
                 s("S8", "house return", Some(29.4)),
+                s("S9", "cold water", Some(11.8)),
+                s("S10", "hot water", Some(48.3)),
             ],
             pump: Pump {
                 percent: 42,

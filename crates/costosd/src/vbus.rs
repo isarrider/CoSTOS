@@ -39,6 +39,7 @@
 //! The BX's own pump state (`relay_01`) and speed (`PWM_0_10V_A`) are kept
 //! as the [`Reference`] the shadow comparison checks CoSTOS against.
 
+use costos_web::snapshot::EXTRA;
 use std::time::Duration;
 
 use costos_core::{Celsius, Duty, Reading, SensorFault};
@@ -75,20 +76,26 @@ pub fn parse_map(s: &str) -> Result<SensorMap, String> {
     Ok(map)
 }
 
-/// Field numbers of S6..S8 (measured only, for display); 0 = none.
-pub type ExtraMap = [u8; 3];
+/// Field numbers of S6..S10 (measured only, for display); 0 = none.
+pub type ExtraMap = [u8; EXTRA];
 
 /// The reference installation: S6..S8 are `temperature_06`..`_08`
-/// (heating circuit, installation.md).
-pub const DEFAULT_EXTRA: ExtraMap = [6, 7, 8];
+/// (heating circuit, installation.md). S9/S10 exist only with the HAT:
+/// the BX's inputs 9/10 are open.
+pub const DEFAULT_EXTRA: ExtraMap = [6, 7, 8, 0, 0];
 
-/// Parses `--vbus-extra`: three field numbers for S6..S8, `0` for none.
+/// The HAT's S6..S10, under the VBus channel numbers they would have:
+/// the metric names `costos_temperature_06` … `_10` (SW14).
+pub const HAT_EXTRA: ExtraMap = [6, 7, 8, 9, 10];
+
+/// Parses `--vbus-extra`: three to five field numbers for S6..S8 (and
+/// S9, S10), `0` for none; missing ones are none.
 pub fn parse_extra_map(s: &str) -> Result<ExtraMap, String> {
     let parts: Vec<&str> = s.split(',').map(str::trim).collect();
-    if parts.len() != 3 {
-        return Err("--vbus-extra: three numbers, S6..S8, e.g. 6,7,8 (0 = none)".into());
+    if !(3..=EXTRA).contains(&parts.len()) {
+        return Err("--vbus-extra: three to five numbers, S6..S10, e.g. 6,7,8 (0 = none)".into());
     }
-    let mut map = [0_u8; 3];
+    let mut map = [0_u8; EXTRA];
     for (slot, p) in map.iter_mut().zip(&parts) {
         *slot = p.parse().map_err(|e| format!("--vbus-extra: {p}: {e}"))?;
         if *slot > 12 {
@@ -104,7 +111,11 @@ pub fn parse_extra_map(s: &str) -> Result<ExtraMap, String> {
 /// the control. If the whole answer was unusable (endpoint down, stale,
 /// placeholder), they get the same fault as S1.
 #[must_use]
-pub fn parse_extra(body: Option<&str>, extra: ExtraMap, base: &Snapshot) -> [Option<Reading>; 3] {
+pub fn parse_extra(
+    body: Option<&str>,
+    extra: ExtraMap,
+    base: &Snapshot,
+) -> [Option<Reading>; EXTRA] {
     let whole = matches!(
         base.readings.collector,
         Err(SensorFault::ReadError | SensorFault::Stale)
@@ -290,7 +301,7 @@ pub struct Vbus2Influx {
     agent: ureq::Agent,
     last: Option<Reference>,
     extra: ExtraMap,
-    extra_last: [Option<Reading>; 3],
+    extra_last: [Option<Reading>; EXTRA],
     passthrough_last: Vec<(String, f64)>,
     age_last: Option<f64>,
     duty: Duty,
@@ -321,7 +332,7 @@ impl Vbus2Influx {
             agent,
             last: None,
             extra,
-            extra_last: [None; 3],
+            extra_last: [None; EXTRA],
             passthrough_last: Vec::new(),
             age_last: None,
             duty: Duty::OFF,
@@ -377,7 +388,7 @@ impl Backend for Vbus2Influx {
         self.last
     }
 
-    fn extra(&self) -> [Option<Reading>; 3] {
+    fn extra(&self) -> [Option<Reading>; EXTRA] {
         self.extra_last
     }
 
@@ -500,7 +511,7 @@ mod tests {
         let base = parse(&b, DEFAULT_MAP, now(), st);
         let e = parse_extra(Some(&b), DEFAULT_EXTRA, &base);
         assert!((c(e[1].unwrap()) - 38.5).abs() < 1e-4);
-        let e = parse_extra(Some(&b), [6, 0, 13], &base);
+        let e = parse_extra(Some(&b), [6, 0, 13, 0, 0], &base);
         assert_eq!((e[1], e[2]), (None, Some(Err(SensorFault::Missing))));
         // Whole answer stale: S6..S8 stale too.
         let old = body("2026-11-29T11:00:00Z", 55.0, 0.0, 0.0);
@@ -509,6 +520,10 @@ mod tests {
         assert_eq!(e[0], Some(Err(SensorFault::Stale)));
         assert_eq!(parse_extra_map("6,7,8").unwrap(), DEFAULT_EXTRA);
         assert!(parse_extra_map("6,7").is_err());
+        // S9/S10 optional; more than five is an error.
+        assert_eq!(parse_extra_map("6,7,8,9,10").unwrap(), HAT_EXTRA);
+        assert_eq!(parse_extra_map("6,0,8,11").unwrap(), [6, 0, 8, 11, 0]);
+        assert!(parse_extra_map("1,2,3,4,5,6").is_err());
     }
 
     #[test]

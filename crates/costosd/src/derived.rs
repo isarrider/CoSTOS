@@ -12,6 +12,7 @@
 use costos_config::Store;
 use costos_core::Reading;
 use costos_cycle::{CycleConfig, CycleOutput};
+use costos_web::snapshot::EXTRA;
 
 /// The store's mean temperature and content, if S2 and S3 are valid.
 #[must_use]
@@ -29,9 +30,9 @@ pub fn store(out: &CycleOutput, store: &Store) -> Option<(f64, f64)> {
 /// S6 − S7, if both are valid: positive when the heating water gives heat
 /// to the store in the upper coil.
 #[must_use]
-pub fn upper_coil_delta_t(extra: &[Option<Reading>; 3]) -> Option<f64> {
+pub fn upper_coil_delta_t(extra: &[Option<Reading>; EXTRA]) -> Option<f64> {
     match extra {
-        [Some(Ok(s6)), Some(Ok(s7)), _] => Some(f64::from(s6.get()) - f64::from(s7.get())),
+        [Some(Ok(s6)), Some(Ok(s7)), ..] => Some(f64::from(s6.get()) - f64::from(s7.get())),
         _ => None,
     }
 }
@@ -41,7 +42,7 @@ pub fn upper_coil_delta_t(extra: &[Option<Reading>; 3]) -> Option<f64> {
 pub fn series(
     out: &CycleOutput,
     store_model: &Store,
-    extra: &[Option<Reading>; 3],
+    extra: &[Option<Reading>; EXTRA],
     config: &CycleConfig,
     revision: u64,
 ) -> Vec<(&'static str, f64)> {
@@ -107,7 +108,7 @@ mod tests {
         let s = series(
             &out(40.0, Some(60.0)),
             &Store::default(),
-            &[None; 3],
+            &[None; EXTRA],
             &cfg,
             7,
         );
@@ -125,7 +126,9 @@ mod tests {
     #[test]
     fn upper_coil() {
         let c = |v| Some(Ok(Celsius::from_const(v)));
-        assert!((upper_coil_delta_t(&[c(42.0), c(38.5), None]).unwrap() - 3.5).abs() < 1e-6);
-        assert!(upper_coil_delta_t(&[c(42.0), None, c(30.0)]).is_none());
+        assert!(
+            (upper_coil_delta_t(&[c(42.0), c(38.5), None, None, None]).unwrap() - 3.5).abs() < 1e-6
+        );
+        assert!(upper_coil_delta_t(&[c(42.0), None, c(30.0), None, None]).is_none());
     }
 }

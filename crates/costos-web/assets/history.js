@@ -32,7 +32,8 @@
   const TEMPS = [
     ["S1", "collector"], ["S2", "store bottom"], ["S3", "store top"],
     ["S4", "flow"], ["S5", "return"], ["S6", "to store"],
-    ["S7", "to house"], ["S8", "house return"],
+    ["S7", "to house"], ["S8", "house return"], ["S9", "cold water"],
+    ["S10", "hot water"],
   ];
   // Categorical slots in their fixed order (validated palette, style.css).
   const slot = (i) => "var(--series-" + (i + 1) + ")";
@@ -131,10 +132,18 @@
 
   // --- chart definitions -------------------------------------------------
   function defs(d) {
-    const temps = TEMPS.map(([name, role], i) => ({
-      key: "t" + i, label: name + " " + role, color: slot(i),
+    // Ten sensors don't fit one chart (eight distinguishable colours at
+    // most), so two: the solar loop and the store (S1-S5), and the
+    // measured-only heating and fresh water (S6-S10). Each has its own
+    // legend and uses the colours in the same fixed order, so a sensor
+    // keeps its colour whatever else is shown.
+    const temp = (i, c) => ({
+      key: "t" + i, label: TEMPS[i][0] + " " + TEMPS[i][1], color: slot(c),
       values: d.temps[i], digits: 1, unit: "°C",
-    })).filter((s) => s.values.some((v) => v !== null));
+    });
+    const present = (s) => s.values.some((v) => v !== null);
+    const solar = [0, 1, 2, 3, 4].map((i) => temp(i, i)).filter(present);
+    const house = [5, 6, 7, 8, 9].map((i) => temp(i, i - 5)).filter(present);
     const speed = [
       { key: "speed", label: "CoSTOS", color: slot(0), values: d.speed, digits: 0, unit: "%" },
       { key: "req", label: "requested", color: slot(1), values: d.requested, digits: 0,
@@ -144,7 +153,11 @@
       speed.push({ key: "bx", label: "BX", color: slot(2), values: d.bx_speed, digits: 0, unit: "%" });
     }
     return [
-      { id: "temps", title: "Temperatures", unit: "°C", height: 240, series: temps },
+      { id: "temps", title: "Solar loop and store", unit: "°C", height: 220, series: solar },
+      ...(house.length > 0
+        ? [{ id: "house", title: "Heating and fresh water (measured only)", unit: "°C",
+          height: 180, series: house }]
+        : []),
       { id: "speed", title: "Pump speed", unit: "%", height: 150, series: speed, min: 0, max: 100 },
       { id: "heat", title: "Heat output", unit: "W", height: 150, floor: 0, minTop: 100,
         series: [{ key: "heat", label: "heat output", color: slot(0), values: d.heat_w,

@@ -48,6 +48,7 @@
 //! `--metrics-buffer` samples (default 21 600 = 6 h, about 30 MB); beyond
 //! that the oldest are dropped and counted.
 
+use costos_web::snapshot::EXTRA;
 use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::sync::{Arc, Condvar, Mutex};
@@ -179,12 +180,12 @@ const fn class_code(c: Class) -> u8 {
 
 /// One control second as Prometheus text. `channels` are the VBus channel
 /// numbers of S1..S5 (0 = not configured); `extra` the measured-only
-/// sensors S6..S8 with theirs.
+/// sensors S6..S10 with theirs.
 #[must_use]
 pub fn sample(
     out: &CycleOutput,
     channels: [u8; 5],
-    extra: [(Option<Reading>, u8); 3],
+    extra: [(Option<Reading>, u8); EXTRA],
     passthrough: &[(String, f64)],
     derived: &[(&str, f64)],
     shadow: Option<Class>,
@@ -193,18 +194,14 @@ pub fn sample(
     let mut s = String::with_capacity(1800);
     let r = &out.readings;
     let [c1, c2, c3, c4, c5] = channels;
-    let [e6, e7, e8] = extra;
-    let roles: [(Option<Reading>, u8); 8] = [
+    let own: [(Option<Reading>, u8); 5] = [
         (Some(r.collector), c1),
         (Some(r.store_bottom), c2),
         (r.store_top, c3),
         (r.flow, c4),
         (r.ret, c5),
-        e6,
-        e7,
-        e8,
     ];
-    for (reading, ch) in &roles {
+    for (reading, ch) in own.iter().chain(extra.iter()) {
         let ch = *ch;
         let Some(reading) = reading else { continue };
         if ch == 0 {
@@ -616,6 +613,10 @@ mod tests {
             (Some(Ok(costos_core::Celsius::from_const(35.5))), 6),
             (Some(Err(costos_core::SensorFault::Stale)), 7),
             (None, 8),
+            // S9 not configured here (the passthrough below carries the
+            // BX's 09); S10 from the HAT.
+            (None, 0),
+            (Some(Ok(costos_core::Celsius::from_const(48.5))), 10),
         ];
         let s = sample(
             &out,
@@ -650,6 +651,7 @@ mod tests {
         assert!(s.contains("costos_relay_05 0 "));
         assert!(s.contains("costos_PWM_0_10V_B 0 "));
         assert!(s.contains("costos_temperature_09 999.9 "));
+        assert!(s.contains("costos_temperature_10 48.5 "));
         assert!(!s.contains("bad name"));
         assert!(s.contains("costos_store_content_kwh 27.9 "));
         for l in s.lines() {

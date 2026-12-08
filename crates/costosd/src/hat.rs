@@ -6,8 +6,8 @@
 //! | S1 collector | Pt1000 front end (ramp + comparator, references every few seconds); **in HAT + shadow the BX's S1** via vbus2influx | `collector` |
 //! | S2 store bottom | 1-Wire bus A | `store_bottom` (required) |
 //! | S3–S5 | 1-Wire bus A | `store_top`, `flow`, `ret` (each optional) |
-//! | S6–S8 | 1-Wire bus B | measured only: web interface, metrics |
-//! | S9, S10 cold/hot water | 1-Wire bus B | measured only: metrics `costos_temperature_09` / `_10` (the names SW14 plans) |
+//! | S6–S8 heating | 1-Wire bus B | measured only: web interface, history, metrics `costos_temperature_06` … `_08` |
+//! | S9, S10 cold/hot water | 1-Wire bus B | measured only, the same way: `costos_temperature_09` / `_10` (SW14) |
 //! | Pump 1 | hardware PWM, GPIO 18 (500 Hz) | the duty |
 //! | Watchdog | heartbeat GPIO 24, readback GPIO 20 | heartbeat only while cycles succeed |
 //!
@@ -46,6 +46,7 @@
 //! 0 % and the heartbeat line left low, so the watchdog switches the
 //! outputs off within 5–14 s even if the PWM write failed.
 
+use costos_web::snapshot::EXTRA;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
@@ -352,7 +353,7 @@ impl Backend for Hat {
             // its own S2-S10.
             bx_s1 = v.read().collector;
             // The BX's inputs 9 and 10 are open (999.9); S9/S10 come from
-            // the HAT under the same series names (SW14).
+            // the HAT as extra sensors under the same series names (SW14).
             self.passthrough = v
                 .passthrough()
                 .iter()
@@ -435,8 +436,14 @@ impl Backend for Hat {
         self.reference.as_ref().and_then(Backend::reference)
     }
 
-    fn extra(&self) -> [Option<Reading>; 3] {
-        [self.w1.reading(6), self.w1.reading(7), self.w1.reading(8)]
+    fn extra(&self) -> [Option<Reading>; EXTRA] {
+        // Slots 6..=10 (S6..S10).
+        std::array::from_fn(|i| {
+            u8::try_from(i)
+                .ok()
+                .and_then(|i| i.checked_add(6))
+                .and_then(|slot| self.w1.reading(slot))
+        })
     }
 
     fn passthrough(&self) -> &[(String, f64)] {
@@ -487,11 +494,6 @@ impl Backend for Hat {
                 .and_then(|i| FAULT_SERIES.get(i));
             if let Some(n) = name {
                 v.push((n, st.faults as f64));
-            }
-        }
-        for (slot, name) in [(9, "temperature_09"), (10, "temperature_10")] {
-            if let Some(Ok(c)) = self.w1.reading(slot) {
-                v.push((name, f64::from(c.get())));
             }
         }
         // Pump output.
@@ -585,10 +587,11 @@ mod tests {
         }
         assert_eq!(hat.watchdog_on(), Some(true));
         assert!(hat.pwm_last.is_some_and(|c| c.ok), "{:?}", hat.pwm_last);
-        let h = hat.health();
+        // S9 cold water among the extra sensors (slot index 3).
+        let e = hat.extra();
         assert!(
-            h.iter()
-                .any(|&(n, x)| n == "temperature_09" && (x - 12.0).abs() < 1e-6)
+            matches!(e[3], Some(Ok(c)) if (c.get() - 12.0).abs() < 1e-4),
+            "{e:?}"
         );
         assert!(hat.status().contains("(sim)"));
     }

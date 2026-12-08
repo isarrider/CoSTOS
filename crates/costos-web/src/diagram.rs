@@ -12,6 +12,10 @@
 //!                 └────────┘   S3, S2 at their heights
 //! ```
 //!
+//! Above the store the fresh-water coil's connections at the top (cold
+//! water in with S9 on the left, hot water out with S10 on the right);
+//! only measured, drawn without animation, "–" without the HAT.
+//!
 //! Heating circuit on the left (heat pump → S6 → upper coil → S7 →
 //! house → S8 → heat pump), the store in the middle with both coils, the
 //! solar loop on the right, so the solar pump points the way the fluid
@@ -154,7 +158,7 @@ fn unit(class: &str, x: f64, y: f64, label: &str) -> Markup {
 #[must_use]
 pub fn render(snap: &Snapshot) -> Markup {
     let [s1, s2, s3, s4, s5] = &snap.sensors;
-    let [s6, s7, s8] = &snap.extra;
+    let [s6, s7, s8, s9, s10] = &snap.extra;
     let running = snap.pump.percent > 0;
     let run = if running { " run" } else { "" };
     let st_r = ST_X + ST_W;
@@ -172,10 +176,16 @@ pub fn render(snap: &Snapshot) -> Markup {
     let to_store = format!("M130 275 H250 V{y_hp_in:.1} H{ST_X}");
     let to_house = format!("M{ST_X} {y_hp_out:.1} H250 V45 H130");
     let house_return = "M75 70 V250";
+    // Fresh water (top): cold in on the left, hot out on the right, both
+    // at the store top (installation.md: KW/WW ¾" at the top), clear of
+    // the rounded corners (rx 28).
+    let (x_cold, x_hot, y_fw) = (ST_X + 32.0, ST_X + ST_W - 32.0, -10.0);
+    let cold_in = format!("M300 {y_fw} H{x_cold} V{ST_TOP}");
+    let hot_out = format!("M{x_hot} {ST_TOP} V{y_fw} H560");
 
     html! {
-        svg class="diagram" viewBox="0 -12 960 392" role="img"
-            aria-label="Solar loop and heating circuit: collector, heat pump, house, pipes, pump and store with live temperatures" {
+        svg class="diagram" viewBox="0 -64 960 444" role="img"
+            aria-label="Solar loop, heating circuit and fresh water: collector, heat pump, house, pipes, pump and store with live temperatures" {
             defs {
                 linearGradient id="store-fill" x1="0" y1="0" x2="0" y2="1" {
                     stop offset="0" stop-color=(colour(s3.celsius)) {}
@@ -192,6 +202,11 @@ pub fn render(snap: &Snapshot) -> Markup {
                 path class="pipe cool" d=(house_return) {}
                 (unit("house", 20.0, 20.0, "House"))
                 (unit("heat-pump", 20.0, 250.0, "Heat pump"))
+            }
+            // Fresh water: drawn for orientation, only measured (S9, S10).
+            g class="fresh-water" {
+                path class="pipe cool" d=(cold_in) {}
+                path class="pipe warm" d=(hot_out) {}
             }
             // Collector: a tilted panel of tubes.
             g class="collector" {
@@ -213,7 +228,9 @@ pub fn render(snap: &Snapshot) -> Markup {
                 path class="coil" d=(coil(st_r, -1.0, y_in, y_out, 7)) {}
                 text class="name" x=(ST_X + ST_W / 2.0) y=(ST_BOTTOM + 22.0) text-anchor="middle" { "Store 800 l" }
                 @if snap.control.store_max_reached {
-                    text class="warn" x=(ST_X + ST_W / 2.0) y=(ST_TOP - 10.0) text-anchor="middle" {
+                    // Inside the vessel's top: above it run the fresh-water
+                    // pipes.
+                    text class="warn" x=(ST_X + ST_W / 2.0) y=(ST_TOP + 20.0) text-anchor="middle" {
                         "store max " (format!("{:.0}", snap.control.store_max_c)) " °C"
                     }
                 }
@@ -241,6 +258,10 @@ pub fn render(snap: &Snapshot) -> Markup {
             (sensor(s6, (250.0, 225.0), (262.0, 203.0)))
             (sensor(s7, (250.0, 90.0), (262.0, 68.0)))
             (sensor(s8, (75.0, 160.0), (87.0, 138.0)))
+            // Fresh-water sensors on the pipes close to the coil's
+            // connections; badges above the pipes.
+            (sensor(s9, (340.0, y_fw), (281.0, y_fw - 52.0)))
+            (sensor(s10, (520.0, y_fw), (461.0, y_fw - 52.0)))
             text class="clock" x="954" y="376" text-anchor="end" { (snap.time) }
         }
     }
@@ -277,6 +298,11 @@ mod tests {
         assert!(svg.contains(">off<"));
         assert!(svg.contains("badge fault"));
         assert!(svg.contains("OpenCircuit"));
+        // S9/S10 drawn with their values, "–" when not configured.
+        assert!(svg.contains("S9 · cold water") && svg.contains("48.3 °C"));
+        s.extra[4].configured = false;
+        s.extra[4].celsius = None;
+        assert!(render(&s).into_string().contains("S10 · hot water"));
     }
 
     #[test]

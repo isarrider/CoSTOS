@@ -18,6 +18,7 @@
 //! (HAT: Pt1000 front end, PWM, hardware watchdog) comes with the board
 //! (ARCHITECTURE 10.2) and only has to implement [`Backend`].
 
+use costos_web::snapshot::EXTRA;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -127,9 +128,9 @@ pub trait Backend {
     fn reference(&self) -> Option<Reference> {
         None
     }
-    /// Measured-only sensors S6..S8 (shown, never used by the control).
-    fn extra(&self) -> [Option<Reading>; 3] {
-        [None, None, None]
+    /// Measured-only sensors S6..S10 (shown, never used by the control).
+    fn extra(&self) -> [Option<Reading>; EXTRA] {
+        [None; EXTRA]
     }
     /// Shadow mode: the rest of what the source delivers (the BX's unused
     /// inputs), raw, to be mirrored into the metrics under the same names.
