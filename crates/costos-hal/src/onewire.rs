@@ -29,8 +29,8 @@
 //! bus searches, so it is real. The fault counters count every glitch.
 //!
 //! **Without the bulk conversion** (an old kernel, or no permission to
-//! write `therm_bulk_read`: it is root's unless a udev rule hands it to
-//! the `gpio` group, `packaging/99-costos.rules`) every sensor converts
+//! write `therm_bulk_read`: it is root's, so costosd runs as root, see
+//! `packaging/costosd.service`) every sensor converts
 //! when it is read, 750 ms each, one after the other: a round of nine
 //! sensors takes about 7 s. The stale limit and the glitch hold then
 //! stretch to twice the measured round time, so the values are slower but

@@ -49,6 +49,7 @@ mod draw;
 mod hat;
 mod host;
 mod metrics;
+mod notify;
 mod persist;
 mod shadow;
 mod vbus;
@@ -653,9 +654,15 @@ fn run(o: &Options) -> Result<(), String> {
         vbus::DEFAULT_MAP
     };
 
+    // systemd (Type=notify, WatchdogSec=): a no-op elsewhere.
+    let mut notify = notify::Notify::from_env();
+    if notify.active() {
+        eprintln!("systemd: ready and watchdog notifications on");
+    }
     let started = std::time::Instant::now();
     for i in 0..total {
         if stop.load(Ordering::Relaxed) {
+            notify.stopping();
             eprintln!("stop requested: saving counters");
             break;
         }
@@ -849,6 +856,12 @@ fn run(o: &Options) -> Result<(), String> {
                 println!("{}", m.status());
             }
         }
+        // The first second ran: systemd may consider the daemon started.
+        // Then every second feeds its watchdog (rate-limited inside).
+        if i == 0 {
+            notify.ready();
+        }
+        notify.alive(|| status_line(tick.day, tod, &out.readings, &out));
         if i % SAVE_EVERY == SAVE_EVERY - 1 {
             persist::save(&counters_path, state.counters())
                 .map_err(|e| format!("counters: {e}"))?;

@@ -269,3 +269,38 @@ minutes later (`costos-bringup s1` with costosd stopped, or `costosd
 --hat`). If the HAT reads Δ higher than the BX did, the new offset is
 about 8 K − Δ. The `s1` test on the bench (3.4) has already shown the
 HAT's own error against a resistor.
+
+## 5. Running it natively (systemd)
+
+Docker works as described in the Dockerfile (`--privileged`). Without
+Docker, `packaging/` has a systemd unit and its settings file:
+
+```
+sudo install -m 755 costosd costos-bringup /usr/local/bin/
+sudo install -m 644 packaging/costosd.service /etc/systemd/system/
+sudo install -m 644 packaging/costosd.default /etc/default/costosd
+sudoedit /etc/default/costosd          # mode, metrics, web, TZ
+sudo systemctl daemon-reload
+sudo systemctl enable --now costosd
+journalctl -u costosd -f               # the log
+systemctl status costosd               # with the current status line
+```
+
+The binaries come from the release build (`cargo build --release -p
+costosd -p costos-bringup`, or cross-compiled as in the Dockerfile:
+`cargo zigbuild --release --target aarch64-unknown-linux-musl`).
+
+| Choice | Why | Rating |
+|---|---|---|
+| **Runs as root, with no capabilities** | the HAT's files (`/dev/gpiochip*`, `/sys/class/pwm/…`, the 1-Wire buses' `therm_bulk_read`) belong to root; handing them to a group takes udev rules that differ between the Pi 4 and the Pi 5. As their owner, root without capabilities may write them, and the sandbox leaves little else writable | 🟢 |
+| Sandbox | read-only system except `/var/lib/costos` and the API file systems (`/sys` must stay writable), only the GPIO chips among the devices, no namespaces, no new privileges, the usual system-service syscalls. `systemd-analyze security`: exposure 2.4, "OK" | 🟢 |
+| `Type=notify`, `WatchdogSec=30` | "started" means the first control second ran; a hung control loop is restarted by systemd after 30 s. The HAT's own watchdog has switched the pump off long before (5–14 s): systemd's brings the daemon back, the HAT's protects the pump | 🟢 |
+| `Restart=always`, `TimeoutStopSec=20` | a crash restarts after 5 s; a stop gets time to save the counters and the latched alarms | 🟢 |
+| State in `/var/lib/costos` | counters, alarms, settings and `hat.json` (the 1-Wire map) | 🟢 |
+| Log | the daemon's output goes to the journal (`journalctl -u costosd`) | 🟢 |
+
+If costosd ever runs as a normal user instead: without write access to
+`therm_bulk_read` the 1-Wire reader still works, slower (every sensor
+converts on its own, about 0.75 s each); the log says so at the start and
+the stale limits stretch with the slower rounds.
+

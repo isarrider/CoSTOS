@@ -304,8 +304,8 @@ impl Hat {
         if let Some(why) = w1.bulk_problem() {
             eprintln!(
                 "HAT: 1-Wire without the bulk conversion ({why}): each sensor converts on its \
-                 own, a round of {} sensors takes about {:.1} s. As a non-root user install \
-                 packaging/99-costos.rules (docs/bring-up.md 5)",
+                 own, a round of {} sensors takes about {:.1} s. The trigger belongs to root: \
+                 run costosd as root, as packaging/costosd.service does (docs/bring-up.md 5)",
                 w1_count,
                 f64::from(u32::try_from(w1_count).unwrap_or(u32::MAX)) * 0.75
             );

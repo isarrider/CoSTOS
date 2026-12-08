@@ -1,0 +1,73 @@
+# CoSTOS as a native systemd service on the Raspberry Pi
+# (docs/bring-up.md section 5). Install:
+#   sudo install -m 755 costosd costos-bringup /usr/local/bin/
+#   sudo install -m 644 packaging/costosd.service /etc/systemd/system/
+#   sudo install -m 644 packaging/costosd.default /etc/default/costosd
+#   sudo systemctl daemon-reload && sudo systemctl enable --now costosd
+#
+# Why root: the HAT needs /dev/gpiochip*, writes to /sys/class/pwm (export,
+# period, duty) and to the 1-Wire buses' therm_bulk_read. All of those
+# belong to root; giving them to a group takes udev rules that differ
+# between the Pi 4 and the Pi 5. So the daemon runs as root but with no
+# capabilities at all and a read-only system: as the owner it may write
+# those files, and little else.
+
+[Unit]
+Description=CoSTOS solar thermal controller
+Documentation=https://github.com/isarrider/CoSTOS/blob/main/docs/bring-up.md
+# The metrics need the network; the clock check holds samples until NTP
+# has set the clock (ARCHITECTURE 6.5), so the start doesn't wait for it.
+After=network-online.target time-sync.target
+Wants=network-online.target
+
+[Service]
+# READY=1 after the first control second, WATCHDOG=1 while seconds pass
+# (src/notify.rs): a hung control loop is restarted after 30 s. The HAT's
+# own watchdog has switched the pump off long before (5-14 s).
+Type=notify
+NotifyAccess=main
+WatchdogSec=30
+# The settings: mode (--hat, --shadow URL), metrics, web, TZ.
+EnvironmentFile=-/etc/default/costosd
+ExecStart=/usr/local/bin/costosd --state-dir /var/lib/costos $COSTOSD_ARGS
+# /var/lib/costos: counters, alarms, settings, hat.json.
+StateDirectory=costos
+StateDirectoryMode=0750
+Restart=always
+RestartSec=5
+# SIGTERM saves the counters and alarms; give it time. The watchdog
+# self-test at the start takes 10-20 s.
+TimeoutStopSec=20
+TimeoutStartSec=90
+
+# --- Sandbox ---------------------------------------------------------------
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+# Everything read-only except the state directory and the API file
+# systems; /sys must stay writable (PWM, 1-Wire), so no
+# ProtectKernelTunables.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+# Only the GPIO chips among the devices.
+DevicePolicy=closed
+DeviceAllow=char-gpiochip rw
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target
