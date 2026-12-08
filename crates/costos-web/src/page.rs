@@ -14,7 +14,7 @@
 //!
 //! | Part | Content |
 //! |---|---|
-//! | Banners | Active alarms (red), safety interventions and the inhibit (orange), faulty sensors (grey). Nothing when all is well |
+//! | Banners | First, large: the daemon's own problems (clock not synchronized, VictoriaMetrics unreachable for a day; red, `role="alert"`). Then active alarms (red), safety interventions and the inhibit (orange), faulty sensors (grey). Nothing when all is well |
 //! | Diagram | [`crate::diagram`] |
 //! | Pump | State, speed, what the control chain requested (differs while the supervisor reduces) |
 //! | Control | ΔT, ΔT control, speed control, anti-seize, store maximum |
@@ -63,6 +63,7 @@ pub fn live(s: &Snapshot) -> Markup {
     let running = s.pump.percent > 0;
     html! {
         div class="banners" {
+            @for p in &s.problems { div class="banner error" role="alert" { (p) } }
             @for a in &s.alarms { div class="banner alarm" { "Alarm: " (a) } }
             @for i in &s.interventions { div class="banner safety" { "Safety: " (i) } }
             @if s.inhibit { div class="banner safety" { "Pump inhibited by the plausibility checks; acknowledge to release" } }
@@ -305,6 +306,7 @@ mod tests {
     fn banners_and_shadow() {
         let mut s = Snapshot::example();
         s.alarms.push("no circulation".into());
+        s.problems.push("Clock not synchronized".into());
         s.interventions.push("collector emergency".into());
         s.sensors[3].celsius = None;
         s.sensors[3].fault = Some("Stale".into());
@@ -318,6 +320,11 @@ mod tests {
         });
         let html = live(&s).into_string();
         assert!(html.contains("banner alarm"));
+        // The daemon's own problems come first, marked as an alert.
+        let p = html
+            .find("banner error\" role=\"alert\">Clock not synchronized")
+            .unwrap();
+        assert!(p < html.find("banner alarm").unwrap());
         assert!(html.contains("Safety: collector emergency"));
         assert!(html.contains("Sensor fault: S4 flow: Stale"));
         assert!(html.contains("reduced by the supervisor"));

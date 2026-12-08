@@ -160,6 +160,10 @@ pub struct Snapshot {
     pub settings: String,
     /// Metrics push state, if enabled.
     pub metrics: Option<String>,
+    /// Problems of the daemon itself that need someone to act (the clock
+    /// not synchronized, VictoriaMetrics unreachable for a day), in words;
+    /// shown as large banners above everything else. Empty = none.
+    pub problems: Vec<String>,
 }
 
 impl Snapshot {
@@ -222,6 +226,7 @@ impl Snapshot {
             shadow: None,
             settings: "revision 1 (first start: reference installation)".into(),
             metrics: None,
+            problems: Vec::new(),
         }
     }
 }

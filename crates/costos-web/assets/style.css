@@ -70,6 +70,14 @@ main { padding: 0.75rem; max-width: 1100px; margin: 0 auto; }
   font-weight: 600;
 }
 .banner.alarm { background: var(--alarm); }
+/* The daemon's own problems (clock, VictoriaMetrics): hard to miss. */
+.banner.error {
+  background: var(--alarm);
+  font-size: 1.15rem;
+  font-weight: 700;
+  padding: 0.9rem 1rem;
+  border-left: 0.6rem solid #7f0000;
+}
 .banner.safety { background: var(--safety); }
 .banner.fault { background: var(--fault); }
 
