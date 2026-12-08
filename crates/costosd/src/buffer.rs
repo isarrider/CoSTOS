@@ -9,7 +9,7 @@
 //!
 //! | Age of a waiting sample | Kept as | Size | Why |
 //! |---|---|---|---|
-//! | newer than `--metrics-raw-hours` (default 24 h) | text, as it will be sent | 2.3 KB, **≈ 200 MB a day** | sent as it is; nothing to undo |
+//! | newer than `--metrics-raw-hours` (default 1 h) | text, as it will be sent | 2.3 KB, **≈ 8 MB an hour** | sent as it is; nothing to undo |
 //! | older | **gzip blocks of 600 samples** (10 minutes), level 6 | ≈ 190 B, **≈ 16 MB a day** (12×) | lossless; sent exactly as stored, with `Content-Encoding: gzip`, which VictoriaMetrics' import reads |
 //!
 //! Measured on 3600 simulated midday samples (pump running): gzip -1
@@ -17,9 +17,21 @@
 //! CPU per block on a Pi 5, once per 10 minutes, in the sender thread.
 //!
 //! **The limit** is `--metrics-buffer-mb` (default 512 MB) for both
-//! together. With the default 24 h uncompressed that is 24 h plus about
-//! 19 days compressed; beyond it the oldest block (or, without blocks, the
-//! oldest sample) is dropped and counted.
+//! together. With the default 1 h uncompressed that is about 31 days of
+//! outage; beyond it the oldest block (or, without blocks, the oldest
+//! sample) is dropped and counted.
+//!
+//! **Why gzip** (measured on the same midday hour, 600-sample blocks):
+//!
+//! | Method | Ratio | Per day | CPU per block (x86) | VictoriaMetrics reads it as stored | Rust | Rating |
+//! |---|---|---|---|---|---|---|
+//! | **gzip -6** | 12.4× | 16 MB | 10 ms | yes, every version (`Content-Encoding: gzip`) | `flate2`, pure Rust | 🟢 chosen |
+//! | zstd -3 | 25.8× | 7.8 MB | 2 ms | only recent versions (zstd for all ingestion protocols since 2025) | `zstd` wraps the C library; pure-Rust encoders are weaker | 🟡 |
+//! | xz -6 | 45.8× | 4.4 MB | 470 ms | no: would have to be unpacked before sending | C library | 🟡 |
+//!
+//! The difference only shows in outages of weeks (512 MB: 31 days with
+//! gzip, about two months with zstd); gzip works with any VictoriaMetrics
+//! and needs no C code. Switching later is local to this file.
 //!
 //! **Sending**: every request carries either the newest uncompressed
 //! samples (the newest always, so live dashboards recover at once, plus

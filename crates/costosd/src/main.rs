@@ -187,13 +187,13 @@ metrics (ARCHITECTURE 6.5):
                        systemd-timesyncd reports the sync, then re-stamp)
   --metrics-raw-hours H
                        while VictoriaMetrics is unreachable, samples stay
-                       uncompressed this long (default 24, about 200 MB a
-                       day), then are compressed losslessly (gzip, about
+                       uncompressed this long (default 1, about 8 MB an
+                       hour), then are compressed losslessly (gzip, about
                        16 MB a day) until it answers again
   --metrics-buffer-mb MB
                        all waiting samples together at most this much
-                       memory (default 512: 24 h plus about 19 days
-                       compressed); beyond it the oldest are dropped
+                       memory (default 512: about 31 days); beyond it the
+                       oldest are dropped
 
 settings (instead of running; the state directory is the same):
   --export-settings    print the settings in use as JSON
@@ -227,7 +227,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String>
         settings_cmd: None,
         metrics: None,
         metrics_token: None,
-        metrics_raw_hours: 24,
+        metrics_raw_hours: 1,
         metrics_buffer_mb: 512,
         clock_wait: true,
         web: None,
@@ -685,8 +685,9 @@ fn run(o: &Options) -> Result<(), String> {
     let (mut clock_gate, clock_how) = clock::ClockGate::new(
         std::path::Path::new(clock::TIMESYNC_DIR),
         o.clock_wait && real_time && metrics.is_some(),
-        // Held before the clock is set: normally minutes; at most a day.
-        buffer_cfg.raw_samples.clamp(3600, 86_400),
+        // Held before the clock is set: normally minutes; at most 6 h
+        // (uncompressed, about 50 MB), whatever the buffer's window.
+        21_600,
     );
     if metrics.is_some() && real_time {
         match clock_how {

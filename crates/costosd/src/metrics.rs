@@ -40,7 +40,7 @@
 //! **Sending** happens in a thread of its own, so a slow or unreachable
 //! database never delays the control second. Each second's sample goes
 //! into the buffer (`crate::buffer`): uncompressed for the newest
-//! `--metrics-raw-hours` (default 24), then compressed losslessly in gzip
+//! `--metrics-raw-hours` (default 1), then compressed losslessly in gzip
 //! blocks of 10 minutes, at most `--metrics-buffer-mb` (default 512) in
 //! all. Every request carries either the newest samples (the newest always,
 //! so live dashboards recover at once, plus up to 599 of the oldest) or one
