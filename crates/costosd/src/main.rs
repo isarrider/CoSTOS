@@ -630,9 +630,24 @@ fn run(o: &Options) -> Result<(), String> {
     let mut last_interventions = costos_safety::Interventions::default();
     let mut last_alarms = costos_core::monitor::Alarms::default();
     let mut comparison = o.vbus.is_some().then(shadow::Comparison::default);
+    // Unsent metric samples across a restart (metrics.rs).
+    let queue_path = o.state_dir.join("metrics-queue.txt");
     let metrics = o.metrics.as_ref().map(|url| {
         eprintln!("metrics: {url} (queue up to {} samples)", o.metrics_buffer);
-        metrics::Metrics::start(url, o.metrics_token.clone(), o.metrics_buffer)
+        let m = metrics::Metrics::start(url, o.metrics_token.clone(), o.metrics_buffer);
+        // What the last run couldn't send goes first.
+        match metrics::load_queue(&queue_path) {
+            Ok(old) if !old.is_empty() => {
+                eprintln!(
+                    "metrics: {} samples from the last run queued first",
+                    old.len()
+                );
+                m.restore(old);
+            }
+            Ok(_) => {}
+            Err(e) => log_warn!("metrics: {}: {e}", queue_path.display()),
+        }
+        m
     });
     // Metric samples wait for a synced clock (real time only: the
     // simulator stamps its own seconds).
@@ -917,8 +932,18 @@ fn run(o: &Options) -> Result<(), String> {
         println!("shadow, whole run: {}", cmp.total.summary());
     }
     if let Some(m) = metrics {
-        // One last send of what is waiting, then the sender ends.
-        m.stop();
+        // One last send of what is waiting, then the sender ends; the
+        // rest goes to disk and is sent first after the next start.
+        let rest = m.stop();
+        let n = rest.len();
+        match metrics::save_queue(&queue_path, &rest) {
+            Ok(()) if n > 0 => eprintln!("metrics: {n} unsent samples saved for the next start"),
+            Ok(()) => {}
+            Err(e) => log_warn!("metrics: {n} unsent samples lost: {e}"),
+        }
+        if clock_gate.holding() {
+            eprintln!("metrics: the clock never synced; the held samples are dropped");
+        }
     }
     let c = state.counters();
     println!(

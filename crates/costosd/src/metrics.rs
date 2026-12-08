@@ -42,11 +42,19 @@
 //! queue only after VictoriaMetrics answered 2xx; a failure keeps it and
 //! waits longer before the next try (1 s, doubling, at most 60 s).
 //!
-//! **Not yet** (ARCHITECTURE 6.5): spilling the queue to disk in zstd
-//! segments to survive a restart, and holding samples back until NTP has
-//! set the clock. Until then the queue is memory only and capped at
-//! `--metrics-buffer` samples (default 21 600 = 6 h, about 30 MB); beyond
-//! that the oldest are dropped and counted.
+//! **Capacity**: at most `--metrics-buffer` samples wait (default 21 600
+//! = 6 h, about 30 MB in memory); beyond that the oldest are dropped and
+//! counted.
+//!
+//! **Across a restart** (`save_queue` / `load_queue`): what is still
+//! unsent when the daemon stops (SIGTERM: an update, a reboot) is written
+//! to `metrics-queue.txt` in the state directory and sent first after the
+//! next start; the file is removed once loaded. Only at the stop, on
+//! purpose: writing the queue continuously would also survive a crash or a
+//! power cut, but wear the SD card for a rare case.
+//!
+//! **Before the clock is set** after a boot, samples are held back and
+//! re-stamped by `crate::clock`, not here.
 
 use costos_web::snapshot::EXTRA;
 use std::collections::VecDeque;
@@ -417,6 +425,14 @@ impl Metrics {
         }
     }
 
+    /// Queues samples saved at the last stop, oldest first, ahead of the
+    /// new ones (the capacity applies as for [`Self::push`]).
+    pub fn restore(&self, samples: Vec<String>) {
+        for s in samples {
+            self.push(s);
+        }
+    }
+
     /// Queues one second's sample (never blocks on the network).
     pub fn push(&self, sample: String) {
         let (lock, cvar) = &*self.shared;
@@ -471,7 +487,10 @@ impl Metrics {
 
     /// Stops the sender after one last attempt to send what is waiting
     /// (bounded by the request timeout).
-    pub fn stop(mut self) {
+    ///
+    /// Returns what is still unsent afterwards, oldest first, for
+    /// [`save_queue`].
+    pub fn stop(mut self) -> Vec<String> {
         let (lock, cvar) = &*self.shared;
         if let Ok(mut q) = lock.lock() {
             q.stop = true;
@@ -480,7 +499,59 @@ impl Metrics {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+        lock.lock()
+            .map(|mut q| q.samples.drain(..).map(|(_, s)| s).collect())
+            .unwrap_or_default()
     }
+}
+
+/// The separator line between samples in the queue file (a comment in
+/// Prometheus' text format, so a stray one would be harmless).
+const SAMPLE_MARK: &str = "# costos sample";
+
+/// Writes unsent samples to `path` (atomically: a temporary file renamed
+/// over it); with none, removes the file.
+pub fn save_queue(path: &std::path::Path, samples: &[String]) -> std::io::Result<()> {
+    if samples.is_empty() {
+        return match std::fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
+    }
+    let mut body = String::with_capacity(samples.iter().map(String::len).sum::<usize>());
+    for s in samples {
+        body.push_str(SAMPLE_MARK);
+        body.push('\n');
+        body.push_str(s);
+        if !s.ends_with('\n') {
+            body.push('\n');
+        }
+    }
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, body)?;
+    std::fs::rename(&tmp, path)
+}
+
+/// Reads samples saved by [`save_queue`] and removes the file; none if
+/// there is no file.
+pub fn load_queue(path: &std::path::Path) -> std::io::Result<Vec<String>> {
+    let body = match std::fs::read_to_string(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut out: Vec<String> = Vec::new();
+    for line in body.lines() {
+        if line == SAMPLE_MARK {
+            out.push(String::new());
+        } else if let Some(cur) = out.last_mut() {
+            cur.push_str(line);
+            cur.push('\n');
+        }
+    }
+    out.retain(|s| !s.is_empty());
+    std::fs::remove_file(path)?;
+    Ok(out)
 }
 
 fn post(agent: &ureq::Agent, url: &str, token: Option<&str>, body: &str) -> Result<(), String> {
@@ -727,6 +798,27 @@ mod tests {
             st.starts_with("metrics: 3 waiting, 0 sent, 2 dropped"),
             "{st}"
         );
-        m.stop();
+        // What's unsent at the stop survives a restart through the file.
+        let rest = m.stop();
+        assert_eq!(rest, ["x 2 0\n", "x 3 0\n", "x 4 0\n"]);
+        let dir = std::env::temp_dir().join(format!("costosd-queue-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("metrics-queue.txt");
+        save_queue(&path, &rest).unwrap();
+        let back = load_queue(&path).unwrap();
+        assert_eq!(back, rest);
+        assert!(!path.exists(), "removed once loaded");
+        assert!(load_queue(&path).unwrap().is_empty());
+        // Restored ahead of new samples, oldest first.
+        let m = Metrics::start("http://127.0.0.1:9", None, 10);
+        m.restore(back);
+        m.push("x 5 0\n".into());
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(m.stop(), ["x 2 0\n", "x 3 0\n", "x 4 0\n", "x 5 0\n"]);
+        // Nothing left: the file goes.
+        save_queue(&path, &["y 1 0\n".to_owned()]).unwrap();
+        save_queue(&path, &[]).unwrap();
+        assert!(!path.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
