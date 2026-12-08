@@ -33,6 +33,14 @@ CoSTOS without risking the system.
   outputs, control functions, integrations and users. No config files to
   edit by hand. Sensors, outputs and functions are wired up in config, not
   in code, and the web interface is the editor for that config (section 7).
+  **No command-line options** (decided 2026-12-08) except `--state-dir`,
+  which the Docker image sets: no rescue commands and no simulator flags
+  either. Recovery goes through files in the state directory (a lost
+  password: delete `users.json`, 7.5), the simulator becomes a backend
+  chosen in the installation settings. The options `costosd` has today
+  exist only because the interface couldn't change anything yet; they
+  move into the web interface step by step (10.2, W1–W4) and are then
+  removed.
 
 ### Non-goals (for now)
 
@@ -1170,7 +1178,7 @@ in shadow mode.
 | 1 Overview | Banners (alarms, safety interventions, inhibit, sensor faults); server-drawn system diagram (heating circuit with heat pump, house and S6–S8, measured only; the fresh-water coil's cold inlet with S9 and hot outlet with S10 at the store top, measured only; the store to scale with both coils and its stratification on a cool-warm scale; the solar loop with collector, pipes with moving dashes while the pump runs and the pump with its speed; S1–S10 with values or faults; on a phone it scrolls sideways at a readable size); cards for pump, control, shadow comparison (BX pump and speed, this second, today's agreement) and counters (with hot-water draws today where S9/S10 exist); live every second over SSE, a 5 s refresh without JavaScript; `GET /api/status` (JSON), `GET /healthz` | **done** | 🟢 |
 | 2 Events | State changes, faults, interventions, shadow differences, settings changes | next | 🟡 |
 | 3 History | **From the own memory: done.** `--history DAYS` (default 7, at most 31; packed, about 0.1 MB a day in shadow mode, 0.5 MB with the HAT), `GET /api/history`, and the page `/history` (below): temperatures, pump speed (CoSTOS, requested, BX) and heat output on one time axis, alarm periods shaded, one crosshair and tooltip across all charts, legend toggles, range presets, table view, light and dark. Open: longer ranges from VictoriaMetrics | memory part done | 🟢 |
-| 4 Login and security | 7.5 | before anything can be changed | 🟡 |
+| 4 Login and security | 7.5: users, first user with the setup code, sessions, CSRF, guessing guard, the users page | **done** (W1, 2026-12-08); API tokens open | 🟢 |
 | 5 Settings → System | Forms from the settings definitions, draft → diff → apply as a revision, restore | | 🟡 |
 | 6 Manual mode | With timeout; safety limits stay | useful with the HAT | 🟡 |
 | 7 Settings → Hardware, setup wizard | Sensor assignment with live readings, output test | waits for the HAT | 🔴 |
@@ -1332,6 +1340,20 @@ The interface can switch pumps, so changes need login:
   directly; use a VPN or reverse proxy for remote access.
 - A **local recovery** path (for example a reset command on the device)
   for a lost admin password.
+
+**Implemented** (W1, 2026-12-08; `costos-web/src/auth.rs`, its module
+docs have the full table):
+
+| Part | How | Rating |
+|---|---|---|
+| Users | `users.json` in the state directory, Argon2id hashes (crate defaults: 19 MiB, 2 passes; about 20 ms per login on a PC, a few times that on a Pi 5, run off the page-serving thread), several users with one role | 🟢 |
+| First user | without users the start logs a one-time setup code (`web: no users yet: … setup code xxxx-xxxx-xxxx`); `/setup` makes the first user only with it, so reaching the page first isn't enough | 🟢 |
+| Lost password | the recovery path: delete `users.json` (Docker: in the volume) and restart; a new setup code is logged. A damaged file is moved aside the same way | 🟢 no command |
+| Sessions | random 256-bit token in a cookie (`HttpOnly`, `SameSite=Strict`), in memory, 30 days without use; logout, removing the user and a password change end them; a restart logs everyone out | 🟢 |
+| CSRF | a form token per session in every form, checked on every POST (403 otherwise) | 🟢 |
+| Guessing | per client address: from the 5th wrong password in a row 1 min locked, doubling up to 1 h; unknown names take as long as wrong passwords | 🟢 |
+| Pages | `/login`, `/setup`, `/users` (add, remove others, own password); the header shows "Log in" or the user with "Log out"; the status pages stay public | 🟢 |
+| Not yet | API tokens; TLS; the event log of who changed what (slice 2) | 🟡 |
 
 ---
 
@@ -2193,6 +2215,10 @@ the two don't collide (older commit messages still use the old names).
 | SW9 | ~~Recalibrate the flow table~~ | **Done** (8.4): 0.45 × the first table, from the store balance on 67 summer days; heat counter, `costos-sim` and the yield model use it | — | — | 🟢 |
 | SW10 | Recalibrate the yield model and rerun 8.2 | Give `tools/sim/yield_sim.py` the same calibration as `costos-sim` (collector sensor 8 K low, coil surroundings 7 K colder than S2, 90 % of the data sheet), check it against the recording's monthly store balance, rerun the ΔTset, minimum-speed and other sweeps and redraw the charts. The rankings may move towards a lower ΔTset and a higher minimum speed (8.4) | — | 1 session | 🟡 |
 | D1 | ~~`AGENTS.md` / `GEMINI.md`~~ | **Done**: both point AI tools to CONTRIBUTING.md | — | — | 🟢 |
+| W1 | ~~Users and login~~ | **Done** (2026-12-08): 7.5 "Implemented" | — | — | 🟢 |
+| W2 | Installation settings in the web interface | A new "installation" section of the settings document for what are options today: backend (simulator, shadow, HAT, HAT beside the BX) with its parameters, the vbus2influx address and channel mapping, VictoriaMetrics (address, buffer, clock wait; the token in a separate secrets file, never in a revision), history days, the web address, 1-Wire map, PWM frequency, watchdog test. Pages built from the document with draft → review → apply (M1). What can't switch at a cycle boundary (backend, addresses) says "after a restart", and costosd restarts itself | — | 2–3 sessions | 🔴 |
+| W3 | Actions in the web interface | Acknowledge alarms, "the clock is correct" (today `clock-set`), restore a revision | — | 1 session | 🔴 |
+| W4 | Remove the command-line options | Everything but `--state-dir` (section 1); the simulator's day, speed and store start become installation settings or test code | — | 1 session | 🔴 |
 | M1 | ~~Live settings in `costosd`~~ | **Done** (2026-12-08): a new revision takes effect at the next cycle boundary without a restart, logged with its field-by-field diff; draft → review → apply, author and based-on revision in every revision, stale changes refused (7.3); the commands of 6.3 "Settings by hand" until the web interface. Tested with a running daemon changed by a second process. Open: the web pages (milestone 5); hardware settings switching outputs off while applied, once the document has any | — | — | 🟢 |
 | M2 | ~~Persist the latched alarms~~ | **Done**: `alarms.json` beside the counters, written when the latched state changes, restored at the start (the inhibit holds from the first second), `--acknowledge-alarms` (6.3). Tested: an inhibited pump stays off a whole sunny simulated day after a restart. Open: acknowledging from the web interface | — | — | 🟢 |
 | M3 | ~~Runtime around the loop~~ | **Done**: SIGTERM saves the counters, Docker image (6.3), metrics push with a buffer (1 h uncompressed, then the time stamp once and zstd, 176×, 512 MB by default; VictoriaMetrics ≥ v1.114.0), saved across a restart, samples held (stamped from the boot, no time limit) until the kernel reports the clock synchronized or `clock-set` confirms a hand-set clock, then shifted to real time, web banners for an unsynchronized clock and a day without VictoriaMetrics (6.5); log priorities for the journal; systemd unit with notify and watchdog, sandboxed (6.6, bring-up 5); 1-Wire without bulk conversion slower but not faulty. Open: release binaries and a tarball/`.deb` from CI. Decided against: a continuous disk spill, `tracing` | — | small | 🟢 |

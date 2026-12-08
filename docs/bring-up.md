@@ -449,6 +449,7 @@ measures S2–S10 itself and decides alongside (section 4).
 | 2 | *(if not done in 6.2)* the 1-Wire map | `docker run --rm --privileged --entrypoint /costos-bringup ghcr.io/isarrider/costos onewire --rounds 30`, warm one sensor at a time, write `/mnt/dietpi_userdata/docker-data/volumes/costos/_data/hat.json` | every sensor answers, none at 85 °C |
 | 3 | Start CoSTOS beside the BX | the command below, vbus2influx running | `docker logs -f costos`: "HAT: first readings after …", "HAT + shadow: S1 from the BX", "clock: the kernel reports it synchronized", the status lines |
 | 4 | Look at it | web interface on port 8080: S1–S10 plausible, the shadow card; Grafana: `costos_*` beside `vbus2influx_*` | S2–S5 within about 1 K of the BX's sensors |
+| 5 | The first user | "Log in" → `/setup`; the setup code: `docker logs costos 2>&1 \| grep setup`. Lost password later: delete `/mnt/dietpi_userdata/docker-data/volumes/costos/_data/users.json`, `docker restart costos`, new code in the log | logged in: your name top right |
 | 5 | Let it run | days, sunny ones among them; `costos_shadow_agree_today_percent` and the differences (ARCHITECTURE 9) | agreement as expected |
 
 ```
