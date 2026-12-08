@@ -478,8 +478,6 @@ pub fn save(text_path: &Path, blocks: &[Block], raw: &[String]) -> io::Result<()
 }
 
 /// Reads what [`save`] wrote and removes it; nothing if there is nothing.
-/// Blocks from before 2026-12-08 (gzip, `.gz`) are skipped: they can't be
-/// sent any more.
 pub fn load(text_path: &Path) -> io::Result<(Vec<Block>, Vec<String>)> {
     let dir = block_dir(text_path);
     let mut blocks = Vec::new();
@@ -489,9 +487,6 @@ pub fn load(text_path: &Path) -> io::Result<(Vec<Block>, Vec<String>)> {
                 entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
             files.sort();
             for f in files {
-                if f.extension().and_then(|e| e.to_str()) != Some("zst") {
-                    continue;
-                }
                 // `NNNNNNNNNN-SSS.zst`: the sample count after the dash.
                 let samples = f
                     .file_stem()
@@ -674,7 +669,7 @@ mod tests {
     }
 
     /// Saved at a stop, loaded at the start, in order; the files are gone
-    /// once loaded; old gzip blocks are skipped.
+    /// once loaded.
     #[test]
     fn save_and_load() {
         let dir = std::env::temp_dir().join(format!("costosd-buffer-{}", std::process::id()));
@@ -692,15 +687,9 @@ mod tests {
         let (blocks, raw) = b.drain();
         assert_eq!((blocks.len(), raw.len()), (2, 2));
         save(&path, &blocks, &raw).unwrap();
-        // A leftover gzip block from an older version.
-        std::fs::write(
-            path.with_extension("blocks").join("0000000099-600.gz"),
-            b"old",
-        )
-        .unwrap();
         let (blocks2, raw2) = load(&path).unwrap();
         assert_eq!(raw2, raw);
-        assert_eq!(blocks2.len(), 2, "the .gz one skipped");
+        assert_eq!(blocks2.len(), 2);
         assert_eq!(
             unpack(&blocks2[0].packed).unwrap(),
             (0..BLOCK).map(sample).collect::<String>()

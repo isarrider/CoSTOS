@@ -1039,7 +1039,7 @@ supply).
     2xx answer.
   - **Across a restart** (an update, a reboot during an outage): what is
     unsent at SIGTERM is written to `metrics-queue.txt` (uncompressed) and
-    `metrics-queue.blocks/` (the zstd blocks as they are, `NNNNNNNNNN-SSS.zst`; `zstdcat` shows one; `.gz` blocks of an older version are skipped) and queued first
+    `metrics-queue.blocks/` (the zstd blocks as they are, `NNNNNNNNNN-SSS.zst`; `zstdcat` shows one) and queued first
     at the next start.
   - **Decided (M3, 2026-12-08)**: no continuous spill to disk (the zstd
     segments first planned here). It would also survive a crash or a
