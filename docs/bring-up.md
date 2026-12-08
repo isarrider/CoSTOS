@@ -299,6 +299,14 @@ costosd -p costos-bringup`, or cross-compiled as in the Dockerfile:
 | State in `/var/lib/costos` | counters, alarms, settings and `hat.json` (the 1-Wire map) | 🟢 |
 | Log | the daemon's output goes to the journal (`journalctl -u costosd`). Lines carry their priority: errors (watchdog self-test, PWM readback), warnings (alarms, sensor-side problems), notices (safety interventions), the rest info; `journalctl -u costosd -p warning` shows only what's worth a look | 🟢 |
 
+**After a boot** the Pi's clock runs on the time saved at the last
+shutdown until NTP has set it; costosd holds the metric samples until
+systemd-timesyncd reports the sync, then re-stamps and sends them (log:
+"metrics: holding samples …", "clock synced, sending …"). In Docker,
+mount `-v /run/systemd/timesync:/run/systemd/timesync:ro` for the same.
+Unsent samples at a stop go to `metrics-queue.txt` in the state directory
+and are sent first after the next start.
+
 If costosd ever runs as a normal user instead: without write access to
 `therm_bulk_read` the 1-Wire reader still works, slower (every sensor
 converts on its own, about 0.75 s each); the log says so at the start and

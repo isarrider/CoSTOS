@@ -19,7 +19,9 @@
 # buses: /dev/gpiochip*, and /sys (PWM export, /sys/bus/w1). Simplest:
 #   docker run -d --name costos --network host --privileged \
 #     -v /srv/costos:/data -e TZ=Europe/Berlin \
+#     -v /run/systemd/timesync:/run/systemd/timesync:ro \
 #     ghcr.io/isarrider/costos --hat --shadow http://localhost:11110/
+# (the timesync mount lets the metrics wait for NTP after a boot).
 # (--hat alone once CoSTOS drives the pump.) The bring-up tool, with
 # costosd stopped (a line can only be held once):
 #   docker run --rm --privileged --entrypoint /costos-bringup \

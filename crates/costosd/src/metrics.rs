@@ -26,6 +26,9 @@
 //! | `costos_uptime_seconds`, `costos_cycle_ms` (time the control second took, reading to decision), `costos_tick_late_ms` (how late the second started against its schedule) | daemon health: alert when it stalls or the Pi is overloaded |
 //! | `costos_vbus_data_age_seconds`, `costos_vbus_unusable_seconds_total` | shadow mode: how old vbus2influx's data is, and how many seconds had none usable |
 //! | `costos_metrics_waiting`, `costos_metrics_sent_total`, `costos_metrics_dropped_total` | the push itself |
+//! | `costos_clock_holding`, `costos_clock_held_dropped_total` | 1 while samples are held until the clock is synced after a boot (`crate::clock`), and how many of them were dropped |
+//! | `costos_hot_water_draw`, `_draws_today`, `_draw_minutes_today` | hot-water draws from S9/S10 (`crate::draw`), only where they are measured |
+//! | HAT diagnostics (`costos_watchdog_*`, `costos_s1_*`, `costos_onewire_faults_sNN_total`, `costos_pwm_*`) | with `--hat`, see `crate::hat` and bring-up 4.1 |
 //! | `costos_shadow_agree_today_percent`, `_differences_today`, `_only_costos_today_minutes`, `_only_bx_today_minutes`, `_no_bx_data_today_minutes`, `_speed_diff_today_percent` | shadow mode only: the day's comparison so far, reset at local midnight (the value at 23:59 is the day's verdict) |
 //! | `costos_shadow_class` | shadow mode only: 0 both off, 1 both on, 2 CoSTOS only, 3 BX only, 4 no BX data |
 //! | `costos_temperature_09`, `_11`, `_12`, `costos_irradiation_10`, `costos_flow_rate_NN`, `costos_pressure_NN` | shadow mode only: whatever else vbus2influx delivers, mirrored raw (on the reference installation the BX's unused inputs: 999.9, full scale, 0) |

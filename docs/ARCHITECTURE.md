@@ -908,7 +908,7 @@ the model's heat to the Wh because both use the calibrated flow table.
 | **VictoriaMetrics** | All values pushed every second, with a local buffer for outages. See section 6.5. |
 | **MQTT** with Home Assistant discovery (**optional, off by default**) | Sensors, outputs and alarms appear in HA automatically once enabled. Writes (manual mode) are a separate option, also off by default. The reference installation doesn't use it. |
 | **E-mail notifications** (**optional, off by default**) | A mail when something fails, and when it is fixed again. See section 6.7. |
-| **Logs** | `tracing` to journald. Every state change and every safety intervention is logged as a structured event. |
+| **Logs** | To the journal (stdout/stderr under systemd), every state change and every safety intervention as a line, with its syslog priority (`costosd` `log.rs`: errors, warnings, notices; `journalctl -u costosd -p warning`). *Decided (M3)*: no `tracing` framework; a priority prefix is all the journal needs. |
 
 Not planned: emulating VBus to be read by other RESOL tools.
 
@@ -923,10 +923,10 @@ tested against a real VictoriaMetrics):
 |---|---|---|---|
 | Series | `costos_temperature_NN` per sensor by VBus channel, S1–S5 and the measured-only S6–S10 (S9/S10 with the HAT; not written while faulty), `costos_sensor_fault_NN`, `costos_relay_01` (100/0 like the BX's R1), `costos_PWM_0_10V_A` (speed %), `costos_relay_02`…`05` and `costos_PWM_0_10V_B` (0, not in use; so every series of a vbus2influx dashboard exists under `costos_` too), `costos_requested_percent`, `costos_delta_t`, `costos_delta_t_status` (0 idle, 1 started, 2 running, 3 held by flow/return, 4 held by minimum run, 5 stopped, 6 below collector minimum, 7 sensor fault), `costos_speed_status` (0 off, 1 starting, 2 controlling), `costos_anti_seize` (0 pass, 1 run, 2 purge), `costos_store_max_reached`, `costos_safety_*`, `costos_inhibit`, `costos_alarm{kind}`, the counters as `*_total`, and in shadow mode `costos_shadow_class` (0 both off, 1 both on, 2 CoSTOS only, 3 BX only, 4 no BX data) | Pump feedback, PWM readback, watchdog and supply series (they come with the hardware). In shadow mode the rest of what vbus2influx delivers is mirrored raw under the same names (`costos_temperature_09`, `_11`, `_12`, `costos_irradiation_10`, `costos_flow_rate_*`, `costos_pressure_*`; on the reference installation the BX's unused inputs: 999.9, full scale, 0, installation.md), so every vbus2influx series has a `costos_` twin. They exist only while vbus2influx is the source | 🟢 |
 | Derived series | `costos_heat_power_w` (heat output now, W; negative when the loop takes heat out of the store), `costos_store_mean_celsius` and `costos_store_content_kwh` (mean of S2/S3/S4 when present, against `settings.store`: volume 800 l and reference 20 °C by default), `costos_upper_coil_delta_t` (S6 − S7; positive = the heat pump charges the store), `costos_setting_delta_t_on_k`, `_off_k`, `costos_setting_speed_setpoint_k`, `costos_setting_speed_min_percent`, `costos_setting_store_max_celsius` and `costos_settings_revision` (which settings were in force, so a change shows up as a step next to its effect), `costos_speed_level_percent` (the speed control's inner level: PI integral or step speed), in shadow mode the day's comparison `costos_shadow_agree_today_percent`, `costos_shadow_differences_today`, `costos_shadow_only_costos_today_minutes`, `_only_bx_`, `_no_bx_data_`, `costos_shadow_speed_diff_today_percent` | — | 🟢 |
-| Health | `costos_uptime_seconds`, `costos_cycle_ms` (time the cycle took), `costos_tick_late_ms`, `costos_metrics_waiting`, `costos_metrics_sent_total`, `costos_metrics_dropped_total`; shadow mode `costos_vbus_data_age_seconds`, `costos_vbus_unusable_seconds_total`; on a Pi `costos_pi_cpu_celsius` and `costos_pi_throttled` (firmware bit field, 0 = fine, bits 0/16 = under-voltage; left out where `/sys` lacks the files, a plain `docker run` sees them) | HAT diagnostics: pump feedback, PWM readback, watchdog self-test, PT1000 references (they need the HAT) | 🟢 |
-| Timestamps | The cycle's own second in ms (shadow mode: wall clock; simulator: its simulated seconds from the start) | Holding samples back until NTP has set the clock | 🟡 |
+| Health | `costos_uptime_seconds`, `costos_cycle_ms` (time the cycle took), `costos_tick_late_ms`, `costos_metrics_waiting`, `costos_metrics_sent_total`, `costos_metrics_dropped_total`, `costos_clock_holding` and `costos_clock_held_dropped_total` (samples held until the clock is set); with the HAT its diagnostics (watchdog self-test and timeout, S1 resistance, v_sat and rejected share, 1-Wire faults per sensor, PWM readback; bring-up 4.1); shadow mode `costos_vbus_data_age_seconds`, `costos_vbus_unusable_seconds_total`; on a Pi `costos_pi_cpu_celsius` and `costos_pi_throttled` (firmware bit field, 0 = fine, bits 0/16 = under-voltage; left out where `/sys` lacks the files, a plain `docker run` sees them) | Pump feedback (FB1) | 🟢 |
+| Timestamps | The cycle's own second in ms (real time: wall clock; simulator: its simulated seconds from the start). After a boot, while systemd-timesyncd hasn't synced the clock, samples are held and then re-stamped from the monotonic clock (`clock.rs`, below) | — | 🟢 |
 | Sending | A thread of its own; each request carries the newest sample plus up to 599 of the oldest waiting; a sample leaves the queue only after a 2xx; backoff 1 s doubling to 60 s; optional bearer token (`--metrics-token`) | Basic auth | 🟢 |
-| Buffer | Memory only, `--metrics-buffer` samples (default 21 600 = 6 h, about 30 MB); when full the oldest are dropped and counted in the status line | zstd segments on disk, size limit in MB, rate-limited backlog | 🟡 |
+| Buffer | In memory, `--metrics-buffer` samples (default 21 600 = 6 h, about 30 MB); when full the oldest are dropped and counted. What is unsent at a stop goes to `metrics-queue.txt` in the state directory and is sent first after the next start | A continuous spill to disk (would survive a crash or power cut; decided against for the SD card's sake, below) | 🟢 |
 
 Useful queries in Grafana: `costos_temperature_01 or
 vbus2influx_temperature_01` (both controllers' collector reading),
@@ -994,27 +994,31 @@ supply).
     stays under `vbus2influx_*`. Existing dashboards only need the prefix
     in their queries changed. To show old and new data in one chart, query
     both, for example `costos_temperature_01 or vbus2influx_temperature_01`.
-- **Buffering**: a sender task reads from a queue, so a slow or unreachable
-  database never affects the control loop.
-  - Samples go into an in-memory queue first. If a push fails, the queue
-    keeps growing, and its content is written to disk in compressed (zstd)
-    segments of about one minute in `/var/lib/costos/buffer/`. This keeps SD
-    card or eMMC writes low and survives a restart or power loss (at most the
-    last minute is lost).
-  - Size limit is configurable (for example 500 MB). At 1 Hz with about 30
-    values that is weeks of outage. When full, the oldest segments are
-    dropped and an event is logged.
-  - When VictoriaMetrics is back, the current samples are sent first, so live
-    dashboards recover immediately, then the backlog is sent oldest first in
-    batches, rate-limited so it doesn't overload the database or the network.
-    VictoriaMetrics accepts backfilled samples, so the gap fills in.
-  - A segment is only deleted after VictoriaMetrics has confirmed it (HTTP
-    2xx). A crash during sending means a few samples are sent twice, which
-    VictoriaMetrics deduplicates (same series and timestamp).
-- **Clock**: timestamps need correct time. A Raspberry Pi has no RTC and
-  boots with a wrong clock until NTP syncs. Until the system clock is
-  synchronised, samples are buffered with monotonic timestamps and converted
-  once the clock is synced. Control itself doesn't depend on wall-clock time.
+- **Buffering**: a sender thread reads from a queue, so a slow or
+  unreachable database never affects the control loop.
+  - Samples go into an in-memory queue, at most `--metrics-buffer` (6 h
+    by default); when full, the oldest are dropped and counted.
+  - When VictoriaMetrics is back, the newest sample goes with every
+    request, so live dashboards recover immediately, and the backlog
+    follows oldest first in batches. VictoriaMetrics accepts backfilled
+    samples, so the gap fills in. A sample leaves the queue only after a
+    2xx answer.
+  - **Across a restart** (an update, a reboot during an outage): what is
+    unsent at SIGTERM is written to `metrics-queue.txt` and queued first
+    at the next start.
+  - **Decided (M3, 2026-12-08)**: no continuous spill to disk (the zstd
+    segments first planned here). It would also survive a crash or a
+    power cut, but writes the SD card all through every outage for a rare
+    case; a power cut takes the Pi down anyway. A crash loses at most the
+    memory queue.
+- **Clock** (`costosd` `clock.rs`): a Raspberry Pi has no RTC and boots
+  with the time saved at the last shutdown until NTP syncs. While
+  systemd-timesyncd hasn't created `/run/systemd/timesync/synchronized`,
+  samples are held with their monotonic time and re-stamped (now minus
+  their age) at the sync, then sent. Without timesyncd (or in Docker
+  without that directory mounted) it can't tell and sends at once.
+  Control itself doesn't depend on wall-clock time beyond the local time
+  of day (anti-seize window, night check).
 - **Status** in the web interface: connected / buffering, buffer size and
   age of the oldest buffered sample, last error. Long outages and a full
   buffer create an event (and an MQTT alarm).
@@ -1036,12 +1040,14 @@ readings do not.
 
 ### 6.6 Deployment
 
-- A **native systemd service** is the primary target, not Docker. The
-  watchdog integration, start ordering and direct device access are simpler
-  that way, and a container runtime is one more thing that can fail.
-- Cross-compiled static binaries (aarch64, armv7) built by GitHub Actions,
-  plus a `.deb` package or tarball with a systemd unit.
-- A Docker image can come later for the simulator and for dry runs.
+- A **native systemd service** is the primary target. *Built (M3)*:
+  `packaging/costosd.service` (`Type=notify`, `WatchdogSec=30`, runs as
+  root without capabilities in a strict sandbox, exposure 2.4) and
+  `packaging/costosd.default`; installing it is in bring-up 5.
+- **Docker** works too (the image is built by CI for amd64 and arm64,
+  with the bring-up tool), `--privileged` for the HAT.
+- Open: release binaries (aarch64, armv7) and a tarball or `.deb` with
+  the unit, built by GitHub Actions.
 
 
 ### 6.7 E-mail notifications
@@ -2100,7 +2106,7 @@ the two don't collide (older commit messages still use the old names).
 | D1 | ~~`AGENTS.md` / `GEMINI.md`~~ | **Done**: both point AI tools to CONTRIBUTING.md | — | — | 🟢 |
 | M1 | Live settings in `costosd` | Apply a new revision at a cycle boundary without a restart; draft → review → apply with diff and author (7.3) | — | 1 session | 🟡 |
 | M2 | ~~Persist the latched alarms~~ | **Done**: `alarms.json` beside the counters, written when the latched state changes, restored at the start (the inhibit holds from the first second), `--acknowledge-alarms` (6.3). Tested: an inhibited pump stays off a whole sunny simulated day after a restart. Open: acknowledging from the web interface | — | — | 🟢 |
-| M3 | Runtime around the loop | *Done*: SIGTERM saves the counters, Docker image (6.3), metrics push with a memory queue (6.5). Open: disk buffer for the metrics, holding samples until NTP sync, `tracing` to journald, systemd unit for the native install | — | 1 session | 🟡 |
+| M3 | ~~Runtime around the loop~~ | **Done**: SIGTERM saves the counters, Docker image (6.3), metrics push with a memory queue, saved across a restart, samples held until the clock is synced and re-stamped (6.5); log priorities for the journal; systemd unit with notify and watchdog, sandboxed (6.6, bring-up 5); 1-Wire without bulk conversion slower but not faulty. Open: release binaries and a tarball/`.deb` from CI. Decided against: a continuous disk spill, `tracing` | — | small | 🟢 |
 | M4 | ~~Hardware backend~~ | **Done in software**: `costos-hal` (Linux and simulated HAT, S1 and 1-Wire readers, pump with readback check, heartbeat only while cycles succeed, watchdog self-test at every start), `costosd --hat` (with `--shadow`: own S2–S10, the BX's S1 and decision, pump not driven), `costos-bringup` (docs/bring-up.md). Open: the bench test on the real RevB board, and the S1 offset after the changeover (bring-up 4.2) | the board | bench: 1 afternoon | 🟢 |
 | SW11 | Optional two-point calibration per channel | Gain and offset per channel in the settings document (`costos-config`), applied in `costos-cycle` before the offset; the web interface guides through it (connect 1000 Ω, confirm, connect about 1400 Ω, confirm). Recommended at least for S4/S5 (HAT D27, 4.1); now DS18B20s, so it is their ice-water / near-boiling calibration in H5 entered as gain and offset | H5, web interface | small | 🟡 |
 | SW12 | Night check of S4 against S5 | S4 reads 0.4–1.0 K above S5 at night in the BX recording, more in summer than in November (8.1). Find out how much of it is real (heat from the store reaching the flow pipe) before an automatic night zeroing of the pair is considered; with the DS18B20s, compare after their calibration | H5 | small | 🟢 |
