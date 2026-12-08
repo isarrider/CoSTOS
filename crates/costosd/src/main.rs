@@ -185,8 +185,15 @@ metrics (ARCHITECTURE 6.5):
   --no-clock-wait      send metrics at once after a boot, even before NTP
                        has set the clock (default: hold them until
                        systemd-timesyncd reports the sync, then re-stamp)
-  --metrics-buffer N   samples kept while VictoriaMetrics is unreachable
-                       (memory only, default 21600 = 6 h)
+  --metrics-raw-hours H
+                       while VictoriaMetrics is unreachable, samples stay
+                       uncompressed this long (default 24, about 200 MB a
+                       day), then are compressed losslessly (gzip, about
+                       16 MB a day) until it answers again
+  --metrics-buffer-mb MB
+                       all waiting samples together at most this much
+                       memory (default 512: 24 h plus about 19 days
+                       compressed); beyond it the oldest are dropped
 
 settings (instead of running; the state directory is the same):
   --export-settings    print the settings in use as JSON
@@ -1040,6 +1047,16 @@ mod tests {
             !parse_args(args("--state-dir x --no-clock-wait"))
                 .unwrap()
                 .clock_wait
+        );
+        let o = parse_args(args(
+            "--state-dir x --metrics-raw-hours 2 --metrics-buffer-mb 64",
+        ))
+        .unwrap();
+        assert_eq!((o.metrics_raw_hours, o.metrics_buffer_mb), (2, 64));
+        assert!(parse_args(args("--state-dir x --metrics-buffer-mb 0")).is_err());
+        assert!(
+            parse_args(args("--state-dir x --metrics-buffer 100")).is_err(),
+            "old option"
         );
         assert!(parse_args(args("--state-dir x --shadow https://x/")).is_err());
         assert!(parse_args(args("--state-dir x --shadow 192.168.1.20")).is_err());
