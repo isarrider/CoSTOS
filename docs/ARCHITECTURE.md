@@ -1051,10 +1051,22 @@ supply).
   kernel reports the clock unsynchronized (`adjtimex`, read-only: the
   `STA_UNSYNC` flag every NTP daemon clears, chrony, systemd-timesyncd,
   ntpd alike; also in a container, which shares the host's kernel),
-  samples are held with their monotonic time and re-stamped (now minus
-  their age) at the sync, then sent. A warning after 10 min; after 6 h
-  without a sync it gives up and sends them with their own stamps. If
-  the status can't be read, it sends at once.
+  samples are stamped in milliseconds since boot (monotonic: neither the
+  wrong wall clock nor a manual step disturbs them) and kept in the
+  metric buffer as *held*: compressed like the rest, never sent. When
+  the clock is set, one shift (real time minus time since boot) moves
+  all of them to real time and they go out (a block only stores the
+  shift and applies it when sent). **No time limit** (decided
+  2026-12-08): the buffer's 512 MB, over a year, is the only one;
+  nothing is ever sent with a time that may be wrong. After 5 min a
+  large error banner in the web interface (and a log warning) says what
+  to check. **Set by hand**: the kernel keeps reporting "unsynchronized"
+  after `date -s`, so the file `clock-set` in the state directory
+  confirms it; it releases like a sync and is removed. A restart while
+  holding saves the held samples with the boot id
+  (`/proc/sys/kernel/random/boot_id`); after a reboot they can't be
+  placed in time and are dropped (logged). If the status can't be read,
+  samples go out at once.
   **Decided 2026-12-08**: the kernel status instead of systemd-timesyncd's
   `/run/systemd/timesync/synchronized` file (used until then). The file
   exists only with timesyncd; with chrony, Docker's mount of the missing
@@ -1068,9 +1080,13 @@ supply).
   which it doesn't have (exposure 2.4 → 2.7).
   Control itself doesn't depend on wall-clock time beyond the local time
   of day (anti-seize window, night check).
-- **Status** in the web interface: connected / buffering, buffer size and
-  age of the oldest buffered sample, last error. Long outages and a full
-  buffer create an event (and an MQTT alarm).
+- **Status** in the web interface: the footer shows waiting (compressed,
+  held for the clock), memory, sent, dropped and the last error. **After
+  24 h in which every request failed**, a large warning banner (decided
+  2026-12-08): how long, the last error, how much waits, how many more
+  days fit in `--metrics-buffer-mb`. Series `costos_metrics_held` and
+  `costos_metrics_failing_seconds` for Grafana. Still open: a full buffer
+  as an event (and an MQTT alarm).
 
 **Precision (decided 2 Dec 2026).** Measured and computed as finely as
 the electronics allow, *shown and sent* in 0.1 K, like vbus2influx and

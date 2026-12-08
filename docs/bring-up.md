@@ -310,11 +310,26 @@ costosd -p costos-bringup`, or cross-compiled as in the Dockerfile:
 shutdown until NTP has set it; costosd holds the metric samples until
 the kernel reports the clock synchronized (chrony and systemd-timesyncd
 both set that status, `timedatectl` shows it as "System clock
-synchronized"), then re-stamps and sends them (log: "metrics: … holding
-samples …", "clock synced, sending …"). The same in Docker: the
-container shares the host's kernel, no mount needed. Never synchronized
-(no NTP daemon, no network): a warning after 10 minutes, and after 6 h
-the samples go out with their own time stamps.
+synchronized"), then shifts them to real time and sends them (log:
+"metrics: … holding samples …", "clock synchronized: the held samples
+move …"). The same in Docker: the container shares the host's kernel, no
+mount needed. Held samples wait as long as it takes, compressed like any
+other, up to `--metrics-buffer-mb` (over a year); nothing is sent with a
+wrong time.
+
+| Clock not synchronized for | What you see | What to do |
+|---|---|---|
+| under 5 min | the footer: "… held for the clock" | nothing: normal after a boot |
+| 5 min and more | a large red banner on the web interface, a warning in the log | check the NTP daemon: `timedatectl`, `chronyc tracking` (6.1 step 2), the network |
+| for good (no network to a time server) | the same | set the clock by hand, then confirm it: `date -s "2026-12-08 15:04:00"`, then `touch /var/lib/costos/clock-set` (Docker: `touch /mnt/dietpi_userdata/costos/clock-set` on the host). The kernel keeps reporting "unsynchronized" after a manual set, so CoSTOS needs this file; it is removed once used |
+
+A restart of costosd while holding keeps the held samples (saved with
+the boot's id); after a *reboot* their times can't be placed any more
+and they are dropped (logged).
+
+The web interface also shows a large warning when **VictoriaMetrics**
+has been unreachable for 24 hours, with how much is waiting and how many
+more days fit; the samples are kept up to the limit either way.
 Unsent samples at a stop go to the state directory (`metrics-queue.txt`,
 `metrics-queue.blocks/`) and are sent first after the next start.
 
@@ -359,7 +374,7 @@ metrics wait for NTP after a boot without any mount.
 "synchronized" status to stay set: the kernel sets "unsynchronized"
 again by itself about 9 h after the last correction, so a client that
 runs only at boot and daily can make costosd hold the metrics after a
-restart late in the day (until the next sync, at most 6 h).
+restart late in the day (until the next sync).
 
 | Way | Commands | Check | Rating |
 |---|---|---|---|
