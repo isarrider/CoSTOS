@@ -15,7 +15,7 @@ only reading them makes them obvious.
 | Rule | Why | Checked by |
 |---|---|---|
 | `costos-core`, `costos-safety` and `costos-cycle` stay **`no_std`**: no heap, no clock, no files, no logging, no threads | They decide what the pumps do; pure functions can be tested, replayed against the BX Plus and later run on a microcontroller ([ARCHITECTURE 6.1](docs/ARCHITECTURE.md#61-workspace-layout), rules 1–3) | CI bare-metal build (riscv32) |
-| No `unsafe`, no `unwrap`/`expect`, no `[i]` indexing, no unchecked arithmetic in those two crates | A panic or a wrap-around in the control loop is a stuck pump (rules 7–11, 17) | Workspace lints, `clippy -D warnings` |
+| No `unsafe`, no `unwrap`/`expect`, no `[i]` indexing, no unchecked arithmetic in those three crates | A panic or a wrap-around in the control loop is a stuck pump (rules 7–11, 17) | Workspace lints, `clippy -D warnings`; the three crates `#![forbid(unsafe_code)]` themselves (the workspace only denies it: the one exception is costosd's read-only `adjtimex` in `clock.rs`) |
 | The supervisor in `costos-safety` can only **reduce** what the control asks for, never raise it | One place that can't be argued with ([ARCHITECTURE 4.2](docs/ARCHITECTURE.md#42-software-layer)) | Property tests |
 | A sensor fault never counts as "cold" or "warm": unknown means pump off | ([ARCHITECTURE 4.2](docs/ARCHITECTURE.md#42-software-layer)) | Unit and property tests |
 | The replay days in `tests/replay/` stay unchanged, and every day keeps ≥ 99 % agreement with the BX Plus | They are the reference for "does CoSTOS decide like the old controller" ([ARCHITECTURE 8.1](docs/ARCHITECTURE.md#81-replay-data-and-what-it-shows-about-the-bx-plus)) | `costos-replay` tests |
@@ -29,6 +29,12 @@ only reading them makes them obvious.
   comments rule).
 - Every public item has a doc comment (`missing_docs`), and the docs build
   without warnings.
+- **No compatibility code until the first release.** CoSTOS has never
+  been deployed, so file formats, options and settings change freely: no
+  fallbacks for older files, no defaults for fields "saved before", no
+  messages for removed options. The settings document stays `format` 1
+  until then. A change that would break an installation is noted in the
+  commit message; compatibility starts with the first release.
 - Before pushing, run what CI runs:
 
   ```
