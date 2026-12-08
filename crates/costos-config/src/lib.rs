@@ -34,6 +34,7 @@
 //!
 //! `std` crate (files, JSON); it is not part of the `no_std` set.
 
+pub mod diff;
 pub mod store;
 
 use std::fmt;
