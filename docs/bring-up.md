@@ -310,8 +310,8 @@ costosd -p costos-bringup`, or cross-compiled as in the Dockerfile:
 shutdown until NTP has set it; costosd holds the metric samples until
 the kernel reports the clock synchronized (chrony and systemd-timesyncd
 both set that status; `timedatectl` shows it as "System clock
-synchronized" where D-Bus is installed, and costosd says it at its start:
-"the kernel reports the clock synchronized"), then shifts them to real time and sends them (log:
+synchronized" where D-Bus is installed, and costosd says it at every
+start: "clock: the kernel reports it synchronized"), then shifts them to real time and sends them (log:
 "metrics: … holding samples …", "clock synchronized: the held samples
 move …"). The same in Docker: the container shares the host's kernel, no
 mount needed. Held samples wait as long as it takes, compressed like any
@@ -396,8 +396,8 @@ it (it asks the kernel directly), so there are three ways to check:
 
 | Check | Works on DietPi as installed | Shows | Rating |
 |---|---|---|---|
-| `docker logs costos 2>&1 \| grep clock` | yes | costosd's own reading of the kernel at its start: "the kernel reports the clock synchronized" or "… unsynchronized: holding samples" | 🟢 exactly what CoSTOS sees |
-| `chronyc tracking` (chrony) | yes | "Leap status : Normal" = synchronized; chrony sets the kernel's status from that | 🟢 |
+| `chronyc tracking` (chrony) | yes, any time | "Leap status : Normal" = synchronized; chrony sets the kernel's status from that | 🟢 **the check for the system** (6.1) |
+| `docker logs costos 2>&1 \| grep clock:` | only once CoSTOS runs as the container `costos` (6.3; an image from 2026-12-08 evening on), about 20 s after its start (after the HAT's self-test) | costosd's own reading of the kernel at its start: "clock: the kernel reports it synchronized" or "… unsynchronized: holding the metric samples …". Without a container named `costos` the command prints nothing: Docker's "No such container" goes through the `grep` too | 🟢 exactly what CoSTOS sees |
 | `timedatectl` | after `apt install dbus` (a few MB; started at once, no reboot) | "System clock synchronized: yes", the kernel's status | 🟡 one more package for a check |
 
 ### 6.2 Bench test (temporary)
@@ -447,7 +447,7 @@ measures S2–S10 itself and decides alongside (section 4).
 |---|---|---|---|
 | 1 | Wire S2–S10 to the HAT (1W-A: S2–S5, 1W-B: S6–S10), the changeover switch on BX | HAT-development 4.3 | |
 | 2 | *(if not done in 6.2)* the 1-Wire map | `docker run --rm --privileged --entrypoint /costos-bringup ghcr.io/isarrider/costos onewire --rounds 30`, warm one sensor at a time, write `/mnt/dietpi_userdata/costos/hat.json` | every sensor answers, none at 85 °C |
-| 3 | Start CoSTOS beside the BX | the command below, vbus2influx running | `docker logs -f costos`: "HAT: first readings after …", "HAT + shadow: S1 from the BX", the status lines |
+| 3 | Start CoSTOS beside the BX | the command below, vbus2influx running | `docker logs -f costos`: "HAT: first readings after …", "HAT + shadow: S1 from the BX", "clock: the kernel reports it synchronized", the status lines |
 | 4 | Look at it | web interface on port 8080: S1–S10 plausible, the shadow card; Grafana: `costos_*` beside `vbus2influx_*` | S2–S5 within about 1 K of the BX's sensors |
 | 5 | Let it run | days, sunny ones among them; `costos_shadow_agree_today_percent` and the differences (ARCHITECTURE 9) | agreement as expected |
 
