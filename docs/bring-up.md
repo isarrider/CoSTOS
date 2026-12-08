@@ -10,6 +10,10 @@ Everything here runs first **on the bench**, with nothing of the
 installation connected. The pump only gets connected once `watchdog` and
 `pwm` are 🟢.
 
+**Starting from a bare Pi 5?** Section 6 is the whole way, from the SD
+card to CoSTOS running in Docker; section 7 explains why it runs as root
+and how it could run without.
+
 ## 1. What runs where
 
 | Step | Tool | Needs | Time | Cost/effort |
@@ -58,8 +62,10 @@ dtoverlay=pwm-2chan,pin=18,func=2,pin2=19,func2=2
 dtparam=audio=off
 
 [pi5]
-# RP1 PWM0: GPIO 18 is channel 2 (verify during bring-up)
-dtoverlay=pwm-2chan
+# RP1 PWM0: GPIO 18 is channel 2. The single-channel overlay; sources
+# disagree whether pwm-2chan works on the RP1 at all. Check after the
+# reboot: `pinctrl get 18` shows PWM0_CHAN2 (section 6)
+dtoverlay=pwm
 
 [all]
 ```
@@ -311,4 +317,136 @@ If costosd ever runs as a normal user instead: without write access to
 `therm_bulk_read` the 1-Wire reader still works, slower (every sensor
 converts on its own, about 0.75 s each); the log says so at the start and
 the stale limits stretch with the slower rounds.
+
+## 6. The Pi 5 from scratch, with Docker
+
+**Docker or systemd?** Two ways to run CoSTOS, pick one: Docker (this
+section) or the native systemd service (section 5). With Docker nothing
+from section 5 is installed. systemd still matters in two places, as the
+Pi's own system manager: **systemd-timesyncd** sets the clock (CoSTOS
+reads its "synchronized" flag through a mount, so the metrics wait for
+NTP after a boot), and systemd starts Docker, which restarts the
+container (`--restart unless-stopped`).
+
+| # | Step | Command / where | Check | Effort |
+|---|---|---|---|---|
+| 1 | Raspberry Pi OS Lite, 64-bit, current | Raspberry Pi Imager: set host name, user, SSH, network | `ssh` works | 🟢 20 min |
+| 2 | Update | `sudo apt update && sudo apt full-upgrade -y && sudo reboot` | `uname -r`: any current kernel (≥ 5.10 has the 1-Wire bulk read) | 🟢 10 min |
+| 3 | `config.txt`: 1-Wire, outputs low, PWM | `sudoedit /boot/firmware/config.txt`, the lines of section 2; **don't** switch 1-Wire on in `raspi-config` (it adds a third `w1-gpio` on GPIO 4); leave I²C and SPI off; reboot | see 4 | 🟢 10 min |
+| 4 | Check the pins and buses | `pinctrl get 18` → PWM0_CHAN2 (`a3`); `pinctrl get 24,25,27` → `op dl`; `ls /sys/class/pwm/` → a chip whose `npwm` is 4; `ls /sys/bus/w1/devices/` → `w1_bus_master1`, `w1_bus_master2`; `gpioinfo \| grep GPIO22` | all there | 🟢 5 min |
+| 5 | Clock | `timedatectl` → "System clock synchronized: yes"; `ls /run/systemd/timesync/synchronized` exists | | 🟢 |
+| 6 | Docker | `curl -fsSL https://get.docker.com \| sh`, then `sudo usermod -aG docker $USER` and log in again | `docker run --rm hello-world` | 🟢 10 min |
+| 7 | State directory | `sudo mkdir -p /srv/costos` | | 🟢 |
+| 8 | Bench tests (section 3), the HAT on the Pi, nothing of the installation connected | `docker run --rm --privileged --entrypoint /costos-bringup ghcr.io/isarrider/costos watchdog` (then `pwm`, `relay`, `s1 --ohms 1100`, `onewire --rounds 20`) | 🟢 everywhere | 🟢 1 h |
+| 9 | The 1-Wire map | from `onewire`'s skeleton into `/srv/costos/hat.json` (section 3.5) | | 🟡 one sensor at a time |
+| 10 | CoSTOS beside the BX | the command below, with vbus2influx running | `docker logs -f costos`: "HAT: first readings after …", the status lines; the web interface on port 8080 | 🟢 |
+
+```
+docker run -d --name costos --restart unless-stopped --network host \
+  --privileged \
+  -v /srv/costos:/data \
+  -v /run/systemd/timesync:/run/systemd/timesync:ro \
+  -e TZ=Europe/Berlin \
+  ghcr.io/isarrider/costos --hat --shadow http://localhost:11110/ \
+  --web 0.0.0.0:8080 --metrics http://victoriametrics:8428
+```
+
+After the changeover the same without `--shadow …`. `--privileged` is
+the simple way; section 7 has the tighter one, to try at the bench.
+
+Two things differ from the native service: the log is `docker logs`
+(the journal's priorities from section 5 only apply under systemd), and
+there is no systemd watchdog restarting a hung daemon. The HAT's own
+watchdog protects the pump either way.
+
+## 7. Why root, and how it could run without
+
+**What the HAT needs from Linux, and who may use it on Raspberry Pi OS:**
+
+| Resource | Used for | Owner on Raspberry Pi OS | As a normal user |
+|---|---|---|---|
+| `/dev/gpiochip*` | every GPIO line: S1 selects and comparator, heartbeat, readbacks, relay | `root:gpio`, mode 0660 (a udev rule of Raspberry Pi OS) | 🟢 works with the group `gpio` |
+| `/sys/class/pwm/pwmchipN/export`, then `pwmM/period`, `duty_cycle`, `enable` | the pump's PWM on GPIO 18 | root; Raspberry Pi OS has a udev rule handing them to `gpio`, written for the older chips' path (`…soc/*.pwm…`): whether it covers the Pi 5's RP1 PWM has to be checked | 🟡 to verify on the Pi 5 |
+| `/sys/bus/w1/devices/w1_bus_masterN/therm_bulk_read` | starting one conversion on all sensors of a bus at once | root, writable by root only; no rule hands it to a group | 🔴 not writable: the 1-Wire reader falls back to one sensor after the other, about 7 s per round instead of 1 s (works, slower; logged) |
+| `/sys/bus/w1/devices/28-…/temperature` | reading the values | readable by everyone | 🟢 |
+
+**Why the shipped setup runs as root.** Each of these files belongs to
+root. Root may write them as their *owner*, so it needs no capabilities
+at all: the systemd unit drops every capability and makes the rest of
+the system read-only (section 5, exposure 2.4). Running as a normal user
+would need the files handed to a group first, and the rules for that
+differ between the Pi 4 and the Pi 5 and can only be tested on the real
+board. Root without capabilities is about as contained as a normal user
+here, without that step.
+
+**How it could run without root** (not tested yet: do it at the bench).
+
+*Natively*: a user `costos` in the group `gpio`, and a small script that
+runs as root **before** the daemon starts (systemd's `ExecStartPre=+`)
+and hands the PWM channel and the 1-Wire triggers to that group. A drop-in
+for the shipped unit:
+
+```ini
+# /etc/systemd/system/costosd.service.d/user.conf
+[Service]
+User=costos
+SupplementaryGroups=gpio
+# Runs as root ("+"), before costosd:
+ExecStartPre=+/usr/local/lib/costos/hw-access.sh
+```
+
+```sh
+#!/bin/sh
+# /usr/local/lib/costos/hw-access.sh: give the gpio group the HAT's files.
+set -eu
+# PWM for GPIO 18: on the Pi 5 the chip with 4 channels, channel 2;
+# otherwise pwmchip0, channel 0 (as costos-hal detects it).
+chip=/sys/class/pwm/pwmchip0; ch=0
+for c in /sys/class/pwm/pwmchip*; do
+  [ "$(cat "$c/npwm")" = 4 ] && grep -q "Raspberry Pi 5" /proc/device-tree/model \
+    && { chip=$c; ch=2; }
+done
+[ -d "$chip/pwm$ch" ] || echo "$ch" > "$chip/export"
+sleep 0.2
+chgrp gpio "$chip/pwm$ch/period" "$chip/pwm$ch/duty_cycle" "$chip/pwm$ch/enable"
+chmod g+w "$chip/pwm$ch/period" "$chip/pwm$ch/duty_cycle" "$chip/pwm$ch/enable"
+# The 1-Wire bulk conversion triggers.
+for t in /sys/bus/w1/devices/w1_bus_master*/therm_bulk_read; do
+  [ -e "$t" ] && chgrp gpio "$t" && chmod g+w "$t"
+done
+```
+
+`sudo useradd --system --no-create-home --groups gpio costos`, and the
+state directory then belongs to `costos` (systemd does that by itself
+with `StateDirectory=`). Check: `systemctl status costosd` shows no
+"1-Wire without the bulk conversion" line, and `costos-bringup pwm` works
+as that user.
+
+*In Docker without `--privileged`*: the container needs the GPIO chips,
+and `/sys` writable, which Docker normally mounts read-only. Inside, the
+process is still root, but without any capabilities, which is the same
+situation as the native unit:
+
+```
+docker run -d --name costos --restart unless-stopped --network host \
+  $(for d in /dev/gpiochip*; do printf -- '--device %s ' "$d"; done) \
+  -v /sys:/sys \
+  --cap-drop ALL \
+  -v /srv/costos:/data \
+  -v /run/systemd/timesync:/run/systemd/timesync:ro \
+  -e TZ=Europe/Berlin \
+  ghcr.io/isarrider/costos --hat --shadow http://localhost:11110/
+```
+
+If AppArmor is active on the Pi (`cat
+/sys/module/apparmor/parameters/enabled` says `Y`), Docker's default
+profile forbids writes under `/sys`; then add `--security-opt
+apparmor=unconfined`.
+
+| Way | Isolation | Effort | Status | Rating |
+|---|---|---|---|---|
+| Docker `--privileged` | little: root with every capability and every device | none | documented, the simple way | 🟡 |
+| Docker with the GPIO chips, `/sys` and no capabilities | like the native unit | one longer command | to try at the bench | 🟢 if it works |
+| Native, root without capabilities (shipped unit) | read-only system, only the GPIO chips, exposure 2.4 | install the unit | shipped | 🟢 |
+| Native as user `costos` | the same plus a normal user | the drop-in and the script above | to try at the bench | 🟢 if it works, 🟡 more to maintain |
 

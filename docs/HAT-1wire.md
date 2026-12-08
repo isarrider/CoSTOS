@@ -488,8 +488,8 @@ dtoverlay=pwm-2chan,pin=18,func=2,pin2=19,func2=2
 dtparam=audio=off
 
 [pi5]
-# RP1 PWM0 channels 2 / 3 on GPIO 18 / 19 (verify during bring-up)
-dtoverlay=pwm-2chan
+# RP1 PWM0 channel 2 on GPIO 18 (check with `pinctrl get 18`, bring-up 6)
+dtoverlay=pwm
 
 [all]
 ```

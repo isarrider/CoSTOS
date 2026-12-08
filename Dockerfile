@@ -16,8 +16,10 @@
 # (vbus2influx elsewhere: its address instead of localhost.)
 #
 # With the HAT the container needs the GPIO chips, the PWM and the 1-Wire
-# buses: /dev/gpiochip*, and /sys (PWM export, /sys/bus/w1). Simplest:
-#   docker run -d --name costos --network host --privileged \
+# buses: /dev/gpiochip*, and /sys (PWM export, /sys/bus/w1). Simplest
+# (the Pi 5 from scratch and a tighter way without --privileged:
+# docs/bring-up.md sections 6 and 7):
+#   docker run -d --name costos --restart unless-stopped --network host --privileged \
 #     -v /srv/costos:/data -e TZ=Europe/Berlin \
 #     -v /run/systemd/timesync:/run/systemd/timesync:ro \
 #     ghcr.io/isarrider/costos --hat --shadow http://localhost:11110/

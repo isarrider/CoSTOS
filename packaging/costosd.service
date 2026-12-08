@@ -11,6 +11,7 @@
 # between the Pi 4 and the Pi 5. So the daemon runs as root but with no
 # capabilities at all and a read-only system: as the owner it may write
 # those files, and little else.
+# Running as a normal user instead: docs/bring-up.md section 7.
 
 [Unit]
 Description=CoSTOS solar thermal controller
