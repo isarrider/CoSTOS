@@ -64,7 +64,7 @@ dtparam=audio=off
 [pi5]
 # RP1 PWM0: GPIO 18 is channel 2. The single-channel overlay; sources
 # disagree whether pwm-2chan works on the RP1 at all. Check after the
-# reboot: `pinctrl get 18` shows PWM0_CHAN2 (section 6)
+# reboot: `pinctrl get 18` shows PWM0_CHAN2 (section 6.2)
 dtoverlay=pwm
 
 [all]
@@ -323,29 +323,67 @@ the stale limits stretch with the slower rounds.
 
 The reference installation runs **DietPi** (Debian, slimmed down, on the
 Raspberry Pi kernel and firmware) with CoSTOS in **Docker**, started
-`--privileged` (the simple way, section 7).
+`--privileged` (the simple way, section 7). Three stages, on the same Pi
+and SD card:
+
+| Stage | Where | What gets installed | Leaves behind | Effort |
+|---|---|---|---|---|
+| 6.1 Base system | anywhere | DietPi, Docker, the `config.txt` lines | everything here stays | 🟢 1 h |
+| 6.2 Bench test | the desk: Pi + HAT, test resistors, no installation | optionally two small diagnostic packages | nothing but `hat.json` if the sensors were there (containers run with `--rm`) | 🟢 1–2 h |
+| 6.3 Final run | at the store, beside the BX | **nothing new** | the running container | 🟢 30 min, then days of shadow mode |
 
 **Docker or systemd?** Two ways to run CoSTOS, pick one: Docker (this
 section) or the native systemd service (section 5). With Docker nothing
-from section 5 is installed. systemd still matters in two places, as the
-Pi's own system manager: **systemd-timesyncd** sets the clock (CoSTOS
-reads its "synchronized" flag through a mount, so the metrics wait for
-NTP after a boot), and systemd starts Docker, which restarts the
-container (`--restart unless-stopped`).
+from section 5 is installed. systemd still matters as the Pi's own
+system manager: **systemd-timesyncd** sets the clock (CoSTOS reads its
+"synchronized" flag through a mount, so the metrics wait for NTP after a
+boot), and systemd starts Docker, which restarts the container.
 
-| # | Step | Command / where | Check | Effort |
-|---|---|---|---|---|
-| 1 | DietPi for the Pi 5, 64-bit, current | flash the image; before the first boot set network, time zone and the rest in `/boot/dietpi.txt` on the card | `ssh root@…` works, the first-run setup finished | 🟢 20 min |
-| 2 | Clock: **daemon mode** | `dietpi-config` → Advanced Options → Time sync mode → **4: Daemon + Drift** (`CONFIG_NTP_MODE=4` in `dietpi.txt`). DietPi's default only runs systemd-timesyncd at boot and daily, then stops it | `timedatectl` → "System clock synchronized: yes"; `ls /run/systemd/timesync/synchronized` | 🟢 2 min |
-| 3 | Update | `dietpi-update`, then `apt update && apt full-upgrade` | any current kernel (≥ 5.10 has the 1-Wire bulk read) | 🟢 10 min |
-| 4 | Tools for the checks | `apt install gpiod raspi-utils-core` (`gpioinfo`, `pinctrl`) | `pinctrl get 18` answers | 🟢 1 min |
-| 5 | `config.txt`: 1-Wire, outputs low, PWM | `nano /boot/firmware/config.txt`, the lines of section 2; **don't** switch 1-Wire on in `dietpi-config` (it adds a `w1-gpio` on GPIO 4 a second time); leave I²C and SPI off; `reboot` | see 6 | 🟢 10 min |
-| 6 | Check the pins and buses | `pinctrl get 18` → PWM0_CHAN2 (`a3`); `pinctrl get 24,25,27` → `op dl`; `ls /sys/class/pwm/` → a chip whose `npwm` is 4; `ls /sys/bus/w1/devices/` → `w1_bus_master1`, `w1_bus_master2`; `gpioinfo \| grep GPIO22` | all there | 🟢 5 min |
-| 7 | Docker | `dietpi-software install 162` (Docker; Docker Compose is 134, Portainer 185 if wanted) | `docker run --rm hello-world` | 🟢 5 min |
-| 8 | State directory | `mkdir -p /mnt/dietpi_userdata/costos` (DietPi's place for application data; it moves with the user data if that goes to a USB drive) | | 🟢 |
-| 9 | Bench tests (section 3), the HAT on the Pi, nothing of the installation connected | `docker run --rm --privileged --entrypoint /costos-bringup ghcr.io/isarrider/costos watchdog` (then `pwm`, `relay`, `s1 --ohms 1100`, `onewire --rounds 20`) | 🟢 everywhere | 🟢 1 h |
-| 10 | The 1-Wire map | from `onewire`'s skeleton into `/mnt/dietpi_userdata/costos/hat.json` (section 3.5) | | 🟡 one sensor at a time |
-| 11 | CoSTOS beside the BX | the command below, with vbus2influx running | `docker logs -f costos`: "HAT: first readings after …", the status lines; the web interface on port 8080 | 🟢 |
+### 6.1 Base system (once)
+
+| # | Step | Command / where | Check |
+|---|---|---|---|
+| 1 | DietPi for the Pi 5, 64-bit, current | flash the image; before the first boot set network, time zone and the rest in `/boot/dietpi.txt` on the card | `ssh root@…` works, the first-run setup finished |
+| 2 | Clock: **daemon mode** | `dietpi-config` → Advanced Options → Time sync mode → **4: Daemon + Drift** (`CONFIG_NTP_MODE=4` in `dietpi.txt`). DietPi's default only runs systemd-timesyncd at boot and daily, then stops it | `timedatectl` → "System clock synchronized: yes" |
+| 3 | Update | `dietpi-update`, then `apt update && apt full-upgrade` | any current kernel (≥ 5.10 has the 1-Wire bulk read) |
+| 4 | `config.txt`: 1-Wire, outputs low, PWM | `nano /boot/firmware/config.txt`, the lines of section 2; **don't** switch 1-Wire on in `dietpi-config` (it adds a `w1-gpio` on GPIO 4 a second time); leave I²C and SPI off; `reboot` | `ls /sys/bus/w1/devices/` → `w1_bus_master1`, `w1_bus_master2`; `ls /sys/class/pwm/` → a chip |
+| 5 | Docker | `dietpi-software install 162` (Docker Compose is 134, Portainer 185 if wanted) | `docker run --rm hello-world` |
+| 6 | The image and the state directory | `docker pull ghcr.io/isarrider/costos`; `mkdir -p /mnt/dietpi_userdata/costos` (DietPi's place for application data) | |
+
+### 6.2 Bench test (temporary)
+
+The HAT on the Pi, nothing of the installation connected: no pump, no
+sensor of the BX, the changeover switch not involved. The tests run
+from the same image as CoSTOS (`--entrypoint /costos-bringup`) with
+`--rm`, so they leave nothing behind.
+
+| # | Step | Command | Pass |
+|---|---|---|---|
+| 1 | *(optional)* diagnostic tools, only to look closer if a test fails | `apt install gpiod raspi-utils-core` (`gpioinfo`, `pinctrl`) | `pinctrl get 18` → PWM0_CHAN2 (`a3`); `pinctrl get 24,25,27` → `op dl` |
+| 2 | Watchdog | `docker run --rm --privileged --entrypoint /costos-bringup ghcr.io/isarrider/costos watchdog` | 🟢 (3.1) |
+| 3 | Pump output | … `pwm --duty 40`, then 0 / 70 / 100 (dummy load or scope) | 🟢 (3.2) |
+| 4 | Relay | … `relay` | it clicks (3.3) |
+| 5 | S1 | … `s1 --ohms 1100`, then 1385.1 and 1758.6 Ω; under load once (3.4) | 🟢 at 1100 Ω |
+| 6 | 1-Wire | … `onewire --rounds 20` with the sensors on their terminals (3.5); if they are already mounted at the store, do this in 6.3 instead | every sensor answers |
+| 7 | *(if 6 was done)* the map | the skeleton into `/mnt/dietpi_userdata/costos/hat.json`, warming one sensor at a time (3.5) | |
+| 8 | Clean up | `apt purge gpiod raspi-utils-core && apt autoremove` if step 1 was done (or keep them: a few hundred KB) | `docker ps -a` shows no test container |
+
+After 6.2 the Pi is exactly the base system of 6.1, plus `hat.json`.
+
+### 6.3 Final run (in the installation)
+
+Nothing to install. The Pi with the HAT goes to the store, the
+DS18B20s are mounted next to the BX's sensors (installation.md), the
+changeover switch stays **on the BX**: the BX keeps the pump and S1, CoSTOS
+measures S2–S10 itself and decides alongside (section 4).
+
+| # | Step | Command / action | Check |
+|---|---|---|---|
+| 1 | Wire S2–S10 to the HAT (1W-A: S2–S5, 1W-B: S6–S10), the changeover switch on BX | HAT-development 4.3 | |
+| 2 | *(if not done in 6.2)* the 1-Wire map | `docker run --rm --privileged --entrypoint /costos-bringup ghcr.io/isarrider/costos onewire --rounds 30`, warm one sensor at a time, write `/mnt/dietpi_userdata/costos/hat.json` | every sensor answers, none at 85 °C |
+| 3 | Start CoSTOS beside the BX | the command below, vbus2influx running | `docker logs -f costos`: "HAT: first readings after …", "HAT + shadow: S1 from the BX", the status lines |
+| 4 | Look at it | web interface on port 8080: S1–S10 plausible, the shadow card; Grafana: `costos_*` beside `vbus2influx_*` | S2–S5 within about 1 K of the BX's sensors |
+| 5 | Let it run | days, sunny ones among them; `costos_shadow_agree_today_percent` and the differences (ARCHITECTURE 9) | agreement as expected |
 
 ```
 docker run -d --name costos --restart unless-stopped --network host \
@@ -357,19 +395,35 @@ docker run -d --name costos --restart unless-stopped --network host \
   --web 0.0.0.0:8080 --metrics http://victoriametrics:8428
 ```
 
-After the changeover the same without `--shadow …`. `--stop-timeout 20`
-gives the daemon time to save the counters, the alarms and the unsent
-metrics at a `docker stop` or a reboot (Docker's default is 10 s, then
-it kills).
+`--stop-timeout 20` gives the daemon time to save the counters, the
+alarms and the unsent metrics at a `docker stop` or a reboot (Docker's
+default is 10 s, then it kills). While VictoriaMetrics is unreachable
+the samples wait: 24 h uncompressed, then compressed, up to 512 MB
+(`--metrics-raw-hours`, `--metrics-buffer-mb`; ARCHITECTURE 6.5).
+
+**The changeover** (phase 2, when the shadow days are convincing):
+
+| # | Step | Command / action |
+|---|---|---|
+| 1 | At night (collector steady): note the BX's S1 | vbus2influx / Grafana |
+| 2 | Changeover switch to **CoSTOS** (pump PWM and the S1 cable move to the HAT) | |
+| 3 | CoSTOS without `--shadow` | `docker rm -f costos`, then the command above without `--shadow http://…` |
+| 4 | Check | `docker logs costos`: watchdog self-test ok, "first readings"; the pump starts on the next sunny morning; `costos_pwm_readback_ok` 1 |
+| 5 | The S1 offset | compare with step 1, adjust (section 4.2) |
+| **Back to the BX** | any time | switch to BX, `docker rm -f costos`, start it again with `--shadow` |
+
+**Updating**: `docker pull ghcr.io/isarrider/costos`, then `docker rm -f
+costos` and the same `docker run` (the state directory keeps counters,
+alarms, settings, `hat.json` and the unsent metrics).
 
 **DietPi specifics worth knowing:**
 
 | Topic | DietPi | Consequence for CoSTOS | Rating |
 |---|---|---|---|
-| Time sync | default: systemd-timesyncd at boot and daily only | daemon mode (step 2): the clock stays synced, and the metrics' clock gate sees the "synchronized" flag right after boot. In the default mode it works too (the flag stays until the next boot), but a failed boot-time sync would hold the metrics until the daily run | 🟢 with mode 4 |
-| Logs | DietPi-RAMlog keeps `/var/log` in RAM | `docker logs` lives under `/var/lib/docker` on the card, not affected; the system journal is lost at a reboot. The counters, alarms and settings are in the state directory, not in logs | 🟢 |
+| Time sync | default: systemd-timesyncd at boot and daily only | daemon mode (6.1 step 2): the clock stays synced, and the metrics' clock gate sees the "synchronized" flag right after boot. In the default mode it works too (the flag stays until the next boot), but a failed boot-time sync would hold the metrics until the daily run | 🟢 with mode 4 |
+| Logs | DietPi-RAMlog keeps `/var/log` in RAM | `docker logs` lives under `/var/lib/docker` on the card, not affected; the system journal is lost at a reboot. Counters, alarms and settings are in the state directory | 🟢 |
 | `config.txt` | `/boot/firmware/config.txt`, `dietpi-config` edits it too | add the HAT's lines by hand once; `dietpi-config` leaves foreign lines alone | 🟢 |
-| `gpio=` lines in `config.txt` | the firmware applies them before Linux; a pin an overlay claims ignores them | none of the HAT's outputs is claimed by an overlay; check with `pinctrl` (step 6) | 🟢 |
+| `gpio=` lines in `config.txt` | the firmware applies them before Linux; a pin an overlay claims ignores them | none of the HAT's outputs is claimed by an overlay; the bench test's watchdog and PWM steps prove them | 🟢 |
 | GPIO group | DietPi may not have the group `gpio` / its udev rules (`ls -l /dev/gpiochip*`) | irrelevant with `--privileged`; matters only for section 7's non-root ways | — |
 
 Two things differ from the native service: the log is `docker logs`
