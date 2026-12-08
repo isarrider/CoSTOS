@@ -40,6 +40,11 @@
 //! (ARCHITECTURE 4.2: safe states are per output); other outputs will get
 //! their own supervisor functions.
 #![cfg_attr(not(test), no_std)]
+// No `unsafe` here, ever (ARCHITECTURE 6.1, "Rules for costos-core and
+// costos-safety", rule 10). The workspace only denies it (one read-only
+// system call in costosd needs it); `forbid` cannot be lifted by any
+// `allow` further down.
+#![forbid(unsafe_code)]
 
 use costos_core::{Celsius, Duty, Kelvin, Reading, Seconds};
 

@@ -21,7 +21,9 @@ costos-hal = { path = "crates/costos-hal" }
 proptest = { version = "1", default-features = false, features = ["std"] }
 
 [workspace.lints.rust]
-unsafe_code = "forbid"
+# "deny", not "forbid": one function may allow it, costosd clock::kernel
+# (adjtimex, read-only; no safe wrapper exists). Every other use fails.
+unsafe_code = "deny"
 missing_docs = "warn"
 
 [workspace.lints.clippy]

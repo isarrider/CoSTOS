@@ -35,6 +35,11 @@
 //! `no_std` like `costos-core` and `costos-safety`, so it could run on a
 //! microcontroller as well (6.1); the same rules apply.
 #![cfg_attr(not(test), no_std)]
+// No `unsafe` here, ever (ARCHITECTURE 6.1, "Rules for costos-core and
+// costos-safety", rule 10). The workspace only denies it (one read-only
+// system call in costosd needs it); `forbid` cannot be lifted by any
+// `allow` further down.
+#![forbid(unsafe_code)]
 
 use costos_core::delta_t::FlowReturn;
 use costos_core::heat::{self, Counters, HeatConfig, HeatState};

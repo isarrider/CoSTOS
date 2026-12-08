@@ -29,6 +29,11 @@
 
 // `std` only for tests (rule 1): tests may use proptest, which needs it.
 #![cfg_attr(not(test), no_std)]
+// No `unsafe` here, ever (ARCHITECTURE 6.1, "Rules for costos-core and
+// costos-safety", rule 10). The workspace only denies it (one read-only
+// system call in costosd needs it); `forbid` cannot be lifted by any
+// `allow` further down.
+#![forbid(unsafe_code)]
 
 pub mod anti_seize;
 pub mod delta_t;
