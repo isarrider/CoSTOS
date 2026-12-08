@@ -10,7 +10,8 @@
 //!    keep every output off and open the setup wizard instead
 //!    (ARCHITECTURE 6.3, 7.2). If the newest revision is
 //!    damaged it falls back to the newest good one and says which it
-//!    skipped.
+//!    skipped. While running, a newer revision takes effect from the next
+//!    control second on, without a restart ([`settings`]).
 //! 2. Loads the counters (`counters.json`); a damaged file stops the
 //!    start, so the yield statistics are never silently reset.
 //! 3. Runs one control second after the other through
@@ -56,6 +57,7 @@ mod host;
 mod metrics;
 mod notify;
 mod persist;
+mod settings;
 mod shadow;
 mod vbus;
 mod webview;
@@ -67,8 +69,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use costos_config::Settings;
-use costos_config::store::Store;
 use costos_core::{Kelvin, Reading};
 use costos_cycle::{CycleState, Readings};
 
@@ -76,9 +76,6 @@ use crate::backend::{Backend, Simulator};
 
 /// How often the counters are saved, in control seconds.
 pub const SAVE_EVERY: u64 = 600;
-
-/// How many settings revisions are kept.
-const KEEP_REVISIONS: usize = 50;
 
 /// Command line options.
 #[derive(Clone, Debug, PartialEq)]
@@ -97,8 +94,12 @@ struct Options {
     /// Stop after this many control seconds (vbus: otherwise runs until
     /// stopped).
     seconds: Option<u64>,
-    /// Settings maintenance instead of running.
-    settings_cmd: Option<SettingsCmd>,
+    /// A settings command instead of running (`settings`).
+    settings_cmd: Option<settings::Cmd>,
+    /// `--author` for the settings commands that save.
+    author: Option<String>,
+    /// `--note` for them.
+    note: Option<String>,
     /// VictoriaMetrics base URL, token and queue size.
     metrics: Option<String>,
     metrics_token: Option<String>,
@@ -123,15 +124,6 @@ struct Options {
     pwm_hz: u32,
     /// Run the watchdog self-test at the start (`--no-watchdog-test`).
     watchdog_test: bool,
-}
-
-/// One-off settings commands (until the web interface exists).
-#[derive(Clone, Debug, PartialEq)]
-enum SettingsCmd {
-    /// Print the settings in use (newest valid revision) as JSON.
-    Export,
-    /// Validate a JSON file and save it as the next revision, with a note.
-    Import(PathBuf, String),
 }
 
 const USAGE: &str = "\
@@ -201,12 +193,20 @@ metrics (ARCHITECTURE 6.5):
                        memory (default 512: well over a year); beyond it
                        the oldest are dropped
 
-settings (instead of running; the state directory is the same):
+settings (instead of running, also while a costosd runs on the same
+state directory: it uses a new revision from its next control second;
+in Docker: docker exec costos /costosd --state-dir /data ...):
+  --list-settings      the revisions (time, author, based on, note), the draft
   --export-settings    print the settings in use as JSON
-  --import-settings F  validate the JSON file F and save it as the next
-                       revision (the running daemon uses it after a
-                       restart)
-  --note TEXT          note for --import-settings (default: imported)
+  --draft-settings F   validate the JSON file F and save it as the draft;
+                       prints what it would change
+  --show-draft         the draft's changes against the settings in use
+  --apply-draft        the draft becomes the next revision
+  --discard-draft      remove the draft
+  --import-settings F  --draft-settings F and --apply-draft in one step
+  --restore-settings N revision N's settings again, as the next revision
+  --author NAME        who makes the change (default: $SUDO_USER or $USER)
+  --note TEXT          what it changes and why (default: from FILE)
 
 simulator:
   --day-of-year N      first simulated day, 1-365 (default 196, mid-July)
@@ -231,6 +231,8 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String>
         vbus_stale: 60,
         seconds: None,
         settings_cmd: None,
+        author: None,
+        note: None,
         metrics: None,
         metrics_token: None,
         metrics_raw_hours: 1,
@@ -244,7 +246,6 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String>
         pwm_hz: costos_hal::pump::DEFAULT_FREQ_HZ,
         watchdog_test: true,
     };
-    let mut note = String::from("imported");
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         let mut value = |name: &str| it.next().ok_or(format!("{name} needs a value"));
@@ -347,24 +348,37 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String>
                     return Err("--metrics-buffer-mb: at least 1".into());
                 }
             }
-            "--export-settings" => o.settings_cmd = Some(SettingsCmd::Export),
             "--acknowledge-alarms" => o.acknowledge = true,
+            "--list-settings" => o.settings_cmd = Some(settings::Cmd::List),
+            "--export-settings" => o.settings_cmd = Some(settings::Cmd::Export),
+            "--show-draft" => o.settings_cmd = Some(settings::Cmd::ShowDraft),
+            "--apply-draft" => o.settings_cmd = Some(settings::Cmd::ApplyDraft),
+            "--discard-draft" => o.settings_cmd = Some(settings::Cmd::DiscardDraft),
+            "--draft-settings" => {
+                o.settings_cmd = Some(settings::Cmd::Draft(PathBuf::from(value(
+                    "--draft-settings",
+                )?)));
+            }
             "--import-settings" => {
-                o.settings_cmd = Some(SettingsCmd::Import(
-                    PathBuf::from(value("--import-settings")?),
-                    String::new(),
+                o.settings_cmd = Some(settings::Cmd::Import(PathBuf::from(value(
+                    "--import-settings",
+                )?)));
+            }
+            "--restore-settings" => {
+                o.settings_cmd = Some(settings::Cmd::Restore(
+                    value("--restore-settings")?
+                        .parse()
+                        .map_err(|e| format!("--restore-settings: {e}"))?,
                 ));
             }
-            "--note" => note = value("--note")?,
+            "--author" => o.author = Some(value("--author")?),
+            "--note" => o.note = Some(value("--note")?),
             "-h" | "--help" => return Err(String::new()),
             other => return Err(format!("unknown option {other}")),
         }
     }
     if o.state_dir.as_os_str().is_empty() {
         return Err("--state-dir is required".into());
-    }
-    if let Some(SettingsCmd::Import(_, n)) = o.settings_cmd.as_mut() {
-        *n = note;
     }
     Ok(o)
 }
@@ -454,98 +468,17 @@ fn reason(out: &costos_cycle::CycleOutput) -> String {
     )
 }
 
-/// The settings to run with: the newest valid revision, or the reference
-/// installation saved as revision 1 on a first start.
-/// The settings in use.
-struct Loaded {
-    /// What the control runs on.
-    config: costos_cycle::CycleConfig,
-    /// The document itself (for export and the parts the control doesn't
-    /// use, like the store volume).
-    settings: Settings,
-    /// Revision number.
-    revision: u64,
-    /// `revision N (note)`, for the interface.
-    label: String,
-}
-
-fn load_settings(store: &Store) -> Result<Loaded, String> {
-    let (latest, skipped) = store
-        .latest_valid()
-        .map_err(|e| format!("{}: {e}", store.dir().display()))?;
-    for (n, e) in &skipped {
-        log_warn!("settings: revision {n} skipped: {e}");
-    }
-    let rev = match latest {
-        Some(rev) => rev,
-        None if skipped.is_empty() => {
-            let rev = store
-                .save(
-                    &Settings::reference(),
-                    "first start: reference installation",
-                    unix_now(),
-                )
-                .map_err(|e| format!("settings: {e}"))?;
-            eprintln!("settings: none found, saved the reference installation as revision 1");
-            rev
-        }
-        // Revisions exist but none is usable: do not quietly replace a
-        // configured installation with the reference one.
-        None => return Err("settings: no usable revision; fix or remove the files".into()),
-    };
-    eprintln!("settings: revision {} ({})", rev.revision, rev.note);
-    let label = format!("revision {} ({})", rev.revision, rev.note);
-    let config = rev
-        .settings
-        .to_cycle_config()
-        .map_err(|e| format!("settings: {e}"))?;
-    Ok(Loaded {
-        config,
-        settings: rev.settings,
-        revision: rev.revision,
-        label,
-    })
-}
-
-/// `--export-settings` / `--import-settings`.
-fn settings_command(o: &Options, cmd: &SettingsCmd) -> Result<(), String> {
-    let store = Store::open(o.state_dir.join("settings"), KEEP_REVISIONS)
-        .map_err(|e| format!("settings: {e}"))?;
-    match cmd {
-        SettingsCmd::Export => {
-            let loaded = load_settings(&store)?;
-            let text = loaded
-                .settings
-                .to_json()
-                .map_err(|e| format!("settings: {e}"))?;
-            println!("{text}");
-        }
-        SettingsCmd::Import(path, note) => {
-            let text =
-                std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-            let settings =
-                Settings::from_json(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-            let rev = store
-                .save(&settings, note, unix_now())
-                .map_err(|e| format!("{}: {e}", path.display()))?;
-            eprintln!("settings: saved as revision {} ({note})", rev.revision);
-        }
-    }
-    Ok(())
-}
-
 fn run(o: &Options) -> Result<(), String> {
     if let Some(cmd) = &o.settings_cmd {
-        return settings_command(o, cmd);
+        let author = o.author.clone().unwrap_or_else(settings::default_author);
+        return settings::command(&o.state_dir, cmd, &author, o.note.as_deref(), unix_now());
     }
     std::fs::create_dir_all(&o.state_dir).map_err(|e| format!("{}: {e}", o.state_dir.display()))?;
-    let store = Store::open(o.state_dir.join("settings"), KEEP_REVISIONS)
-        .map_err(|e| format!("settings: {e}"))?;
-    let loaded = load_settings(&store)?;
-    let config = loaded.config;
-    let settings_label = loaded.label.clone();
-    let store_model = loaded.settings.store.clone();
-    let revision = loaded.revision;
+    let store = settings::open(&o.state_dir)?;
+    let mut active = settings::load(&store, unix_now(), true)?;
+    // A newer revision (a settings command, later the web interface) is
+    // used from the next control second on, without a restart.
+    let mut live = settings::Live::new(store, &active);
     // Shadow mode counts what CoSTOS *would* have done with the BX's
     // readings (its own pump decision, no real flow behind it): kept in a
     // file of its own, so it never mixes with the real counters later.
@@ -794,7 +727,13 @@ fn run(o: &Options) -> Result<(), String> {
         let tick = backend.tick();
         let cycle_start = std::time::Instant::now();
         let raw = backend.read();
-        let (next, out) = costos_cycle::step(&config, state, tick.now, tick.time_of_day, &raw);
+        // A new settings revision takes effect at this cycle boundary,
+        // never within a cycle.
+        if let Some(new) = live.poll(&active) {
+            active = new;
+        }
+        let config = &active.config;
+        let (next, out) = costos_cycle::step(config, state, tick.now, tick.time_of_day, &raw);
         state = next;
         backend.apply(out.duty);
 
@@ -844,11 +783,11 @@ fn run(o: &Options) -> Result<(), String> {
                         time: format!("{}:{:02}", hm(tod), tod % 60),
                         mode,
                         store_max: config.solar.store_max.max,
-                        settings: &settings_label,
+                        settings: &active.label,
                         metrics: metrics.as_ref().map(metrics::Metrics::status),
                         shadow: comparison.as_ref().map(|c| (backend.reference(), &c.day)),
                         extra: backend.extra(),
-                        store_kwh: derived::store(&out, &store_model).map(|(_, k)| k),
+                        store_kwh: derived::store(&out, &active.settings.store).map(|(_, k)| k),
                         upper_coil_dt: derived::upper_coil_delta_t(&backend.extra()),
                         hot_water: draws.today().map(|(n, min)| (draws.active(), n, min)),
                         problems: webview::problems(
@@ -911,8 +850,13 @@ fn run(o: &Options) -> Result<(), String> {
                 extra,
                 backend.passthrough(),
                 &{
-                    let mut d =
-                        derived::series(&out, &store_model, &backend.extra(), &config, revision);
+                    let mut d = derived::series(
+                        &out,
+                        &active.settings.store,
+                        &backend.extra(),
+                        config,
+                        active.revision,
+                    );
                     if let Some(cmp) = &comparison {
                         d.extend(cmp.day.series());
                     }
