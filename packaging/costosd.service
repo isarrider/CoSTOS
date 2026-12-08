@@ -16,8 +16,9 @@
 [Unit]
 Description=CoSTOS solar thermal controller
 Documentation=https://github.com/isarrider/CoSTOS/blob/main/docs/bring-up.md
-# The metrics need the network; the clock check holds samples until NTP
-# has set the clock (ARCHITECTURE 6.5), so the start doesn't wait for it.
+# The metrics need the network; the clock check holds samples until the
+# kernel reports the clock synchronized (ARCHITECTURE 6.5), so the start
+# doesn't wait for it.
 After=network-online.target time-sync.target
 Wants=network-online.target
 
@@ -54,7 +55,10 @@ PrivateTmp=yes
 ProtectKernelModules=yes
 ProtectKernelLogs=yes
 ProtectControlGroups=yes
-ProtectClock=yes
+# No ProtectClock: it blocks adjtimex, which the clock check needs to *read*
+# the kernel's sync status (src/clock.rs). Setting the clock stays
+# impossible: that needs CAP_SYS_TIME (none above), and clock_settime /
+# settimeofday are not in the system call filter below.
 ProtectHostname=yes
 # Only the GPIO chips among the devices.
 DevicePolicy=closed
@@ -67,6 +71,8 @@ LockPersonality=yes
 MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
+# adjtimex only (the read-only clock status), not the rest of @clock.
+SystemCallFilter=adjtimex
 SystemCallErrorNumber=EPERM
 UMask=0027
 
