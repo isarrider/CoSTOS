@@ -29,6 +29,13 @@ only reading them makes them obvious.
   comments rule).
 - Every public item has a doc comment (`missing_docs`), and the docs build
   without warnings.
+- **Only looking needs no login.** A new page or endpoint that only
+  shows something (as the overview, history, `/api/status`) may be open;
+  everything that changes something, and every settings page, checks
+  the session, and every form POST the session's form token
+  (`costos-web/src/auth.rs`, `check_post` in `lib.rs`), with a test that
+  it is refused without them. Open besides: `/login`, and `/setup` with
+  the setup code (ARCHITECTURE section 1 and 7.5).
 - **No compatibility code until the first release.** CoSTOS has never
   been deployed, so file formats, options and settings change freely: no
   fallbacks for older files, no defaults for fields "saved before", no

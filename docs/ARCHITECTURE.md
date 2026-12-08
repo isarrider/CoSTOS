@@ -46,6 +46,13 @@ CoSTOS without risking the system.
   1-Wire map, PWM, acknowledging alarms, the settings commands) exist
   only because the interface couldn't change anything yet; they move
   into the web interface (10.2, W2–W4) and are then removed.
+- **Only looking needs no login** (decided 2026-12-08): the pages and
+  endpoints that only show something (overview, history, events, the
+  live updates, `/api/status`, `/api/history`, `/healthz`) are open to
+  everyone who can reach the device; everything that changes something,
+  and every settings page (they hold credentials), needs a logged-in
+  user (7.5). The only other open pages are the ones that lead to a
+  login: `/login` and `/setup` (the latter only with the setup code).
 
 ### Non-goals (for now)
 
@@ -1327,7 +1334,8 @@ program, web interface included.
 
 ### 7.5 Access and security
 
-The interface can switch pumps, so changes need login:
+The interface can switch pumps, so changes need login. The rule
+(section 1): **only looking is open, everything else needs a login.**
 
 - **Without login**: the status pages (overview, history, events) are
   visible to everyone who can reach the device, **read-only**. Nothing can be
