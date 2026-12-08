@@ -9,8 +9,12 @@ use costos_web::snapshot::{
     Control, Counters, EXTRA, HotWater, Mode, Pump, Sensor, Shadow, Snapshot,
 };
 
+use std::path::Path;
+use std::time::Duration;
+
 use crate::backend::Reference;
 use crate::shadow::{Class, Totals};
+use crate::{clock, metrics};
 
 /// Everything besides the cycle output that the overview shows.
 pub struct Context<'a> {
@@ -35,6 +39,90 @@ pub struct Context<'a> {
     /// Hot-water draws (drawing now, draws today, minutes today), if S9
     /// or S10 is measured.
     pub hot_water: Option<(bool, u32, f64)>,
+    /// The daemon's own problems ([`problems`]).
+    pub problems: Vec<String>,
+}
+
+/// A duration in words a person reads at a glance: "7 min", "2 h 13 min",
+/// "3 d 4 h".
+fn human(d: Duration) -> String {
+    let m = d.as_secs() / 60;
+    let (days, hours, mins) = (m / 1440, (m / 60) % 24, m % 60);
+    if days > 0 {
+        format!("{days} d {hours} h")
+    } else if hours > 0 {
+        format!("{hours} h {mins} min")
+    } else {
+        format!("{mins} min")
+    }
+}
+
+/// About this much a day of compressed samples takes (`crate::buffer`:
+/// 1.14 MB measured), for "room for about N more days".
+const COMPRESSED_PER_DAY: f64 = 1.2 * 1024.0 * 1024.0;
+
+/// The daemon's own problems, as the banners at the top of the web
+/// interface say them (ARCHITECTURE 6.5):
+///
+/// | Problem | From | Why someone has to act |
+/// |---|---|---|
+/// | Clock not synchronized | held for [`clock::WARN_AFTER`] (`held_for`) | the metrics are held until it is; nothing reaches VictoriaMetrics |
+/// | VictoriaMetrics unreachable | every request failed for [`metrics::UNREACHABLE_WARN`] | the samples wait in memory; at the limit the oldest are dropped |
+///
+/// `clock_set_file` is where to confirm a clock set by hand, as costosd
+/// sees it; `in_docker`: that path is inside the container (`/data/…`),
+/// so the hint points at the mounted directory on the host too.
+#[must_use]
+pub fn problems(
+    held_for: Option<Duration>,
+    clock_set_file: Option<&Path>,
+    in_docker: bool,
+    health: Option<&metrics::Health>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(d) = held_for.filter(|d| *d >= clock::WARN_AFTER) {
+        let held = health.map_or(0, |h| h.held);
+        out.push(format!(
+            "Clock not synchronized for {}: the metrics are held ({held} samples) and go to \
+             VictoriaMetrics with the right times as soon as it is. Check the NTP daemon on the \
+             Pi (timedatectl, chronyc tracking). Or set the clock by hand \
+             (date -s \"YYYY-MM-DD HH:MM:SS\") and then create the file {}.",
+            human(d),
+            clock_set_file.map_or_else(
+                || clock::CLOCK_SET_FILE.to_owned(),
+                |p| if in_docker {
+                    format!(
+                        "{} in the container, that is clock-set in the state directory mounted there",
+                        p.display()
+                    )
+                } else {
+                    p.display().to_string()
+                }
+            ),
+        ));
+    }
+    if let Some(h) = health {
+        if let Some(d) = h.failing_for.filter(|d| *d >= metrics::UNREACHABLE_WARN) {
+            #[allow(clippy::cast_precision_loss)]
+            let (mb, max_mb, room_days) = (
+                h.bytes as f64 / (1024.0 * 1024.0),
+                h.max_bytes as f64 / (1024.0 * 1024.0),
+                h.max_bytes.saturating_sub(h.bytes) as f64 / COMPRESSED_PER_DAY,
+            );
+            out.push(format!(
+                "VictoriaMetrics unreachable for {}{}: {} samples wait in memory ({mb:.1} MB of \
+                 {max_mb:.0} MB, room for about {room_days:.0} more days), nothing is lost until \
+                 then. Check the --metrics address and that VictoriaMetrics runs \
+                 (v1.114.0 or later).",
+                human(d),
+                h.last_error
+                    .as_ref()
+                    .map_or_else(String::new, |e| format!(" ({e})")),
+                h.waiting,
+            ));
+        }
+    }
+    out
 }
 
 /// Rounded to 0.1, the precision shown and sent everywhere (see
@@ -177,6 +265,7 @@ pub fn snapshot(out: &CycleOutput, ctx: Context<'_>) -> Snapshot {
         shadow,
         settings: ctx.settings.to_owned(),
         metrics: ctx.metrics,
+        problems: ctx.problems,
     }
 }
 
@@ -217,6 +306,7 @@ mod tests {
                 store_kwh: Some(12.3),
                 upper_coil_dt: None,
                 hot_water: Some((true, 2, 5.25)),
+                problems: vec!["Clock not synchronized".into()],
             },
         );
         assert_eq!(s.sensors[0].celsius, Some(60.0));
@@ -233,5 +323,55 @@ mod tests {
         assert!(!s.extra[1].configured);
         let hw = s.counters.hot_water.unwrap();
         assert!(hw.drawing && hw.draws_today == 2 && (hw.minutes_today - 5.3).abs() < 1e-9);
+        assert_eq!(s.problems, ["Clock not synchronized"]);
+    }
+
+    /// The banners: none while all is well or still young; the clock after
+    /// its warning time, with where to confirm a hand-set clock;
+    /// VictoriaMetrics after a day, with the room left.
+    #[test]
+    fn problems_in_words() {
+        let mb = 1024 * 1024;
+        let health = |failing: Option<u64>| metrics::Health {
+            failing_for: failing.map(Duration::from_secs),
+            waiting: 97_200,
+            held: 4_000,
+            bytes: 12 * mb,
+            max_bytes: 512 * mb,
+            last_error: Some("connection refused".into()),
+        };
+        assert!(problems(None, None, false, Some(&health(None))).is_empty());
+        assert!(
+            problems(
+                Some(Duration::from_secs(60)),
+                None,
+                false,
+                Some(&health(Some(3600)))
+            )
+            .is_empty(),
+            "a minute of holding and an hour of failing are normal"
+        );
+        let file = Path::new("/data/clock-set");
+        let p = problems(
+            Some(Duration::from_secs(2 * 3600 + 13 * 60)),
+            Some(file),
+            false,
+            Some(&health(Some(27 * 3600))),
+        );
+        assert_eq!(p.len(), 2, "{p:?}");
+        assert!(p[0].starts_with(
+            "Clock not synchronized for 2 h 13 min: the metrics are held (4000 samples)"
+        ));
+        assert!(p[0].contains("create the file /data/clock-set"));
+        assert!(p[1].starts_with(
+            "VictoriaMetrics unreachable for 1 d 3 h (connection refused): 97200 samples"
+        ));
+        assert!(p[1].contains("12.0 MB of 512 MB, room for about 417 more days"));
+        assert_eq!(human(Duration::from_secs(420)), "7 min");
+        let docker = problems(Some(clock::WARN_AFTER), Some(file), true, None);
+        assert!(
+            docker[0].contains("/data/clock-set in the container"),
+            "{docker:?}"
+        );
     }
 }

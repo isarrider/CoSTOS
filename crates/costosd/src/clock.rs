@@ -14,12 +14,23 @@
 //! field to change, so no privilege needed). It is the host's kernel, so
 //! the same in a container, without any mount.
 //!
+//! **While it isn't synchronized**, samples are stamped with the
+//! milliseconds since boot ([`BootClock`]: monotonic, so neither the
+//! wrong wall clock nor a step of it disturbs them) and kept in the
+//! metric buffer as *held* (`crate::buffer`, "Held samples"): compressed
+//! like any other after the first hour, never sent, never given up on.
+//! The buffer's limit (`--metrics-buffer-mb`, 512 MB: over a year) is the
+//! only limit. When the clock is set, one shift (real time minus time
+//! since boot, [`ClockGate::poll`]) moves every held stamp to real time
+//! and they go out.
+//!
 //! | Situation | What happens |
 //! |---|---|
-//! | Clock not synchronized yet | samples are held, with their monotonic time; checked every 5 s |
-//! | … then synchronized | every held sample is **re-stamped**: now minus its age on the monotonic clock, then sent; nothing lost, nothing at the wrong time |
-//! | Still not synchronized after 10 min | logged once: is an NTP daemon running and does it reach a server? |
-//! | Still not synchronized after 6 h (no NTP daemon at all, no network) | the gate gives up: the held samples go out with their own stamps, everything after at once (logged) |
+//! | Clock not synchronized yet | samples held (stamps since boot); checked every 5 s; the footer says so |
+//! | … for more than [`WARN_AFTER`] | an error banner in the web interface and one log warning, with what to check and how to set the clock by hand |
+//! | … then synchronized | every held sample shifted to real time and sent; nothing lost, nothing at a wrong time |
+//! | Set by hand (`date -s …`, then the file `clock-set` in the state directory) | the same: the file says "the clock is right now" (the kernel keeps reporting "unsynchronized" after a manual set, so it can't tell by itself); the file is removed once used |
+//! | Restart of costosd while holding | the held samples are saved with this boot's id and taken back after the start; after a reboot their stamps mean nothing any more and they are dropped (logged) |
 //! | Status can't be read (not Linux; a seccomp filter without `adjtimex`) | samples go out at once (logged once at the start) |
 //! | `--no-clock-wait` | the same, by choice |
 //!
@@ -28,29 +39,32 @@
 //! about 9 h after the last correction. With an NTP client that runs
 //! only at boot and once a day (DietPi's default time-sync modes 1–3), a
 //! restart of costosd late in the day can find the flag set although the
-//! clock is fine, and holds the metrics until the next sync (at most the
-//! 6 h above). chrony or systemd-timesyncd as a daemon (DietPi mode 4)
-//! keep it cleared (bring-up 6.1).
+//! clock is fine, and holds the metrics until the next sync. chrony or
+//! systemd-timesyncd as a daemon (DietPi mode 4) keep it cleared
+//! (bring-up 6.1).
 //!
 //! The control itself doesn't wait: it needs local time only for the
 //! anti-seize window and the night check, and a clock that is a few
 //! minutes off at boot affects neither. The in-memory history isn't
-//! re-stamped (its first minutes after a boot can carry the old time).
+//! held (its first minutes after a boot can carry the old time).
 //!
 //! **The one `unsafe` in the workspace** is the `adjtimex` call in
 //! [`kernel`] (the workspace denies `unsafe_code`; this function alone
 //! allows it). No safe wrapper exists in `std`, `rustix` or `nix`.
 
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 /// How often the status is checked while waiting.
 const CHECK_EVERY: Duration = Duration::from_secs(5);
 
-/// After this long without a sync, one warning.
-const WARN_AFTER: Duration = Duration::from_secs(600);
+/// After this long without a sync: the web interface shows an error, the
+/// log a warning. A boot normally syncs within a minute.
+pub const WARN_AFTER: Duration = Duration::from_secs(300);
 
-/// After this long without a sync, the gate gives up (normally).
-pub const GIVE_UP: Duration = Duration::from_secs(6 * 3600);
+/// The file that says "I have set the clock by hand, it is right now",
+/// in the state directory.
+pub const CLOCK_SET_FILE: &str = "clock-set";
 
 /// What the kernel says about the clock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,24 +108,71 @@ pub fn kernel() -> Sync {
     Sync::Unknown
 }
 
-/// The gate between the control second and the metrics push.
+/// This boot's id (`/proc/sys/kernel/random/boot_id`): held samples
+/// saved at a stop are only valid again within the same boot.
+#[must_use]
+pub fn boot_id() -> Option<String> {
+    std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+}
+
+/// Milliseconds since boot: read once from `/proc/uptime` (10 ms
+/// resolution), then carried on with the monotonic clock. Two runs within
+/// one boot agree to about 10 ms, so held samples from before a restart
+/// and after it share one time line.
+#[derive(Clone, Copy, Debug)]
+pub struct BootClock {
+    at: Instant,
+    boot_ms: u64,
+}
+
+impl BootClock {
+    /// From `/proc/uptime`; `None` where there is none.
+    #[must_use]
+    pub fn read() -> Option<Self> {
+        let text = std::fs::read_to_string("/proc/uptime").ok()?;
+        Self::parse(&text)
+    }
+
+    /// The first number of `/proc/uptime` ("12345.67 …"), seconds.
+    fn parse(text: &str) -> Option<Self> {
+        let (secs, frac) = text.split_whitespace().next()?.split_once('.')?;
+        let secs: u64 = secs.parse().ok()?;
+        // Hundredths, as the kernel writes them.
+        let centis: u64 = frac.get(..2)?.parse().ok()?;
+        Some(Self {
+            at: Instant::now(),
+            boot_ms: secs
+                .checked_mul(1000)?
+                .checked_add(centis.checked_mul(10)?)?,
+        })
+    }
+
+    /// Milliseconds since boot, now.
+    #[must_use]
+    pub fn now_ms(&self) -> u64 {
+        let since = u64::try_from(self.at.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.boot_ms.saturating_add(since)
+    }
+}
+
+/// The gate between the control second and the metrics push: decides
+/// each sample's stamp, and when held samples may go.
 pub struct ClockGate {
     /// Where the status comes from ([`kernel`]; a stand-in in tests).
     probe: fn() -> Sync,
-    /// Samples pass straight through (synced, gave up, or not waiting).
-    open: bool,
+    /// The [`CLOCK_SET_FILE`], if there is a state directory.
+    manual: Option<PathBuf>,
+    boot: Option<BootClock>,
+    holding: bool,
     /// Since when samples are held.
     since: Instant,
     last_check: Option<Instant>,
     warned: bool,
-    give_up: Duration,
-    /// Something [`ClockGate::pass`] has to tell, taken by the caller.
+    /// Something to log, taken by the caller ([`ClockGate::take_event`]).
     event: Option<Event>,
-    /// Held samples: when they were made, their stamp, the text.
-    held: Vec<(Instant, u64, String)>,
-    /// At most this many are held; beyond that the oldest are dropped.
-    cap: usize,
-    dropped: u64,
 }
 
 /// What [`ClockGate::new`] decided, for the log.
@@ -125,54 +186,73 @@ pub enum Wait {
     NotWaiting,
 }
 
-/// What happened while holding, for the log ([`ClockGate::take_event`]).
+/// What happened while holding, for the log.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
-    /// Synchronized: this many held samples were re-stamped and released.
-    Synced(usize),
+    /// The clock is set (by NTP, or by hand with the file): held samples
+    /// move by `shift_ms`.
+    Synced { shift_ms: i64, by_hand: bool },
     /// Still not synchronized after [`WARN_AFTER`].
     StillWaiting(Duration),
-    /// Gave up after the limit: this many released with their own stamps.
-    GaveUp(usize),
+}
+
+/// Removes the hand-set file; a missing one is fine, any other failure
+/// is only logged by the caller's status (it would be used again).
+fn consume(path: Option<&PathBuf>) {
+    if let Some(p) = path {
+        let _ = std::fs::remove_file(p);
+    }
 }
 
 impl ClockGate {
-    /// A gate asking `probe` (normally [`kernel`]); `wait` false switches
-    /// it off. `cap` limits the held samples, `give_up` the waiting.
+    /// A gate asking `probe` (normally [`kernel`]); `manual` is the
+    /// [`CLOCK_SET_FILE`] in the state directory; `wait` false switches
+    /// the waiting off.
     #[must_use]
-    pub fn new(probe: fn() -> Sync, wait: bool, cap: usize, give_up: Duration) -> (Self, Wait) {
-        let how = match (wait, probe()) {
-            (false, _) | (true, Sync::Unknown) => Wait::NotWaiting,
-            (true, Sync::Synced) => Wait::Synced,
-            (true, Sync::Unsynced) => Wait::Holding,
+    pub fn new(probe: fn() -> Sync, manual: Option<PathBuf>, wait: bool) -> (Self, Wait) {
+        let boot = BootClock::read();
+        let by_hand = manual.as_ref().is_some_and(|p| p.exists());
+        let how = match (wait, boot.is_some(), probe()) {
+            (false, _, _) | (_, false, _) | (_, _, Sync::Unknown) => Wait::NotWaiting,
+            (true, true, Sync::Synced) => Wait::Synced,
+            (true, true, Sync::Unsynced) if by_hand => Wait::Synced,
+            (true, true, Sync::Unsynced) => Wait::Holding,
         };
+        // Not holding: a leftover file must not count for a later boot.
+        if how != Wait::Holding {
+            consume(manual.as_ref());
+        }
         (
             Self {
                 probe,
-                open: how != Wait::Holding,
+                manual,
+                boot,
+                holding: how == Wait::Holding,
                 since: Instant::now(),
                 last_check: Some(Instant::now()),
                 warned: false,
-                give_up,
                 event: None,
-                held: Vec::new(),
-                cap: cap.max(1),
-                dropped: 0,
             },
             how,
         )
     }
 
-    /// Samples dropped because too many were held.
-    #[must_use]
-    pub const fn dropped(&self) -> u64 {
-        self.dropped
-    }
-
-    /// Whether samples are being held now.
+    /// Whether samples are held now.
     #[must_use]
     pub const fn holding(&self) -> bool {
-        !self.open
+        self.holding
+    }
+
+    /// Since when samples are held (for the web interface).
+    #[must_use]
+    pub fn held_for(&self) -> Option<Duration> {
+        self.holding.then(|| self.since.elapsed())
+    }
+
+    /// The [`CLOCK_SET_FILE`]'s path, for the hint in the web interface.
+    #[must_use]
+    pub const fn manual_file(&self) -> Option<&PathBuf> {
+        self.manual.as_ref()
     }
 
     /// The last thing worth logging, once.
@@ -180,73 +260,51 @@ impl ClockGate {
         self.event.take()
     }
 
-    /// One second's sample, stamped `ts` (ms since the epoch, from the
-    /// clock as it is). Returns the samples to send now: this one at once
-    /// once the gate is open; nothing while holding; everything held at
-    /// the moment it opens (re-stamped on a sync, as they are when giving
-    /// up).
-    pub fn pass(&mut self, ts: u64, sample: String) -> Vec<String> {
-        if self.open {
-            return vec![sample];
+    /// The stamp for this second's sample: the wall clock `wall_ms`, or,
+    /// while holding, the milliseconds since boot.
+    #[must_use]
+    pub fn stamp(&self, wall_ms: u64) -> u64 {
+        match (self.holding, &self.boot) {
+            (true, Some(b)) => b.now_ms(),
+            _ => wall_ms,
         }
-        self.held.push((Instant::now(), ts, sample));
-        if self.held.len() > self.cap {
-            let n = self.held.len().saturating_sub(self.cap);
-            self.held.drain(..n);
-            self.dropped = self.dropped.saturating_add(n as u64);
-        }
-        if self.last_check.is_some_and(|t| t.elapsed() < CHECK_EVERY) {
-            return Vec::new();
+    }
+
+    /// Real time minus time since boot, now: what moves a held stamp to
+    /// real time (`None` without a boot clock). Used at the release, and
+    /// at the start for held samples saved earlier in this boot when the
+    /// clock is synchronized by now.
+    #[must_use]
+    pub fn shift_now(&self) -> Option<i64> {
+        let boot = i64::try_from(self.boot.as_ref()?.now_ms()).ok()?;
+        let now = i64::try_from(crate::metrics::now_ms()).ok()?;
+        now.checked_sub(boot)
+    }
+
+    /// Called once a second before [`Self::stamp`]: while holding, looks
+    /// at the kernel (every 5 s) and the hand-set file. When the clock is
+    /// set, stops holding and returns the shift for the held samples
+    /// (`Metrics::release`).
+    pub fn poll(&mut self) -> Option<i64> {
+        if !self.holding || self.last_check.is_some_and(|t| t.elapsed() < CHECK_EVERY) {
+            return None;
         }
         self.last_check = Some(Instant::now());
+        let by_hand = self.manual.as_ref().is_some_and(|p| p.exists());
+        if by_hand || (self.probe)() == Sync::Synced {
+            let shift_ms = self.shift_now()?;
+            self.holding = false;
+            consume(self.manual.as_ref());
+            self.event = Some(Event::Synced { shift_ms, by_hand });
+            return Some(shift_ms);
+        }
         let waited = self.since.elapsed();
-        if (self.probe)() == Sync::Synced {
-            self.open = true;
-            let now = crate::metrics::now_ms();
-            let out: Vec<String> = std::mem::take(&mut self.held)
-                .into_iter()
-                .map(|(made, old, text)| {
-                    let age = u64::try_from(made.elapsed().as_millis()).unwrap_or(u64::MAX);
-                    restamp(&text, old, now.saturating_sub(age))
-                })
-                .collect();
-            self.event = Some(Event::Synced(out.len()));
-            return out;
-        }
-        if waited >= self.give_up {
-            self.open = true;
-            let out: Vec<String> = std::mem::take(&mut self.held)
-                .into_iter()
-                .map(|(_, _, text)| text)
-                .collect();
-            self.event = Some(Event::GaveUp(out.len()));
-            return out;
-        }
         if !self.warned && waited >= WARN_AFTER {
             self.warned = true;
             self.event = Some(Event::StillWaiting(waited));
         }
-        Vec::new()
+        None
     }
-}
-
-/// Replaces the stamp `old` at the end of every line with `new`. Every
-/// line of a sample ends with the same stamp (`metrics::line`).
-#[must_use]
-pub fn restamp(text: &str, old: u64, new: u64) -> String {
-    let (old, new) = (format!(" {old}"), format!(" {new}"));
-    let mut out = String::with_capacity(text.len());
-    for line in text.lines() {
-        match line.strip_suffix(old.as_str()) {
-            Some(head) => {
-                out.push_str(head);
-                out.push_str(&new);
-            }
-            None => out.push_str(line),
-        }
-        out.push('\n');
-    }
-    out
 }
 
 #[cfg(test)]
@@ -255,19 +313,9 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU8, Ordering};
 
-    #[test]
-    fn restamps_every_line() {
-        let t = "costos_temperature_01 61.5 1000\ncostos_relay_01 100 1000\n";
-        assert_eq!(
-            restamp(t, 1000, 2_000_000),
-            "costos_temperature_01 61.5 2000000\ncostos_relay_01 100 2000000\n"
-        );
-        // A value that happens to equal the stamp is left alone.
-        assert_eq!(restamp("x 1000 1000\n", 1000, 5), "x 1000 5\n");
-    }
-
     /// The real kernel answers something (whatever this machine's clock
-    /// state), without a panic; on a Linux CI runner it can be read.
+    /// state), without a panic; on a Linux CI runner it can be read, and
+    /// so can the boot clock and id.
     #[test]
     fn kernel_status_reads() {
         let s = kernel();
@@ -275,79 +323,101 @@ mod tests {
         #[cfg(target_os = "linux")]
         if std::env::var_os("CI").is_some() {
             assert_ne!(s, Sync::Unknown);
+            assert!(BootClock::read().is_some());
+            assert!(boot_id().is_some());
         }
     }
 
-    /// Unknown, or switched off: no waiting.
     #[test]
-    fn not_waiting() {
-        let (mut g, how) = ClockGate::new(|| Sync::Unknown, true, 10, GIVE_UP);
-        assert_eq!(how, Wait::NotWaiting);
-        assert_eq!(g.pass(1, "a 1 1\n".into()), vec!["a 1 1\n".to_owned()]);
-        let (_, how) = ClockGate::new(|| Sync::Unsynced, false, 10, GIVE_UP);
-        assert_eq!(how, Wait::NotWaiting);
-        let (_, how) = ClockGate::new(|| Sync::Synced, true, 10, GIVE_UP);
-        assert_eq!(how, Wait::Synced);
+    fn boot_clock_parses_uptime() {
+        let b = BootClock::parse("12345.67 54321.00\n").unwrap();
+        assert!((12_345_670..12_346_670).contains(&b.now_ms()));
+        assert!(BootClock::parse("nonsense").is_none());
+        assert!(BootClock::parse("5\n").is_none());
     }
 
-    /// The stand-in kernel for the next test: 0 unsynced, 1 synced.
+    /// The tests' stand-in kernel: 0 unsynced, 1 synced, 2 unknown.
     static STATE: AtomicU8 = AtomicU8::new(0);
     fn fake() -> Sync {
-        if STATE.load(Ordering::SeqCst) == 1 {
-            Sync::Synced
-        } else {
-            Sync::Unsynced
+        match STATE.load(Ordering::SeqCst) {
+            0 => Sync::Unsynced,
+            1 => Sync::Synced,
+            _ => Sync::Unknown,
         }
     }
 
-    /// Held until the kernel says synced, then re-stamped from the
-    /// monotonic clock and released in order; the cap drops the oldest.
+    fn dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("costosd-clock-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// One test for the shared stand-in (tests run in parallel): not
+    /// waiting, holding until NTP, holding until set by hand, the stale
+    /// file, the warning.
     #[test]
-    fn holds_then_restamps() {
+    fn gate() {
+        let d = dir("gate");
+        let file = d.join(CLOCK_SET_FILE);
+        if BootClock::read().is_none() {
+            return; // not Linux: nothing to hold with
+        }
+        // Unknown, or switched off: no waiting, wall stamps.
+        STATE.store(2, Ordering::SeqCst);
+        let (g, how) = ClockGate::new(fake, Some(file.clone()), true);
+        assert_eq!(how, Wait::NotWaiting);
+        assert_eq!(g.stamp(1_796_000_000_000), 1_796_000_000_000);
         STATE.store(0, Ordering::SeqCst);
-        let (mut g, how) = ClockGate::new(fake, true, 3, GIVE_UP);
-        assert_eq!(how, Wait::Holding);
-        // The unsynced clock says 1970-ish: 1000, 2000, ...
-        for k in 1..=4_u64 {
-            g.last_check = None;
-            assert!(g.pass(k * 1000, format!("s {k} {}\n", k * 1000)).is_empty());
-        }
-        assert_eq!(g.dropped(), 1);
-        assert_eq!(g.take_event(), None);
-        STATE.store(1, Ordering::SeqCst);
-        // Checked at most every 5 s: force the next check.
-        g.last_check = None;
-        let out = g.pass(5000, "s 5 5000\n".into());
-        assert_eq!(out.len(), 3, "{out:?}");
-        assert!(out[0].starts_with("s 3 ") && out[2].starts_with("s 5 "));
-        // Stamped with real time now (ms since 1970, so > 2020).
-        let stamp: u64 = out[2].trim().rsplit(' ').next().unwrap().parse().unwrap();
-        assert!(stamp > 1_577_836_800_000, "{stamp}");
-        assert!(!g.holding());
-        assert_eq!(g.take_event(), Some(Event::Synced(3)));
-        assert_eq!(g.pass(6000, "s 6 6000\n".into()).len(), 1);
-    }
+        assert_eq!(ClockGate::new(fake, None, false).1, Wait::NotWaiting);
 
-    /// Never synchronized: a warning after 10 min, then at the limit the
-    /// held samples go out with their own stamps and the gate stays open.
-    #[test]
-    fn gives_up() {
-        let (mut g, _) = ClockGate::new(|| Sync::Unsynced, true, 100, Duration::from_secs(3600));
-        assert!(g.pass(1000, "s 1 1000\n".into()).is_empty());
-        g.since = Instant::now()
-            .checked_sub(Duration::from_secs(700))
-            .unwrap();
+        // Held until NTP: stamps since boot, then the shift.
+        let (mut g, how) = ClockGate::new(fake, Some(file.clone()), true);
+        assert_eq!(how, Wait::Holding);
+        let held = g.stamp(5);
+        assert!(held < 100 * 365 * 86_400_000, "since boot: {held}");
         g.last_check = None;
-        assert!(g.pass(2000, "s 2 2000\n".into()).is_empty());
-        assert!(matches!(g.take_event(), Some(Event::StillWaiting(_))));
-        g.since = Instant::now()
-            .checked_sub(Duration::from_secs(3601))
-            .unwrap();
+        assert_eq!(g.poll(), None);
+        STATE.store(1, Ordering::SeqCst);
+        assert_eq!(g.poll(), None, "checked at most every 5 s");
         g.last_check = None;
-        let out = g.pass(3000, "s 3 3000\n".into());
-        assert_eq!(out, ["s 1 1000\n", "s 2 2000\n", "s 3 3000\n"]);
-        assert_eq!(g.take_event(), Some(Event::GaveUp(3)));
+        let shift = g.poll().unwrap();
+        // The held stamp, shifted, is real time now (ms since 1970).
+        let real = i64::try_from(held).unwrap() + shift;
+        let now = i64::try_from(crate::metrics::now_ms()).unwrap();
+        assert!((now - real).abs() < 2_000, "{real} vs {now}");
         assert!(!g.holding());
-        assert_eq!(g.pass(4000, "s 4 4000\n".into()).len(), 1);
+        assert!(matches!(
+            g.take_event(),
+            Some(Event::Synced { by_hand: false, .. })
+        ));
+        assert_eq!(g.stamp(7), 7);
+
+        // Set by hand: the file releases (and is consumed).
+        STATE.store(0, Ordering::SeqCst);
+        let (mut g, _) = ClockGate::new(fake, Some(file.clone()), true);
+        g.since = Instant::now().checked_sub(WARN_AFTER).unwrap();
+        g.last_check = None;
+        assert_eq!(g.poll(), None);
+        assert!(matches!(g.take_event(), Some(Event::StillWaiting(_))));
+        assert!(g.held_for().unwrap() >= WARN_AFTER);
+        std::fs::write(&file, "").unwrap();
+        g.last_check = None;
+        assert!(g.poll().is_some());
+        assert!(matches!(
+            g.take_event(),
+            Some(Event::Synced { by_hand: true, .. })
+        ));
+        assert!(!file.exists(), "consumed");
+
+        // A file present at the start: counts as set (and is consumed);
+        // while synced, a leftover one is removed too.
+        std::fs::write(&file, "").unwrap();
+        assert_eq!(
+            ClockGate::new(fake, Some(file.clone()), true).1,
+            Wait::Synced
+        );
+        assert!(!file.exists());
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }

@@ -55,16 +55,22 @@
 //! (`metrics-queue.txt` and `metrics-queue.blocks/`) and sent first after
 //! the next start. Only at the stop, on purpose (`crate::buffer`).
 //!
-//! **Before the clock is set** after a boot, samples are held back and
-//! re-stamped by `crate::clock`, not here.
+//! **Before the clock is set** after a boot, samples are *held*
+//! ([`Metrics::hold`], stamped from the boot by `crate::clock`) and go out
+//! only after [`Metrics::release`] has shifted them to real time.
+//!
+//! **Unreachable for a day**: while every request fails, the time since
+//! the first failure is kept ([`Health`]); after [`UNREACHABLE_WARN`]
+//! (24 h) the web interface shows a large warning with the room left in
+//! the buffer. The samples are kept either way, up to the limit.
 
 use costos_web::snapshot::EXTRA;
 
-use crate::buffer::{Block, Buffer, BufferConfig, Pick, pack, wire_body};
+use crate::buffer::{Buffer, BufferConfig, Drained, Pick, pack, wire_body};
 use std::fmt::Write as _;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use costos_core::Reading;
 use costos_core::anti_seize::AntiSeizeStatus;
@@ -356,7 +362,32 @@ pub fn sample(
 struct State {
     buf: Buffer,
     last_error: Option<String>,
+    /// Since when every request has failed (`None`: the last one went
+    /// through, or none was tried yet). The web interface warns after
+    /// [`UNREACHABLE_WARN`].
+    failing_since: Option<Instant>,
     stop: bool,
+}
+
+/// After this long without a successful request, the web interface shows
+/// a warning (the samples are kept, up to `--metrics-buffer-mb`).
+pub const UNREACHABLE_WARN: Duration = Duration::from_secs(24 * 3600);
+
+/// The push's health for the web interface (`webview::problems`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Health {
+    /// Every request has failed for this long.
+    pub failing_for: Option<Duration>,
+    /// Samples waiting, held ones included.
+    pub waiting: usize,
+    /// Of those, held for the clock.
+    pub held: usize,
+    /// Memory they take, and the limit.
+    pub bytes: usize,
+    /// `--metrics-buffer-mb` in bytes.
+    pub max_bytes: usize,
+    /// The last request's error, if it failed.
+    pub last_error: Option<String>,
 }
 
 /// State shared between the control thread and the sender thread.
@@ -383,6 +414,7 @@ impl Metrics {
             Mutex::new(State {
                 buf: Buffer::new(cfg),
                 last_error: None,
+                failing_since: None,
                 stop: false,
             }),
             Condvar::new(),
@@ -396,12 +428,45 @@ impl Metrics {
     }
 
     /// Queues what was saved at the last stop, ahead of the new samples.
-    pub fn restore(&self, blocks: Vec<Block>, raw: Vec<String>) {
+    pub fn restore(&self, saved: Drained) {
         let (lock, cvar) = &*self.shared;
         if let Ok(mut st) = lock.lock() {
-            st.buf.restore(blocks, raw);
+            st.buf.restore(saved);
         }
         cvar.notify_one();
+    }
+
+    /// From now on samples are held: their stamps count from the boot,
+    /// not from a real clock (`crate::clock`). Nothing held is sent.
+    pub fn hold(&self) {
+        let (lock, _) = &*self.shared;
+        if let Ok(mut st) = lock.lock() {
+            st.buf.hold();
+        }
+    }
+
+    /// The clock is set: every held sample's stamp moves by `shift_ms`
+    /// and it goes out like any other (`Buffer::release`).
+    pub fn release(&self, shift_ms: i64) {
+        let (lock, cvar) = &*self.shared;
+        if let Ok(mut st) = lock.lock() {
+            st.buf.release(shift_ms);
+        }
+        cvar.notify_one();
+    }
+
+    /// For the web interface's warnings.
+    #[must_use]
+    pub fn health(&self) -> Option<Health> {
+        let (lock, _) = &*self.shared;
+        lock.lock().ok().map(|st| Health {
+            failing_for: st.failing_since.map(|t| t.elapsed()),
+            waiting: st.buf.waiting(),
+            held: st.buf.held(),
+            bytes: st.buf.bytes(),
+            max_bytes: st.buf.max_bytes(),
+            last_error: st.last_error.clone(),
+        })
     }
 
     /// Queues one second's sample (never blocks on the network or on
@@ -426,6 +491,12 @@ impl Metrics {
                 let v = vec![
                     ("metrics_waiting", st.buf.waiting() as f64),
                     ("metrics_compressed", st.buf.compressed() as f64),
+                    ("metrics_held", st.buf.held() as f64),
+                    (
+                        "metrics_failing_seconds",
+                        st.failing_since
+                            .map_or(0.0, |t| t.elapsed().as_secs_f64().floor()),
+                    ),
                     ("metrics_buffer_bytes", st.buf.bytes() as f64),
                     ("metrics_sent_total", st.buf.sent as f64),
                     ("metrics_dropped_total", st.buf.dropped as f64),
@@ -445,10 +516,16 @@ impl Metrics {
             |st| {
                 #[allow(clippy::cast_precision_loss)]
                 let mb = st.buf.bytes() as f64 / (1024.0 * 1024.0);
+                let held = st.buf.held();
                 format!(
-                    "metrics: {} waiting ({} compressed, {mb:.1} MB), {} sent, {} dropped{}",
+                    "metrics: {} waiting ({} compressed{}, {mb:.1} MB), {} sent, {} dropped{}",
                     st.buf.waiting(),
                     st.buf.compressed(),
+                    if held > 0 {
+                        format!(", {held} held for the clock")
+                    } else {
+                        String::new()
+                    },
                     st.buf.sent,
                     st.buf.dropped,
                     st.last_error
@@ -460,9 +537,9 @@ impl Metrics {
     }
 
     /// Stops the sender: it keeps sending for at most [`STOP_BUDGET`],
-    /// then ends. Returns what is still unsent (blocks and uncompressed
-    /// samples, oldest first) for `crate::buffer::save`.
-    pub fn stop(mut self) -> (Vec<Block>, Vec<String>) {
+    /// then ends. Returns what is still unsent, held samples included,
+    /// for `crate::buffer::save`.
+    pub fn stop(mut self) -> Drained {
         let (lock, cvar) = &*self.shared;
         if let Ok(mut st) = lock.lock() {
             st.stop = true;
@@ -493,8 +570,11 @@ fn post(agent: &ureq::Agent, url: &str, token: Option<&str>, pick: &Pick) -> Res
     }
     match pick {
         Pick::Raw { body, .. } => req.send(body.as_bytes()),
-        Pick::Block { packed, .. } => {
-            let body = wire_body(packed).map_err(|e| PostError::Damaged(e.to_string()))?;
+        Pick::Block {
+            packed, shift_ms, ..
+        } => {
+            let body =
+                wire_body(packed, *shift_ms).map_err(|e| PostError::Damaged(e.to_string()))?;
             req.header("Content-Encoding", "zstd").send(body.as_slice())
         }
     }
@@ -509,18 +589,18 @@ fn send_loop(url: &str, token: Option<&str>, shared: &Shared) {
         .into();
     let (lock, cvar) = &**shared;
     let mut backoff = Duration::from_secs(1);
-    let mut stop_since: Option<std::time::Instant> = None;
+    let mut stop_since: Option<Instant> = None;
     loop {
         // Compress what has left the uncompressed window: taken out under
         // the lock, compressed outside it, so the control thread's push
         // never waits on zstd.
         let due = lock.lock().ok().and_then(|mut st| st.buf.take_due());
-        if let Some(samples) = due {
+        if let Some((samples, held)) = due {
             let n = samples.len();
             match pack(&samples) {
                 Ok(packed) => {
                     if let Ok(mut st) = lock.lock() {
-                        st.buf.add_block(n, packed);
+                        st.buf.add_block(n, packed, held);
                     }
                 }
                 // Can't happen writing to memory; if it did, the samples
@@ -537,15 +617,17 @@ fn send_loop(url: &str, token: Option<&str>, shared: &Shared) {
         // Wait for something to send (or the stop).
         let pick = {
             let Ok(mut st) = lock.lock() else { return };
-            while st.buf.is_empty() && !st.stop {
+            // Held samples don't count: they wait for the clock, and
+            // `push`/`release` wake this thread again.
+            while !st.buf.has_sendable() && !st.stop {
                 st = match cvar.wait(st) {
                     Ok(st) => st,
                     Err(_) => return,
                 };
             }
             if st.stop {
-                let since = *stop_since.get_or_insert_with(std::time::Instant::now);
-                if st.buf.is_empty() || since.elapsed() > STOP_BUDGET {
+                let since = *stop_since.get_or_insert_with(Instant::now);
+                if !st.buf.has_sendable() || since.elapsed() > STOP_BUDGET {
                     return;
                 }
             }
@@ -560,6 +642,7 @@ fn send_loop(url: &str, token: Option<&str>, shared: &Shared) {
             Ok(()) => {
                 st.buf.confirm(&pick);
                 st.last_error = None;
+                st.failing_since = None;
                 backoff = Duration::from_secs(1);
             }
             Err(PostError::Damaged(e)) => {
@@ -570,6 +653,7 @@ fn send_loop(url: &str, token: Option<&str>, shared: &Shared) {
             }
             Err(PostError::Send(e)) => {
                 st.last_error = Some(e);
+                st.failing_since.get_or_insert_with(Instant::now);
                 if st.stop {
                     // No more tries at the stop: the rest is saved.
                     return;
@@ -763,9 +847,12 @@ mod tests {
             st.starts_with("metrics: 3 waiting") && st.contains("2 dropped"),
             "{st}"
         );
-        let (blocks, raw) = m.stop();
-        assert!(blocks.is_empty());
-        assert_eq!(raw, ["x 2 0\n", "x 3 0\n", "x 4 0\n"]);
+        let h = m.health().unwrap();
+        assert!(h.failing_for.is_some(), "the failure is timed");
+        assert_eq!((h.waiting, h.held), (3, 0));
+        let d = m.stop();
+        assert!(d.blocks.is_empty());
+        assert_eq!(d.raw, ["x 2 0\n", "x 3 0\n", "x 4 0\n"]);
     }
 
     /// Beyond the uncompressed window the sender compresses whole blocks
@@ -793,9 +880,10 @@ mod tests {
             thread::sleep(Duration::from_millis(20));
         }
         assert!(st.contains("(600 compressed"), "{st}");
-        let (blocks, raw) = m.stop();
-        assert_eq!((blocks.len(), raw.len()), (1, 10));
-        let text = crate::buffer::unpack(&blocks[0].packed).unwrap();
+        let d = m.stop();
+        let blocks = d.blocks;
+        assert_eq!((blocks.len(), d.raw.len()), (1, 10));
+        let text = crate::buffer::unpack(&blocks[0].packed, 0).unwrap();
         assert!(text.starts_with("costos_x 0 0000\n") && text.ends_with("costos_x 599 599000\n"));
 
         // And over HTTP: the header, and a body that unpacks to the text.
@@ -825,11 +913,66 @@ mod tests {
             (zstd, body)
         });
         let m = Metrics::start(&format!("http://{addr}/"), None, BufferConfig::new(24, 64));
-        m.restore(blocks.clone(), Vec::new());
+        m.restore(Drained {
+            blocks: blocks.clone(),
+            ..Drained::default()
+        });
         let (zstd, body) = server.join().unwrap();
         assert!(zstd, "Content-Encoding: zstd");
         let sent = zstd::bulk::decompress(&body, 1 << 24).unwrap();
         assert_eq!(String::from_utf8(sent).unwrap(), text, "the original text");
+        let _ = m.stop();
+    }
+
+    /// Held samples don't leave until the release, then arrive with the
+    /// shift applied; a real sample pushed meanwhile goes out at once.
+    #[test]
+    fn held_until_released_over_http() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        thread::spawn(move || {
+            for conn in listener.incoming() {
+                let s = conn.unwrap();
+                let mut r = BufReader::new(s.try_clone().unwrap());
+                let mut len = 0;
+                loop {
+                    let mut l = String::new();
+                    if r.read_line(&mut l).unwrap() == 0 {
+                        break;
+                    }
+                    if let Some(v) = l.to_ascii_lowercase().strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap();
+                    }
+                    if l == "\r\n" {
+                        let mut body = vec![0; len];
+                        r.read_exact(&mut body).unwrap();
+                        let mut w = s.try_clone().unwrap();
+                        w.write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n")
+                            .unwrap();
+                        tx.send(String::from_utf8(body).unwrap()).unwrap();
+                        len = 0;
+                    }
+                }
+            }
+        });
+        let m = Metrics::start(&format!("http://{addr}/"), None, BufferConfig::new(1, 64));
+        m.hold();
+        // Stamped from the boot: 30 s and 31 s after it.
+        m.push("costos_x 1 30000\n".into());
+        m.push("costos_x 2 31000\n".into());
+        assert!(
+            rx.recv_timeout(Duration::from_millis(300)).is_err(),
+            "nothing held may leave"
+        );
+        assert_eq!(m.health().unwrap().held, 2);
+        m.release(1_796_000_000_000);
+        let body = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(body, "costos_x 1 1796000030000\ncostos_x 2 1796000031000\n");
+        m.push("costos_x 3 1796000032000\n".into());
+        let body = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(body, "costos_x 3 1796000032000\n");
+        assert_eq!(m.health().unwrap().held, 0);
         let _ = m.stop();
     }
 }

@@ -185,8 +185,10 @@ metrics (ARCHITECTURE 6.5):
   --no-clock-wait      send metrics at once after a boot, even before NTP
                        has set the clock (default: hold them until the
                        kernel reports the clock synchronized, as chrony
-                       or systemd-timesyncd make it, then re-stamp; at
-                       most 6 h)
+                       or systemd-timesyncd make it, then shift them to
+                       real time; or until the clock is set by hand and
+                       the file clock-set is created in the state
+                       directory. No time limit, only the buffer's)
   --metrics-raw-hours H
                        while VictoriaMetrics is unreachable, samples stay
                        uncompressed this long (default 1, about 8 MB an
@@ -662,6 +664,9 @@ fn run(o: &Options) -> Result<(), String> {
     let mut comparison = o.vbus.is_some().then(shadow::Comparison::default);
     // Unsent metric samples across a restart (metrics.rs).
     let queue_path = o.state_dir.join("metrics-queue.txt");
+    // Held samples (clock.rs) count from this boot; saved ones are valid
+    // again only within it.
+    let boot_id = clock::boot_id();
     let buffer_cfg = buffer::BufferConfig::new(o.metrics_raw_hours, o.metrics_buffer_mb);
     let metrics = o.metrics.as_ref().map(|url| {
         eprintln!(
@@ -670,34 +675,53 @@ fn run(o: &Options) -> Result<(), String> {
         );
         let m = metrics::Metrics::start(url, o.metrics_token.clone(), buffer_cfg);
         // What the last run couldn't send goes first.
-        match buffer::load(&queue_path) {
-            Ok((blocks, raw)) if !blocks.is_empty() || !raw.is_empty() => {
-                let n: usize = blocks
-                    .iter()
-                    .map(|b| b.samples)
-                    .fold(raw.len(), usize::saturating_add);
-                eprintln!("metrics: {n} samples from the last run queued first");
-                m.restore(blocks, raw);
+        match buffer::load(&queue_path, boot_id.as_deref()) {
+            Ok((saved, lost)) => {
+                if lost > 0 {
+                    log_warn!(
+                        "metrics: {lost} samples held for the clock before a reboot dropped: their time stamps counted from that boot and can't be placed in time"
+                    );
+                }
+                let n = saved.samples();
+                if n > 0 {
+                    eprintln!(
+                        "metrics: {n} samples from the last run queued first{}",
+                        if saved.has_held() {
+                            " (some still held for the clock)"
+                        } else {
+                            ""
+                        }
+                    );
+                    m.restore(saved);
+                }
             }
-            Ok(_) => {}
             Err(e) => log_warn!("metrics: {}: {e}", queue_path.display()),
         }
         m
     });
     // Metric samples wait for a synced clock (real time only: the
     // simulator stamps its own seconds).
+    // Held samples wait in the metric buffer, as long as it takes (its
+    // limit is the only one); `clock-set` in the state directory releases
+    // them after setting the clock by hand.
     let (mut clock_gate, clock_how) = clock::ClockGate::new(
         clock::kernel,
+        Some(o.state_dir.join(clock::CLOCK_SET_FILE)),
         o.clock_wait && real_time && metrics.is_some(),
-        // Held before the clock is set: normally seconds to minutes; at
-        // most 6 h (uncompressed, about 50 MB), then the gate gives up.
-        21_600,
-        clock::GIVE_UP,
     );
+    if let Some(m) = &metrics {
+        if clock_gate.holding() {
+            m.hold();
+        } else if let Some(shift) = clock_gate.shift_now() {
+            // Held samples saved earlier in this boot, and the clock is
+            // set by now: they can go.
+            m.release(shift);
+        }
+    }
     if metrics.is_some() && real_time {
         match clock_how {
             clock::Wait::Holding => eprintln!(
-                "metrics: the kernel reports the clock unsynchronized: holding samples until NTP has set it, then re-stamping them"
+                "metrics: the kernel reports the clock unsynchronized: holding samples (stamped from the boot) until NTP has set it, then shifting them to real time"
             ),
             clock::Wait::Synced => {}
             clock::Wait::NotWaiting if o.clock_wait => log_warn!(
@@ -707,6 +731,9 @@ fn run(o: &Options) -> Result<(), String> {
         }
     }
     let sim_start_ms = metrics::now_ms();
+    // Docker creates this file in every container: the clock hint in the
+    // web interface then names the directory on the host too.
+    let in_docker = std::path::Path::new("/.dockerenv").exists();
     let web = match o.web {
         Some(addr) => {
             let w = costos_web::Web::start(addr, u64::from(o.history_days).saturating_mul(86_400))
@@ -809,12 +836,41 @@ fn run(o: &Options) -> Result<(), String> {
                         store_kwh: derived::store(&out, &store_model).map(|(_, k)| k),
                         upper_coil_dt: derived::upper_coil_delta_t(&backend.extra()),
                         hot_water: draws.today().map(|(n, min)| (draws.active(), n, min)),
+                        problems: webview::problems(
+                            clock_gate.held_for(),
+                            clock_gate.manual_file().map(std::path::PathBuf::as_path),
+                            in_docker,
+                            metrics.as_ref().and_then(metrics::Metrics::health).as_ref(),
+                        ),
                     },
                 ),
                 i64::try_from(ts).unwrap_or(i64::MAX),
             );
         }
         if let Some(m) = &metrics {
+            // The clock gate first: a release shifts the held samples,
+            // and this second's stamp is real time again (clock.rs).
+            if let Some(shift) = clock_gate.poll() {
+                m.release(shift);
+            }
+            match clock_gate.take_event() {
+                Some(clock::Event::Synced { shift_ms, by_hand }) => eprintln!(
+                    "metrics: clock {}: the held samples move by {} s to real time and are sent",
+                    if by_hand {
+                        "set by hand (clock-set)"
+                    } else {
+                        "synchronized"
+                    },
+                    shift_ms / 1000
+                ),
+                Some(clock::Event::StillWaiting(d)) => log_warn!(
+                    "metrics: the clock is still unsynchronized after {} min, samples are held; is an NTP daemon (chrony, systemd-timesyncd) running and reaching a server? Or set it by hand and create {} (bring-up 6.1)",
+                    d.as_secs() / 60,
+                    o.state_dir.join(clock::CLOCK_SET_FILE).display()
+                ),
+                None => {}
+            }
+            let metrics_ts = clock_gate.stamp(ts);
             let class = comparison
                 .is_some()
                 .then(|| shadow::Class::of(out.duty.percent() > 0, backend.reference()));
@@ -859,30 +915,12 @@ fn run(o: &Options) -> Result<(), String> {
                     d.extend(host::series());
                     d.extend(m.series());
                     d.push(("clock_holding", f64::from(u8::from(clock_gate.holding()))));
-                    #[allow(clippy::cast_precision_loss)]
-                    d.push(("clock_held_dropped_total", clock_gate.dropped() as f64));
                     d
                 },
                 class,
-                ts,
+                metrics_ts,
             );
-            let ready = clock_gate.pass(ts, sample);
-            match clock_gate.take_event() {
-                Some(clock::Event::Synced(n)) => {
-                    eprintln!("metrics: clock synced, sending {n} held samples re-stamped");
-                }
-                Some(clock::Event::StillWaiting(d)) => log_warn!(
-                    "metrics: the clock is still unsynchronized after {} min; is an NTP daemon (chrony, systemd-timesyncd) running and reaching a server? (bring-up 6.1)",
-                    d.as_secs() / 60
-                ),
-                Some(clock::Event::GaveUp(n)) => log_warn!(
-                    "metrics: the clock never synchronized; sending {n} held samples with their own time stamps and everything after at once"
-                ),
-                None => {}
-            }
-            for s in ready {
-                m.push(s);
-            }
+            m.push(sample);
         }
         if let Some(cmp) = comparison.as_mut() {
             let events = cmp.observe(
@@ -977,18 +1015,19 @@ fn run(o: &Options) -> Result<(), String> {
     if let Some(m) = metrics {
         // One last send of what is waiting, then the sender ends; the
         // rest goes to disk and is sent first after the next start.
-        let (blocks, raw) = m.stop();
-        let n: usize = blocks
-            .iter()
-            .map(|b| b.samples)
-            .fold(raw.len(), usize::saturating_add);
-        match buffer::save(&queue_path, &blocks, &raw) {
-            Ok(()) if n > 0 => eprintln!("metrics: {n} unsent samples saved for the next start"),
+        let unsent = m.stop();
+        let n = unsent.samples();
+        match buffer::save(&queue_path, &unsent, boot_id.as_deref()) {
+            Ok(()) if n > 0 => eprintln!(
+                "metrics: {n} unsent samples saved for the next start{}",
+                if unsent.has_held() {
+                    " (those held for the clock only count if it comes before a reboot)"
+                } else {
+                    ""
+                }
+            ),
             Ok(()) => {}
             Err(e) => log_warn!("metrics: {n} unsent samples lost: {e}"),
-        }
-        if clock_gate.holding() {
-            eprintln!("metrics: the clock never synced; the held samples are dropped");
         }
     }
     let c = state.counters();
