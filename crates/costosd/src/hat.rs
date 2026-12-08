@@ -35,6 +35,11 @@
 //!
 //! `costos-bringup onewire` lists the ROM IDs found on the buses.
 //!
+//! **First readings**: the start waits (at most 5 s) until S1 and S2 have
+//! a reading. S1's first one takes about 1.5 s (three reference windows,
+//! then a sensor window); without the wait the first control second would
+//! see "S1 stale", latch the sensor alarm and hold the pump off.
+//!
 //! **Watchdog self-test** at the start (about 2 + 5…14 + 2 s): measures the
 //! real timeout; a failed or out-of-range test is logged and reported in
 //! the metrics (`costos_watchdog_selftest_ok 0`). The daemon still runs:
@@ -103,6 +108,38 @@ const FAULT_SERIES: [&str; 9] = [
     "onewire_faults_s9_total",
     "onewire_faults_s10_total",
 ];
+
+/// How long the start waits for the first S1 and S2 readings.
+const FIRST_READINGS: Duration = Duration::from_secs(5);
+
+/// Waits until S1 (if the HAT measures it) and S2 are no longer stale, at
+/// most `limit`. A real fault (open, missing) also ends the wait: that's
+/// for the control to see. Logs what it waited for.
+fn wait_for_first_readings(s1: Option<&S1>, w1: &OneWireReader, limit: Duration) {
+    let t0 = std::time::Instant::now();
+    let stale = |r: Option<Reading>| r == Some(Err(SensorFault::Stale));
+    loop {
+        let s1_waiting = s1.is_some_and(|s| s.reading() == Err(SensorFault::Stale));
+        let s2_waiting = stale(w1.reading(2));
+        if !s1_waiting && !s2_waiting {
+            eprintln!(
+                "HAT: first readings after {:.1} s",
+                t0.elapsed().as_secs_f64()
+            );
+            return;
+        }
+        if t0.elapsed() >= limit {
+            eprintln!(
+                "HAT: no first reading of{}{} after {:.0} s; the control will see the fault",
+                if s1_waiting { " S1" } else { "" },
+                if s2_waiting { " S2" } else { "" },
+                limit.as_secs_f64()
+            );
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
 
 /// Consecutive PWM readback mismatches before it is logged.
 const PWM_MISMATCH_LOG: u32 = 5;
@@ -261,6 +298,8 @@ impl Hat {
                 .join(",")
         );
         let w1 = OneWireReader::start(onewire, map, OneWireConfig::HAT).map_err(err("1-Wire"))?;
+
+        wait_for_first_readings(s1.as_ref(), &w1, FIRST_READINGS);
 
         let selftest = o.watchdog_test.then(|| {
             eprintln!("watchdog self-test (about 10-20 s, the PWM stays at 0 %)...");
@@ -570,9 +609,7 @@ mod tests {
             jiff::tz::TimeZone::UTC,
         )
         .unwrap();
-        // Let both readers finish a round (S1: refs + a sensor window ≈ 1.6 s;
-        // 1-Wire: one conversion).
-        std::thread::sleep(Duration::from_millis(2500));
+        // `start` waited for the first readings: valid at once.
         let r = hat.read();
         let s1 = r.collector.unwrap().get();
         assert!((s1 - 25.7).abs() < 0.5, "S1 {s1}");
