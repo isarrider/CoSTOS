@@ -2178,7 +2178,7 @@ the two don't collide (older commit messages still use the old names).
 | D1 | ~~`AGENTS.md` / `GEMINI.md`~~ | **Done**: both point AI tools to CONTRIBUTING.md | — | — | 🟢 |
 | M1 | Live settings in `costosd` | Apply a new revision at a cycle boundary without a restart; draft → review → apply with diff and author (7.3) | — | 1 session | 🟡 |
 | M2 | ~~Persist the latched alarms~~ | **Done**: `alarms.json` beside the counters, written when the latched state changes, restored at the start (the inhibit holds from the first second), `--acknowledge-alarms` (6.3). Tested: an inhibited pump stays off a whole sunny simulated day after a restart. Open: acknowledging from the web interface | — | — | 🟢 |
-| M3 | ~~Runtime around the loop~~ | **Done**: SIGTERM saves the counters, Docker image (6.3), metrics push with a buffer (1 h uncompressed, then the time stamp once and zstd, 176×, 512 MB by default; VictoriaMetrics ≥ v1.114.0), saved across a restart, samples held until the clock is synced and re-stamped (6.5); log priorities for the journal; systemd unit with notify and watchdog, sandboxed (6.6, bring-up 5); 1-Wire without bulk conversion slower but not faulty. Open: release binaries and a tarball/`.deb` from CI. Decided against: a continuous disk spill, `tracing` | — | small | 🟢 |
+| M3 | ~~Runtime around the loop~~ | **Done**: SIGTERM saves the counters, Docker image (6.3), metrics push with a buffer (1 h uncompressed, then the time stamp once and zstd, 176×, 512 MB by default; VictoriaMetrics ≥ v1.114.0), saved across a restart, samples held (stamped from the boot, no time limit) until the kernel reports the clock synchronized or `clock-set` confirms a hand-set clock, then shifted to real time, web banners for an unsynchronized clock and a day without VictoriaMetrics (6.5); log priorities for the journal; systemd unit with notify and watchdog, sandboxed (6.6, bring-up 5); 1-Wire without bulk conversion slower but not faulty. Open: release binaries and a tarball/`.deb` from CI. Decided against: a continuous disk spill, `tracing` | — | small | 🟢 |
 | M4 | ~~Hardware backend~~ | **Done in software**: `costos-hal` (Linux and simulated HAT, S1 and 1-Wire readers, pump with readback check, heartbeat only while cycles succeed, watchdog self-test at every start), `costosd --hat` (with `--shadow`: own S2–S10, the BX's S1 and decision, pump not driven), `costos-bringup` (docs/bring-up.md). Open: the bench test on the real RevB board, and the S1 offset after the changeover (bring-up 4.2) | the board | bench: 1 afternoon | 🟢 |
 | SW11 | Optional two-point calibration per channel | Gain and offset per channel in the settings document (`costos-config`), applied in `costos-cycle` before the offset; the web interface guides through it (connect 1000 Ω, confirm, connect about 1400 Ω, confirm). Recommended at least for S4/S5 (HAT D27, 4.1); now DS18B20s, so it is their ice-water / near-boiling calibration in H5 entered as gain and offset | H5, web interface | small | 🟡 |
 | SW12 | Night check of S4 against S5 | S4 reads 0.4–1.0 K above S5 at night in the BX recording, more in summer than in November (8.1). Find out how much of it is real (heat from the store reaching the flow pipe) before an automatic night zeroing of the pair is considered; with the DS18B20s, compare after their calibration | H5 | small | 🟢 |
@@ -2208,9 +2208,11 @@ the two don't collide (older commit messages still use the old names).
 - Settled: custom HAT ([HAT.md](HAT.md)); 1-Wire via kernel `w1-gpio` on
   two buses (HAT D4); a PT edition of the HAT with 8 Pt1000 inputs on an
   LTC2983 plus one 1-Wire bus, for installations that keep their sensors
-  (HAT D12, D13). The reference installation plans the PT edition and
-  keeps its eight Pt1000 sensors; the 1-Wire edition with DS18B20 stays
-  documented as the alternative.
+  (HAT D12, D13). The reference installation uses the **1-Wire edition**
+  (HAT D31): S1 stays a Pt1000 on the roof cable, measured by the RevB
+  ramp front end, and S2–S10 become DS18B20 on two buses (H5). The PT
+  edition stays documented as an alternative but is not pursued for now
+  (H1).
 - Settled: the platform stays the Raspberry Pi (HAT D14). An ESP32-P4
   port on the Waveshare ESP32-P4-WIFI6-DEV-KIT, which has the Pi form
   factor, was checked and is documented as a possible later option
