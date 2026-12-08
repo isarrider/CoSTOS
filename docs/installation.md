@@ -39,8 +39,8 @@ be BX Plus inputs S1–S8.
 | S6 | nach Heizung / vor Boiler | Heating circuit: after the heat generator, before the store | Measurement only |
 | S7 | nach Boiler / vor Haus | Heating circuit: after the store, before the house | Measurement only |
 | S8 | nach Haus / vor Heizung | Heating circuit: after the house, back to the heat generator | Measurement only |
-| **S9** *(planned; CoSTOS only, DS18B20 on 1W-B)* | — | **Cold water in** (KW) at the store top, on the pipe close to the fresh-water coil's connection | Measurement only: a hot-water draw shows as a quick drop (fresh cold water flows) |
-| **S10** *(planned; CoSTOS only, DS18B20 on 1W-B)* | — | **Hot water out** (WW) at the store top, on the pipe close to the fresh-water coil's connection | Measurement only: a draw shows as a quick rise within seconds |
+| **S9** *(planned sensor, software ready; CoSTOS only, DS18B20 on 1W-B)* | — | **Cold water in** (KW) at the store top, on the pipe close to the fresh-water coil's connection | Measurement only: a hot-water draw shows as a quick drop (fresh cold water flows) |
+| **S10** *(planned sensor, software ready; CoSTOS only, DS18B20 on 1W-B)* | — | **Hot water out** (WW) at the store top, on the pipe close to the fresh-water coil's connection | Measurement only: a draw shows as a quick rise within seconds |
 
 - **All eight sensors are Pt1000, each on its own 2-wire cable.** They
   stay with the BX.

@@ -6,7 +6,7 @@
 //!
 //! | Series | Value |
 //! |---|---|
-//! | `costos_temperature_NN` | each sensor, °C, numbered like its VBus channel (S1 → `01`, as `vbus2influx_temperature_01`), S1–S5 and the measured-only S6–S8. **Not written while faulty**: a gap, not a fake value |
+//! | `costos_temperature_NN` | each sensor, °C, numbered like its VBus channel (S1 → `01`, as `vbus2influx_temperature_01`), S1–S5 and the measured-only S6–S10 (S9 cold water in `09`, S10 hot water out `10`: HAT only). **Not written while faulty**: a gap, not a fake value |
 //! | `costos_sensor_fault_NN` | 1 while that sensor is faulty, else 0 |
 //! | `costos_relay_01` | 100 while the pump runs, else 0 (like the BX's R1 in `vbus2influx_relay_01`) |
 //! | `costos_PWM_0_10V_A` | pump speed, % (like `vbus2influx_PWM_0_10V_A`) |

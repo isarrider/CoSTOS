@@ -252,7 +252,8 @@ All `costos_` + the name, every second:
 | `s1_rejected_share` | late-interrupt periods thrown away | ≫ 5 % |
 | `s1_failed_windows_total`, `s1_selftest_failures_total` | windows without a reading (held through if short), failed calibrations | rising faster than a few per hour |
 | `onewire_faults_s2_total` … `_s10_total` | per sensor: CRC, power-on value, jumps, missing; glitches held through count too | rising fast (a few a day are normal on long cables) |
-| `temperature_09`, `temperature_10` | S9 cold water in, S10 hot water out (SW14) | — |
+| `temperature_06` … `temperature_10` | S6–S8 heating, S9 cold water in, S10 hot water out, like S1–S5 (not written while faulty) | — |
+| `hot_water_draw`, `hot_water_draws_today`, `hot_water_draw_minutes_today` | hot-water draws from S9/S10 (ARCHITECTURE 10.2 SW14); thresholds still to tune with real data | — |
 | `pwm_readback_ok`, `pwm_readback_percent` | the terminal against the command | 0 for more than a few seconds |
 | `pwm_mismatches_total`, `pwm_errors_total` | | rising |
 

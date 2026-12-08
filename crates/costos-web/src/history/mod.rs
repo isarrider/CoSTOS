@@ -20,9 +20,10 @@
 //!
 //! | Data | Bytes per second | Per day | 31 days | Gain |
 //! |---|---|---|---|---|
-//! | Recorded BX days via vbus2influx (shadow mode) | 1.1 | 0.10 MB | 3 MB | 56× |
-//! | The same with HAT-like noise (0.12 K RMS, handed over in 0.1 K) | 5.6 | 0.48 MB | 15 MB | 11× |
-//! | Smooth synthetic (like the simulator) | 1.0 | 0.08 MB | 2.6 MB | 65× |
+//! | Recorded BX days via vbus2influx (shadow mode) | 1.2 | 0.10 MB | 3.2 MB | 54× |
+//! | The same with HAT-like noise on S1–S8 (0.12 K RMS, handed over in 0.1 K) | 5.6 | 0.49 MB | 15 MB | 11× |
+//! | The HAT with all ten sensors noisy (estimate: two more noisy columns) | ≈ 7 | ≈ 0.6 MB | ≈ 19 MB | ≈ 9× |
+//! | Smooth synthetic (like the simulator) | 1.0 | 0.09 MB | 2.8 MB | 62× |
 //!
 //! Lossless after rounding to 0.01 K and 0.1 W ([`codec`] explains). Noise
 //! is what costs: it cannot be compressed, so the HAT's sensors set the

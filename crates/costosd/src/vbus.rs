@@ -107,7 +107,7 @@ pub fn parse_extra_map(s: &str) -> Result<ExtraMap, String> {
     Ok(map)
 }
 
-/// S6..S8 from the same endpoint body. They are only shown, never used by
+/// S6..S10 from the same endpoint body (S9/S10 only if mapped). They are only shown, never used by
 /// the control. If the whole answer was unusable (endpoint down, stale,
 /// placeholder), they get the same fault as S1.
 #[must_use]

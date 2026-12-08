@@ -21,6 +21,7 @@
 //! solar loop on the right, so the solar pump points the way the fluid
 //! goes, from the store towards the collector. The heating circuit is only
 //! measured (S6–S8), so it is drawn without flow animation; its sensors
+//! (and S9/S10)
 //! show "–" where they aren't available (the simulator has none).
 //!
 //! The store is drawn to scale (1845 mm high, Ø 790 mm, solar coil
