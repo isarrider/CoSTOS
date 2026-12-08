@@ -204,6 +204,7 @@ dependencies = [
  "costos-sim",
  "costos-web",
  "jiff",
+ "libc",
  "serde",
  "serde_json",
  "signal-hook",

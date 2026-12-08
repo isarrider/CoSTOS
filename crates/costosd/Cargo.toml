@@ -25,6 +25,8 @@ ureq = { version = "3", default-features = false }
 # zstd: the C library, statically built in (buffer.rs: the pure-Rust
 # encoder compresses 5× worse). No default features: no zdict, no legacy.
 zstd = { version = "0.13", default-features = false }
+# libc: only for adjtimex in clock.rs (the kernel's clock sync status).
+libc = "0.2"
 # Local time of day from the time zone, with the zone database built in, so
 # a minimal container image needs no /usr/share/zoneinfo.
 # SIGTERM/SIGINT end the loop cleanly, so `docker stop` and systemd save

@@ -183,8 +183,10 @@ metrics (ARCHITECTURE 6.5):
                        0.35 MB with the HAT; lost on restart
                        (default 7, 0 = off, at most 31)
   --no-clock-wait      send metrics at once after a boot, even before NTP
-                       has set the clock (default: hold them until
-                       systemd-timesyncd reports the sync, then re-stamp)
+                       has set the clock (default: hold them until the
+                       kernel reports the clock synchronized, as chrony
+                       or systemd-timesyncd make it, then re-stamp; at
+                       most 6 h)
   --metrics-raw-hours H
                        while VictoriaMetrics is unreachable, samples stay
                        uncompressed this long (default 1, about 8 MB an
@@ -685,21 +687,21 @@ fn run(o: &Options) -> Result<(), String> {
     // Metric samples wait for a synced clock (real time only: the
     // simulator stamps its own seconds).
     let (mut clock_gate, clock_how) = clock::ClockGate::new(
-        std::path::Path::new(clock::TIMESYNC_DIR),
+        clock::kernel,
         o.clock_wait && real_time && metrics.is_some(),
-        // Held before the clock is set: normally minutes; at most 6 h
-        // (uncompressed, about 50 MB), whatever the buffer's window.
+        // Held before the clock is set: normally seconds to minutes; at
+        // most 6 h (uncompressed, about 50 MB), then the gate gives up.
         21_600,
+        clock::GIVE_UP,
     );
     if metrics.is_some() && real_time {
         match clock_how {
             clock::Wait::Holding => eprintln!(
-                "metrics: holding samples until systemd-timesyncd has set the clock, then re-stamping them"
+                "metrics: the kernel reports the clock unsynchronized: holding samples until NTP has set it, then re-stamping them"
             ),
             clock::Wait::Synced => {}
-            clock::Wait::NotWaiting if o.clock_wait => eprintln!(
-                "metrics: can't tell whether the clock is synced (no {}): sending at once",
-                clock::TIMESYNC_DIR
+            clock::Wait::NotWaiting if o.clock_wait => log_warn!(
+                "metrics: can't read the kernel's clock status (adjtimex): sending at once"
             ),
             clock::Wait::NotWaiting => {}
         }
@@ -864,13 +866,19 @@ fn run(o: &Options) -> Result<(), String> {
                 class,
                 ts,
             );
-            let was_holding = clock_gate.holding();
             let ready = clock_gate.pass(ts, sample);
-            if was_holding && !clock_gate.holding() {
-                eprintln!(
-                    "metrics: clock synced, sending {} held samples re-stamped",
-                    ready.len()
-                );
+            match clock_gate.take_event() {
+                Some(clock::Event::Synced(n)) => {
+                    eprintln!("metrics: clock synced, sending {n} held samples re-stamped");
+                }
+                Some(clock::Event::StillWaiting(d)) => log_warn!(
+                    "metrics: the clock is still unsynchronized after {} min; is an NTP daemon (chrony, systemd-timesyncd) running and reaching a server? (bring-up 6.1)",
+                    d.as_secs() / 60
+                ),
+                Some(clock::Event::GaveUp(n)) => log_warn!(
+                    "metrics: the clock never synchronized; sending {n} held samples with their own time stamps and everything after at once"
+                ),
+                None => {}
             }
             for s in ready {
                 m.push(s);
