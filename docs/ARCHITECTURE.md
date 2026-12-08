@@ -33,14 +33,19 @@ CoSTOS without risking the system.
   outputs, control functions, integrations and users. No config files to
   edit by hand. Sensors, outputs and functions are wired up in config, not
   in code, and the web interface is the editor for that config (section 7).
-  **No command-line options** (decided 2026-12-08) except `--state-dir`,
-  which the Docker image sets: no rescue commands and no simulator flags
-  either. Recovery goes through files in the state directory (a lost
-  password: delete `users.json`, 7.5), the simulator becomes a backend
-  chosen in the installation settings. The options `costosd` has today
-  exist only because the interface couldn't change anything yet; they
-  move into the web interface step by step (10.2, W1–W4) and are then
-  removed.
+  **Nothing for production on the command line** (decided 2026-12-08):
+  a running installation is set up entirely in the web interface; the
+  only option is `--state-dir`, which the Docker image sets, and without
+  further flags `costosd` runs the HAT. Recovery goes through files in the
+  state directory (a lost password: delete `users.json`, 7.5), not
+  through commands. **Bring-up and development keep their flags**: the
+  simulator (`--sim`, `--days`, `--speed` …, `--hat-sim`), shadowing the
+  BX through vbus2influx (`--shadow`, `--vbus-*`, also beside the HAT
+  before the changeover), `--no-watchdog-test`, `--status-every`. The
+  production options `costosd` has today (metrics, history, web address,
+  1-Wire map, PWM, acknowledging alarms, the settings commands) exist
+  only because the interface couldn't change anything yet; they move
+  into the web interface (10.2, W2–W4) and are then removed.
 
 ### Non-goals (for now)
 
@@ -2216,9 +2221,9 @@ the two don't collide (older commit messages still use the old names).
 | SW10 | Recalibrate the yield model and rerun 8.2 | Give `tools/sim/yield_sim.py` the same calibration as `costos-sim` (collector sensor 8 K low, coil surroundings 7 K colder than S2, 90 % of the data sheet), check it against the recording's monthly store balance, rerun the ΔTset, minimum-speed and other sweeps and redraw the charts. The rankings may move towards a lower ΔTset and a higher minimum speed (8.4) | — | 1 session | 🟡 |
 | D1 | ~~`AGENTS.md` / `GEMINI.md`~~ | **Done**: both point AI tools to CONTRIBUTING.md | — | — | 🟢 |
 | W1 | ~~Users and login~~ | **Done** (2026-12-08): 7.5 "Implemented" | — | — | 🟢 |
-| W2 | Installation settings in the web interface | A new "installation" section of the settings document for what are options today: backend (simulator, shadow, HAT, HAT beside the BX) with its parameters, the vbus2influx address and channel mapping, VictoriaMetrics (address, buffer, clock wait; the token in a separate secrets file, never in a revision), history days, the web address, 1-Wire map, PWM frequency, watchdog test. Pages built from the document with draft → review → apply (M1). What can't switch at a cycle boundary (backend, addresses) says "after a restart", and costosd restarts itself | — | 2–3 sessions | 🔴 |
+| W2 | Installation settings in the web interface | A new "installation" section of the settings document for the production options of today: VictoriaMetrics (address, buffer, clock wait; the token in a separate secrets file, never in a revision), history days, the web address, 1-Wire map, PWM frequency. The bring-up flags (simulator, shadowing through vbus2influx, watchdog test) stay flags (section 1). Pages built from the document with draft → review → apply (M1). What can't switch at a cycle boundary (backend, addresses) says "after a restart", and costosd restarts itself | — | 2–3 sessions | 🔴 |
 | W3 | Actions in the web interface | Acknowledge alarms, "the clock is correct" (today `clock-set`), restore a revision | — | 1 session | 🔴 |
-| W4 | Remove the command-line options | Everything but `--state-dir` (section 1); the simulator's day, speed and store start become installation settings or test code | — | 1 session | 🔴 |
+| W4 | Remove the production options | `--metrics*`, `--no-clock-wait`, `--history`, `--web`, `--onewire`, `--pwm-hz`, `--acknowledge-alarms`, the settings commands; `--hat` becomes the default (no flag); the bring-up flags stay (section 1) | — | 1 session | 🔴 |
 | M1 | ~~Live settings in `costosd`~~ | **Done** (2026-12-08): a new revision takes effect at the next cycle boundary without a restart, logged with its field-by-field diff; draft → review → apply, author and based-on revision in every revision, stale changes refused (7.3); the commands of 6.3 "Settings by hand" until the web interface. Tested with a running daemon changed by a second process. Open: the web pages (milestone 5); hardware settings switching outputs off while applied, once the document has any | — | — | 🟢 |
 | M2 | ~~Persist the latched alarms~~ | **Done**: `alarms.json` beside the counters, written when the latched state changes, restored at the start (the inhibit holds from the first second), `--acknowledge-alarms` (6.3). Tested: an inhibited pump stays off a whole sunny simulated day after a restart. Open: acknowledging from the web interface | — | — | 🟢 |
 | M3 | ~~Runtime around the loop~~ | **Done**: SIGTERM saves the counters, Docker image (6.3), metrics push with a buffer (1 h uncompressed, then the time stamp once and zstd, 176×, 512 MB by default; VictoriaMetrics ≥ v1.114.0), saved across a restart, samples held (stamped from the boot, no time limit) until the kernel reports the clock synchronized or `clock-set` confirms a hand-set clock, then shifted to real time, web banners for an unsynchronized clock and a day without VictoriaMetrics (6.5); log priorities for the journal; systemd unit with notify and watchdog, sandboxed (6.6, bring-up 5); 1-Wire without bulk conversion slower but not faulty. Open: release binaries and a tarball/`.deb` from CI. Decided against: a continuous disk spill, `tracing` | — | small | 🟢 |
