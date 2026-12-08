@@ -745,7 +745,7 @@ Pi; a later microcontroller port (13.5) comes for free. 🟢 low, 🟡 some,
 | 7 | **Saturating arithmetic for counters** (`saturating_add`) | 🟡 a counter at its maximum wraps to 0 in a release build | 🟢 stays at the maximum | 🟢 |
 | 8 | **No milliseconds in the core**: all times and durations are whole seconds as `u64` (min run time, delays, anti-seize run, ramps, statistics) | 🔴 ms counters invite the classic bug: a `u32` in ms overflows after 49.7 days ("fails after seven weeks") | 🟢 1 s is ample for a solar thermal system; `u64` seconds last 585 billion years | 🟢 simpler than ms |
 | 9 | **`overflow-checks = true`** in release builds of both crates | 🟡 integer overflow wraps silently in release builds | 🟢 a logic bug is caught instead of producing a wrong number | 🟢 one line in `Cargo.toml`, negligible speed cost |
-| 10 | **`#![forbid(unsafe_code)]`** | 🟡 memory safety could be switched off locally | 🟢 no memory buffer overflows possible at all | 🟢 one line |
+| 10 | **`#![forbid(unsafe_code)]`** (in each crate's `lib.rs`; the workspace itself only denies it, 6.5 "Clock") | 🟡 memory safety could be switched off locally | 🟢 no memory buffer overflows possible at all | 🟢 one line |
 | 11 | **`.get(i)` instead of `[i]`** for indexing | 🟡 an out-of-range index stops the daemon (safe, the watchdog stops the pump, but control is lost) | 🟢 the missing value is handled like a sensor fault | 🟢 |
 | 12 | **CI job** builds both crates for a bare-metal target (`riscv32imafc-unknown-none-elf`) | 🔴 `std` creeps back in unnoticed | 🟢 the build fails the moment it does | 🟢 one CI job |
 | 13 | **Tests for the edge cases**: sensor NaN or missing, counters near their maximum, 10 years of simulated runtime, a winter with the collector at −30 °C, ΔT of −60 K, negative heat flow | 🟡 these bugs only show after years in the field | 🟢 found in CI in seconds | 🟡 written once |
@@ -1047,11 +1047,25 @@ supply).
     case; a power cut takes the Pi down anyway. A crash loses at most the
     memory queue.
 - **Clock** (`costosd` `clock.rs`): a Raspberry Pi has no RTC and boots
-  with the time saved at the last shutdown until NTP syncs. While
-  systemd-timesyncd hasn't created `/run/systemd/timesync/synchronized`,
+  with the time saved at the last shutdown until NTP syncs. While the
+  kernel reports the clock unsynchronized (`adjtimex`, read-only: the
+  `STA_UNSYNC` flag every NTP daemon clears, chrony, systemd-timesyncd,
+  ntpd alike; also in a container, which shares the host's kernel),
   samples are held with their monotonic time and re-stamped (now minus
-  their age) at the sync, then sent. Without timesyncd (or in Docker
-  without that directory mounted) it can't tell and sends at once.
+  their age) at the sync, then sent. A warning after 10 min; after 6 h
+  without a sync it gives up and sends them with their own stamps. If
+  the status can't be read, it sends at once.
+  **Decided 2026-12-08**: the kernel status instead of systemd-timesyncd's
+  `/run/systemd/timesync/synchronized` file (used until then). The file
+  exists only with timesyncd; with chrony, Docker's mount of the missing
+  directory created an empty one, and the gate would have held the
+  metrics for good. The price: the workspace's `unsafe_code` lint is
+  `deny` instead of `forbid`, with the one `adjtimex` call in
+  `clock::kernel` allowed (no safe wrapper exists in `std`, `rustix` or
+  `nix`); the control crates keep `#![forbid(unsafe_code)]` themselves.
+  The systemd unit drops `ProtectClock=` (it blocks the read too) and
+  allows `adjtimex` alone; setting the clock still needs `CAP_SYS_TIME`,
+  which it doesn't have (exposure 2.4 → 2.7).
   Control itself doesn't depend on wall-clock time beyond the local time
   of day (anti-seize window, night check).
 - **Status** in the web interface: connected / buffering, buffer size and
@@ -1077,7 +1091,7 @@ readings do not.
 
 - A **native systemd service** is the primary target. *Built (M3)*:
   `packaging/costosd.service` (`Type=notify`, `WatchdogSec=30`, runs as
-  root without capabilities in a strict sandbox, exposure 2.4) and
+  root without capabilities in a strict sandbox, exposure 2.7) and
   `packaging/costosd.default`; installing it is in bring-up 5.
 - **Docker** works too (the image is built by CI for amd64 and arm64,
   with the bring-up tool), `--privileged` for the HAT.

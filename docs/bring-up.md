@@ -300,7 +300,7 @@ costosd -p costos-bringup`, or cross-compiled as in the Dockerfile:
 | Choice | Why | Rating |
 |---|---|---|
 | **Runs as root, with no capabilities** | the HAT's files (`/dev/gpiochip*`, `/sys/class/pwm/…`, the 1-Wire buses' `therm_bulk_read`) belong to root; handing them to a group takes udev rules that differ between the Pi 4 and the Pi 5. As their owner, root without capabilities may write them, and the sandbox leaves little else writable | 🟢 |
-| Sandbox | read-only system except `/var/lib/costos` and the API file systems (`/sys` must stay writable), only the GPIO chips among the devices, no namespaces, no new privileges, the usual system-service syscalls. `systemd-analyze security`: exposure 2.4, "OK" | 🟢 |
+| Sandbox | read-only system except `/var/lib/costos` and the API file systems (`/sys` must stay writable), only the GPIO chips among the devices, no namespaces, no new privileges, the usual system-service syscalls plus `adjtimex` (to *read* whether the clock is synchronized; changing the clock needs `CAP_SYS_TIME`, which the service doesn't have, so `ProtectClock=` is left off because it would block the read too). `systemd-analyze security`: exposure 2.7, "OK" (2.4 with `ProtectClock=yes`; the 0.3 is that rule of thumb, not a real way to set the clock) | 🟢 |
 | `Type=notify`, `WatchdogSec=30` | "started" means the first control second ran; a hung control loop is restarted by systemd after 30 s. The HAT's own watchdog has switched the pump off long before (5–14 s): systemd's brings the daemon back, the HAT's protects the pump | 🟢 |
 | `Restart=always`, `TimeoutStopSec=20` | a crash restarts after 5 s; a stop gets time to save the counters and the latched alarms | 🟢 |
 | State in `/var/lib/costos` | counters, alarms, settings and `hat.json` (the 1-Wire map) | 🟢 |
@@ -308,9 +308,13 @@ costosd -p costos-bringup`, or cross-compiled as in the Dockerfile:
 
 **After a boot** the Pi's clock runs on the time saved at the last
 shutdown until NTP has set it; costosd holds the metric samples until
-systemd-timesyncd reports the sync, then re-stamps and sends them (log:
-"metrics: holding samples …", "clock synced, sending …"). In Docker,
-mount `-v /run/systemd/timesync:/run/systemd/timesync:ro` for the same.
+the kernel reports the clock synchronized (chrony and systemd-timesyncd
+both set that status, `timedatectl` shows it as "System clock
+synchronized"), then re-stamps and sends them (log: "metrics: … holding
+samples …", "clock synced, sending …"). The same in Docker: the
+container shares the host's kernel, no mount needed. Never synchronized
+(no NTP daemon, no network): a warning after 10 minutes, and after 6 h
+the samples go out with their own time stamps.
 Unsent samples at a stop go to the state directory (`metrics-queue.txt`,
 `metrics-queue.blocks/`) and are sent first after the next start.
 
@@ -335,20 +339,33 @@ and SD card:
 **Docker or systemd?** Two ways to run CoSTOS, pick one: Docker (this
 section) or the native systemd service (section 5). With Docker nothing
 from section 5 is installed. systemd still matters as the Pi's own
-system manager: **systemd-timesyncd** sets the clock (CoSTOS reads its
-"synchronized" flag through a mount, so the metrics wait for NTP after a
-boot), and systemd starts Docker, which restarts the container.
+system manager: it starts Docker, which restarts the container. The
+clock is set by an NTP daemon on the host (chrony or systemd-timesyncd,
+6.1 step 2); CoSTOS reads the kernel's "synchronized" status, so the
+metrics wait for NTP after a boot without any mount.
 
 ### 6.1 Base system (once)
 
 | # | Step | Command / where | Check |
 |---|---|---|---|
 | 1 | DietPi for the Pi 5, 64-bit, current | flash the image; before the first boot set network, time zone and the rest in `/boot/dietpi.txt` on the card | `ssh root@…` works, the first-run setup finished |
-| 2 | Clock: **daemon mode** | `dietpi-config` → Advanced Options → Time sync mode → **4: Daemon + Drift** (`CONFIG_NTP_MODE=4` in `dietpi.txt`). DietPi's default only runs systemd-timesyncd at boot and daily, then stops it | `timedatectl` → "System clock synchronized: yes" |
+| 2 | Clock: an NTP **daemon** that keeps running, one of the two below (table "Time sync" after it). DietPi's default only runs systemd-timesyncd at boot and daily, then stops it | `timedatectl` → "System clock synchronized: yes" |
 | 3 | Update | `dietpi-update`, then `apt update && apt full-upgrade` | any current kernel (≥ 5.10 has the 1-Wire bulk read) |
 | 4 | `config.txt`: 1-Wire, outputs low, PWM | `nano /boot/firmware/config.txt`, the lines of section 2; **don't** switch 1-Wire on in `dietpi-config` (it adds a `w1-gpio` on GPIO 4 a second time); leave I²C and SPI off; `reboot` | `ls /sys/bus/w1/devices/` → `w1_bus_master1`, `w1_bus_master2`; `ls /sys/class/pwm/` → a chip |
 | 5 | Docker | `dietpi-software install 162` (Docker Compose is 134, Portainer 185 if wanted) | `docker run --rm hello-world` |
 | 6 | The image and the state directory | `docker pull ghcr.io/isarrider/costos`; `mkdir -p /mnt/dietpi_userdata/costos` (DietPi's place for application data) | |
+
+**Time sync, the two ways** (step 2). CoSTOS needs the kernel's
+"synchronized" status to stay set: the kernel sets "unsynchronized"
+again by itself about 9 h after the last correction, so a client that
+runs only at boot and daily can make costosd hold the metrics after a
+restart late in the day (until the next sync, at most 6 h).
+
+| Way | Commands | Check | Rating |
+|---|---|---|---|
+| **chrony** (DietPi leaves time sync alone, chrony replaces systemd-timesyncd): steps the clock at once after a boot, then keeps it within milliseconds; better on a Pi without a battery clock | `/boot/dietpi/func/dietpi-set_software ntpd-mode custom`, then `apt update && apt install chrony` (apt removes systemd-timesyncd; chrony's Debian defaults use the Debian pool). Optional: `libsensors5`, so `htop` can show the CPU temperature | `chronyc sources -v && chronyc sourcestats && chronyc activity && chronyc serverstats && chronyc tracking` (tracking: "Leap status : Normal"), then `timedatectl` | 🟢 recommended |
+| systemd-timesyncd as a daemon | `dietpi-config` → Advanced Options → Time sync mode → **4: Daemon + Drift** (`CONFIG_NTP_MODE=4` in `dietpi.txt`) | `timedatectl timesync-status` | 🟢 |
+| DietPi's modes 1–3 (boot / daily / hourly, then stopped) | default | `timedatectl` | 🟡 see above |
 
 ### 6.2 Bench test (temporary)
 
@@ -389,7 +406,6 @@ measures S2–S10 itself and decides alongside (section 4).
 docker run -d --name costos --restart unless-stopped --network host \
   --privileged --stop-timeout 20 \
   -v /mnt/dietpi_userdata/costos:/data \
-  -v /run/systemd/timesync:/run/systemd/timesync:ro \
   -e TZ=Europe/Berlin \
   ghcr.io/isarrider/costos --hat --shadow http://localhost:11110/ \
   --web 0.0.0.0:8080 --metrics http://victoriametrics:8428
@@ -428,7 +444,7 @@ alarms, settings, `hat.json` and the unsent metrics).
 
 | Topic | DietPi | Consequence for CoSTOS | Rating |
 |---|---|---|---|
-| Time sync | default: systemd-timesyncd at boot and daily only | daemon mode (6.1 step 2): the clock stays synced, and the metrics' clock gate sees the "synchronized" flag right after boot. In the default mode it works too (the flag stays until the next boot), but a failed boot-time sync would hold the metrics until the daily run | 🟢 with mode 4 |
+| Time sync | default: systemd-timesyncd at boot and daily only | chrony or timesyncd as a daemon (6.1 step 2): the clock stays synced and the kernel's status with it, which the metrics' clock gate reads. With the default modes a restart of costosd late in the day can hold the metrics until the next sync | 🟢 chrony or mode 4 |
 | Logs | DietPi-RAMlog keeps `/var/log` in RAM | `docker logs` lives under `/var/lib/docker` on the card, not affected; the system journal is lost at a reboot. Counters, alarms and settings are in the state directory | 🟢 |
 | `config.txt` | `/boot/firmware/config.txt`, `dietpi-config` edits it too | add the HAT's lines by hand once; `dietpi-config` leaves foreign lines alone | 🟢 |
 | `gpio=` lines in `config.txt` | the firmware applies them before Linux; a pin an overlay claims ignores them | none of the HAT's outputs is claimed by an overlay; the bench test's watchdog and PWM steps prove them | 🟢 |
@@ -455,7 +471,7 @@ there, `ls -l /dev/gpiochip*`):
 **Why the shipped setup runs as root.** Each of these files belongs to
 root. Root may write them as their *owner*, so it needs no capabilities
 at all: the systemd unit drops every capability and makes the rest of
-the system read-only (section 5, exposure 2.4). Running as a normal user
+the system read-only (section 5, exposure 2.7). Running as a normal user
 would need the files handed to a group first, and the rules for that
 differ between the Pi 4 and the Pi 5 and can only be tested on the real
 board. Root without capabilities is about as contained as a normal user
@@ -518,10 +534,13 @@ docker run -d --name costos --restart unless-stopped --network host \
   -v /sys:/sys \
   --cap-drop ALL \
   -v /mnt/dietpi_userdata/costos:/data \
-  -v /run/systemd/timesync:/run/systemd/timesync:ro \
   -e TZ=Europe/Berlin \
   ghcr.io/isarrider/costos --hat --shadow http://localhost:11110/
 ```
+
+Docker's default seccomp profile has to allow the read-only `adjtimex`
+for the clock gate; if the log says "can't read the kernel's clock
+status", the metrics simply go out at once after a boot.
 
 If AppArmor is active on the Pi (`cat
 /sys/module/apparmor/parameters/enabled` says `Y`), Docker's default
@@ -532,6 +551,6 @@ apparmor=unconfined`.
 |---|---|---|---|---|
 | Docker `--privileged` | little: root with every capability and every device | none | **chosen for the reference installation** (section 6): the simple way | 🟡 isolation, 🟢 effort |
 | Docker with the GPIO chips, `/sys` and no capabilities | like the native unit | one longer command | to try at the bench | 🟢 if it works |
-| Native, root without capabilities (shipped unit) | read-only system, only the GPIO chips, exposure 2.4 | install the unit | shipped | 🟢 |
+| Native, root without capabilities (shipped unit) | read-only system, only the GPIO chips, exposure 2.7 | install the unit | shipped | 🟢 |
 | Native as user `costos` | the same plus a normal user | the drop-in and the script above | to try at the bench | 🟢 if it works, 🟡 more to maintain |
 
