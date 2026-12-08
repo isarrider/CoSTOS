@@ -20,6 +20,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Plain-HTTP client for the vbus2influx endpoint (no TLS needed on localhost).
 ureq = { version = "3", default-features = false }
+# Lossless compression of the metric samples waiting for VictoriaMetrics
+# (buffer.rs); pure Rust (miniz_oxide).
+flate2 = "1"
 # Local time of day from the time zone, with the zone database built in, so
 # a minimal container image needs no /usr/share/zoneinfo.
 # SIGTERM/SIGINT end the loop cleanly, so `docker stop` and systemd save

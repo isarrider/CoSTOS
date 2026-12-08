@@ -47,6 +47,7 @@
 #[macro_use]
 mod log;
 mod backend;
+mod buffer;
 mod clock;
 mod derived;
 mod draw;
@@ -101,7 +102,10 @@ struct Options {
     /// VictoriaMetrics base URL, token and queue size.
     metrics: Option<String>,
     metrics_token: Option<String>,
-    metrics_buffer: usize,
+    /// Hours the waiting metric samples stay uncompressed.
+    metrics_raw_hours: u32,
+    /// MB the waiting metric samples may take in all.
+    metrics_buffer_mb: u32,
     /// Hold metric samples until the clock is synced (`--no-clock-wait`).
     clock_wait: bool,
     /// Web interface address (`--web`).
@@ -216,7 +220,8 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String>
         settings_cmd: None,
         metrics: None,
         metrics_token: None,
-        metrics_buffer: 21_600,
+        metrics_raw_hours: 24,
+        metrics_buffer_mb: 512,
         clock_wait: true,
         web: None,
         acknowledge: false,
@@ -316,10 +321,24 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String>
                 o.metrics = Some(v);
             }
             "--metrics-token" => o.metrics_token = Some(value("--metrics-token")?),
-            "--metrics-buffer" => {
-                o.metrics_buffer = value("--metrics-buffer")?
+            "--metrics-raw-hours" => {
+                o.metrics_raw_hours = value("--metrics-raw-hours")?
                     .parse()
-                    .map_err(|e| format!("--metrics-buffer: {e}"))?;
+                    .map_err(|e| format!("--metrics-raw-hours: {e}"))?;
+            }
+            "--metrics-buffer-mb" => {
+                o.metrics_buffer_mb = value("--metrics-buffer-mb")?
+                    .parse()
+                    .map_err(|e| format!("--metrics-buffer-mb: {e}"))?;
+                if o.metrics_buffer_mb == 0 {
+                    return Err("--metrics-buffer-mb: at least 1".into());
+                }
+            }
+            "--metrics-buffer" => {
+                return Err(
+                    "--metrics-buffer N is gone: use --metrics-raw-hours H and --metrics-buffer-mb MB"
+                        .into(),
+                );
             }
             "--export-settings" => o.settings_cmd = Some(SettingsCmd::Export),
             "--acknowledge-alarms" => o.acknowledge = true,
@@ -632,17 +651,22 @@ fn run(o: &Options) -> Result<(), String> {
     let mut comparison = o.vbus.is_some().then(shadow::Comparison::default);
     // Unsent metric samples across a restart (metrics.rs).
     let queue_path = o.state_dir.join("metrics-queue.txt");
+    let buffer_cfg = buffer::BufferConfig::new(o.metrics_raw_hours, o.metrics_buffer_mb);
     let metrics = o.metrics.as_ref().map(|url| {
-        eprintln!("metrics: {url} (queue up to {} samples)", o.metrics_buffer);
-        let m = metrics::Metrics::start(url, o.metrics_token.clone(), o.metrics_buffer);
+        eprintln!(
+            "metrics: {url} (waiting samples: uncompressed {} h, then gzip; at most {} MB)",
+            o.metrics_raw_hours, o.metrics_buffer_mb
+        );
+        let m = metrics::Metrics::start(url, o.metrics_token.clone(), buffer_cfg);
         // What the last run couldn't send goes first.
-        match metrics::load_queue(&queue_path) {
-            Ok(old) if !old.is_empty() => {
-                eprintln!(
-                    "metrics: {} samples from the last run queued first",
-                    old.len()
-                );
-                m.restore(old);
+        match buffer::load(&queue_path) {
+            Ok((blocks, raw)) if !blocks.is_empty() || !raw.is_empty() => {
+                let n: usize = blocks
+                    .iter()
+                    .map(|b| b.samples)
+                    .fold(raw.len(), usize::saturating_add);
+                eprintln!("metrics: {n} samples from the last run queued first");
+                m.restore(blocks, raw);
             }
             Ok(_) => {}
             Err(e) => log_warn!("metrics: {}: {e}", queue_path.display()),
@@ -654,7 +678,8 @@ fn run(o: &Options) -> Result<(), String> {
     let (mut clock_gate, clock_how) = clock::ClockGate::new(
         std::path::Path::new(clock::TIMESYNC_DIR),
         o.clock_wait && real_time && metrics.is_some(),
-        o.metrics_buffer,
+        // Held before the clock is set: normally minutes; at most a day.
+        buffer_cfg.raw_samples.clamp(3600, 86_400),
     );
     if metrics.is_some() && real_time {
         match clock_how {
@@ -934,9 +959,12 @@ fn run(o: &Options) -> Result<(), String> {
     if let Some(m) = metrics {
         // One last send of what is waiting, then the sender ends; the
         // rest goes to disk and is sent first after the next start.
-        let rest = m.stop();
-        let n = rest.len();
-        match metrics::save_queue(&queue_path, &rest) {
+        let (blocks, raw) = m.stop();
+        let n: usize = blocks
+            .iter()
+            .map(|b| b.samples)
+            .fold(raw.len(), usize::saturating_add);
+        match buffer::save(&queue_path, &blocks, &raw) {
             Ok(()) if n > 0 => eprintln!("metrics: {n} unsent samples saved for the next start"),
             Ok(()) => {}
             Err(e) => log_warn!("metrics: {n} unsent samples lost: {e}"),
