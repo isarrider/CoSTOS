@@ -84,8 +84,22 @@ pub fn snapshot(out: &CycleOutput, ctx: Context<'_>) -> Snapshot {
     }
     let a = out.alarms;
     let mut alarms = Vec::new();
-    if let Some(s) = a.sensor {
-        alarms.push(format!("sensor fault ({s:?})"));
+    if let Some((i, fault)) = a.sensor {
+        // The index counts the configured sensors only, in the order
+        // costos-cycle lists them (S1, S2, then S3..S5 where configured).
+        let r = &out.readings;
+        let names: Vec<&str> = [
+            ("S1", true),
+            ("S2", true),
+            ("S3", r.store_top.is_some()),
+            ("S4", r.flow.is_some()),
+            ("S5", r.ret.is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(n, configured)| configured.then_some(n))
+        .collect();
+        let name = names.get(i).copied().unwrap_or("a sensor");
+        alarms.push(format!("sensor fault: {name} {fault:?}"));
     }
     for (on, text) in [
         (a.store_max, "store maximum reached"),
@@ -198,7 +212,12 @@ mod tests {
         assert_eq!(s.sensors[0].celsius, Some(60.0));
         assert_eq!(s.sensors[3].fault.as_deref(), Some("Stale"));
         assert!(!s.sensors[4].configured);
-        assert!(s.alarms.iter().any(|a| a.starts_with("sensor fault")));
+        // Named by its sensor, not the index into the configured ones.
+        assert!(
+            s.alarms.iter().any(|a| a == "sensor fault: S4 Stale"),
+            "{:?}",
+            s.alarms
+        );
         assert_eq!(s.shadow.unwrap().class, "NoReference");
         assert_eq!(s.extra[0].celsius, Some(35.0));
         assert!(!s.extra[1].configured);
