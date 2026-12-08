@@ -339,7 +339,9 @@ demineralised water with corrosion inhibitors, frost protection to −32 °C.
 
 ## Integrations
 
-- VictoriaMetrics: yes (the existing instance vbus2influx writes to).
+- VictoriaMetrics: yes (the existing instance vbus2influx writes to;
+  v1.114.0 or later, LTS v1.110.4 or later, for the zstd backlog,
+  bring-up 6.3).
 - MQTT / Home Assistant: **not used**. It stays an option in CoSTOS,
   disabled by default.
 

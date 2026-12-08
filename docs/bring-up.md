@@ -398,9 +398,16 @@ docker run -d --name costos --restart unless-stopped --network host \
 `--stop-timeout 20` gives the daemon time to save the counters, the
 alarms and the unsent metrics at a `docker stop` or a reboot (Docker's
 default is 10 s, then it kills). While VictoriaMetrics is unreachable
-the samples wait: 1 h uncompressed, then compressed losslessly, up to
-512 MB (about 31 days)
+the samples wait: 1 h uncompressed, then compressed losslessly (about
+1.1 MB a day), up to 512 MB (well over a year)
 (`--metrics-raw-hours`, `--metrics-buffer-mb`; ARCHITECTURE 6.5).
+
+**VictoriaMetrics v1.114.0 or later** (LTS line: v1.110.4 or later) is
+required: the compressed backlog is sent with `Content-Encoding: zstd`,
+which older versions reject (there is no fallback). Check with
+`curl -s http://victoriametrics:8428/metrics | grep vm_app_version` or the
+image tag. Live data alone (no outage) would also reach older versions,
+but the backlog after an outage would not.
 
 **The changeover** (phase 2, when the shadow days are convincing):
 

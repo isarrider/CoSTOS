@@ -38,8 +38,10 @@ installation, so that's the reference for which functions come first.
   all configuration, including a setup wizard that shows live readings so
   you can identify sensors and test outputs. No config files to edit.
   Status pages are readable without login, any change needs one.
-- **Data**: every value pushed to VictoriaMetrics once per second, buffered
-  on disk while the database is unreachable and backfilled afterwards.
+- **Data**: every value pushed to VictoriaMetrics (v1.114.0 or later) once
+  per second, buffered in memory while the database is unreachable
+  (losslessly compressed, about 1.1 MB a day, kept across a restart) and
+  backfilled afterwards.
   Optional (off by default): MQTT with Home Assistant discovery.
 - **Safety first**: outputs off by default, hardware and software
   watchdogs, plausibility checks on every sensor, and a safety layer that
