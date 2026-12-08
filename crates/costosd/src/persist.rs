@@ -86,7 +86,6 @@ pub struct SavedAlarms {
     /// Pump inhibited.
     pub inhibit: bool,
     /// When saved, Unix seconds (0 = unknown).
-    #[serde(default)]
     pub since: u64,
 }
 

@@ -81,9 +81,7 @@ pub struct Settings {
     /// Use S4/S5 for the flow/return switch-off (like the reference BX).
     pub flow_return_switch_off: bool,
     /// The store, for its energy content (display and metrics only; the
-    /// control doesn't use it). Added 1 Dec 2026: documents saved before
-    /// get the reference store.
-    #[serde(default)]
+    /// control doesn't use it).
     pub store: Store,
 }
 
@@ -266,9 +264,6 @@ pub struct Monitor {
     pub circulation_window_s: u64,
     pub circulation_collector_drop_k: f32,
     pub circulation_flow_over_store_k: f32,
-    /// Added 1 Dec 2026; documents saved before have no such field and
-    /// get the default (3 K) when read, so they stay valid.
-    #[serde(default = "default_flow_rise")]
     pub circulation_flow_rise_k: f32,
     pub circulation_flow_over_return_k: f32,
     pub circulation_collector_over_flow_k: f32,
@@ -327,12 +322,6 @@ pub struct SensorOffsets {
     pub store_top_k: f32,
     pub flow_k: f32,
     pub return_k: f32,
-}
-
-/// Default of [`Monitor::circulation_flow_rise_k`] for documents saved
-/// before it existed.
-const fn default_flow_rise() -> f32 {
-    3.0
 }
 
 /// Why a settings document can't be used. Names the field, so the web
@@ -728,19 +717,20 @@ mod tests {
         assert_eq!(again, s);
     }
 
-    /// A document saved before `circulation_flow_rise_k` existed loads,
-    /// with the default.
+    /// Every field is required, the newer ones too: CoSTOS has never been
+    /// deployed, so there are no older documents to accept.
     #[test]
-    fn older_document_without_flow_rise_loads() {
+    fn newer_fields_are_required_too() {
         let text = Settings::reference().to_json().unwrap();
         let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
         v["monitor"]
             .as_object_mut()
             .unwrap()
             .remove("circulation_flow_rise_k");
-        let s: Settings = serde_json::from_value(v).unwrap();
-        let c = s.to_cycle_config().unwrap();
-        assert!((c.monitor.circulation_flow_rise.get() - 3.0).abs() < 1e-6);
+        assert!(serde_json::from_value::<Settings>(v).is_err());
+        let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        v.as_object_mut().unwrap().remove("store");
+        assert!(serde_json::from_value::<Settings>(v).is_err());
     }
 
     #[test]
@@ -754,12 +744,6 @@ mod tests {
             s.to_cycle_config(),
             Err(ConfigError::Value("store.volume_l"))
         );
-        // An older document without the section gets the reference store.
-        let mut v: serde_json::Value =
-            serde_json::from_str(&Settings::reference().to_json().unwrap()).unwrap();
-        v.as_object_mut().unwrap().remove("store");
-        let s: Settings = serde_json::from_value(v).unwrap();
-        assert_eq!(s.store, Store::default());
     }
 
     #[test]

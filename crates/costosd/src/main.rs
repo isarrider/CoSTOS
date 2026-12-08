@@ -347,12 +347,6 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String>
                     return Err("--metrics-buffer-mb: at least 1".into());
                 }
             }
-            "--metrics-buffer" => {
-                return Err(
-                    "--metrics-buffer N is gone: use --metrics-raw-hours H and --metrics-buffer-mb MB"
-                        .into(),
-                );
-            }
             "--export-settings" => o.settings_cmd = Some(SettingsCmd::Export),
             "--acknowledge-alarms" => o.acknowledge = true,
             "--import-settings" => {
@@ -1125,10 +1119,6 @@ mod tests {
         .unwrap();
         assert_eq!((o.metrics_raw_hours, o.metrics_buffer_mb), (2, 64));
         assert!(parse_args(args("--state-dir x --metrics-buffer-mb 0")).is_err());
-        assert!(
-            parse_args(args("--state-dir x --metrics-buffer 100")).is_err(),
-            "old option"
-        );
         assert!(parse_args(args("--state-dir x --shadow https://x/")).is_err());
         assert!(parse_args(args("--state-dir x --shadow 192.168.1.20")).is_err());
         assert!(parse_args(args("--state-dir x --shadow http://")).is_err());
