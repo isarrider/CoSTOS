@@ -45,10 +45,10 @@
 //! | Plain fixed-point values (rows or columns), zstd -3 … -19 | 2.6–3.3 | 6.2–9.8 | 3.4–3.8 | | 🔴 |
 //! | **Columns of differences as varints, zstd -9** (now) | **0.62** | **3.16** | **0.41** | 43–50 ms | 🟢 |
 //!
-//! About half the memory, and some 400 lines of bit arithmetic replaced
-//! by a few varint helpers. zstd finds what the bit packing had to be
-//! told: runs of held values, the repeating 5-second step pattern,
-//! constant columns. The extra level costs nothing that matters: a block
+//! About half the memory, and some 200 lines of bit arithmetic replaced
+//! by about 80 lines of varint helpers. zstd finds what the bit packing
+//! had to be told: runs of held values, the repeating 5-second step
+//! pattern, constant columns. The extra level costs nothing that matters: a block
 //! is packed once every ten minutes (well under a millisecond), and
 //! unpacking takes the same time at any level. The history is never
 //! written to disk, so the format can change freely between versions.
