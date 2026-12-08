@@ -723,7 +723,12 @@ fn run(o: &Options) -> Result<(), String> {
             clock::Wait::Holding => eprintln!(
                 "metrics: the kernel reports the clock unsynchronized: holding samples (stamped from the boot) until NTP has set it, then shifting them to real time"
             ),
-            clock::Wait::Synced => {}
+            // Said even when all is well: the one check of the kernel's
+            // status that needs no D-Bus (DietPi has none, so
+            // `timedatectl` fails there): `docker logs costos | grep clock`.
+            clock::Wait::Synced => {
+                eprintln!("metrics: the kernel reports the clock synchronized: sending at once");
+            }
             clock::Wait::NotWaiting if o.clock_wait => log_warn!(
                 "metrics: can't read the kernel's clock status (adjtimex): sending at once"
             ),

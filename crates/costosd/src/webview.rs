@@ -85,7 +85,7 @@ pub fn problems(
         out.push(format!(
             "Clock not synchronized for {}: the metrics are held ({held} samples) and go to \
              VictoriaMetrics with the right times as soon as it is. Check the NTP daemon on the \
-             Pi (timedatectl, chronyc tracking). Or set the clock by hand \
+             Pi (chronyc tracking; timedatectl only where D-Bus is installed). Or set the clock by hand \
              (date -s \"YYYY-MM-DD HH:MM:SS\") and then create the file {}.",
             human(d),
             clock_set_file.map_or_else(
