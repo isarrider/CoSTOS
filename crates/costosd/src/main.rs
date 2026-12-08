@@ -684,8 +684,27 @@ fn run(o: &Options) -> Result<(), String> {
     let in_docker = std::path::Path::new("/.dockerenv").exists();
     let web = match o.web {
         Some(addr) => {
-            let w = costos_web::Web::start(addr, u64::from(o.history_days).saturating_mul(86_400))
-                .map_err(|e| format!("--web {addr}: {e}"))?;
+            // Users and sessions (costos_web::auth): `users.json` in the
+            // state directory. Without users, a one-time setup code is
+            // logged; the page /setup asks for it, so only someone who can
+            // read this log can make the first user. Deleting users.json
+            // and restarting is the way back from a lost password.
+            let (auth, note) = costos_web::auth::Auth::open(&o.state_dir)
+                .map_err(|e| format!("web: {}: {e}", o.state_dir.display()))?;
+            if let Some(n) = note {
+                log_warn!("web: {n}");
+            }
+            if let Some(code) = auth.setup_code() {
+                log_notice!(
+                    "web: no users yet: open /setup and make the first user with the setup code {code}"
+                );
+            }
+            let w = costos_web::Web::start(
+                addr,
+                u64::from(o.history_days).saturating_mul(86_400),
+                std::sync::Arc::new(auth),
+            )
+            .map_err(|e| format!("--web {addr}: {e}"))?;
             if o.history_days > 0 {
                 // Measured (ARCHITECTURE 7.1): ≈ 0.6 B/s on vbus2influx
                 // data, ≈ 3.2 B/s with HAT-like noise on S1-S8; with all
