@@ -129,7 +129,7 @@ fn wait_for_first_readings(s1: Option<&S1>, w1: &OneWireReader, limit: Duration)
             return;
         }
         if t0.elapsed() >= limit {
-            eprintln!(
+            log_warn!(
                 "HAT: no first reading of{}{} after {:.0} s; the control will see the fault",
                 if s1_waiting { " S1" } else { "" },
                 if s2_waiting { " S2" } else { "" },
@@ -302,7 +302,7 @@ impl Hat {
 
         wait_for_first_readings(s1.as_ref(), &w1, FIRST_READINGS);
         if let Some(why) = w1.bulk_problem() {
-            eprintln!(
+            log_warn!(
                 "HAT: 1-Wire without the bulk conversion ({why}): each sensor converts on its \
                  own, a round of {} sensors takes about {:.1} s. The trigger belongs to root: \
                  run costosd as root, as packaging/costosd.service does (docs/bring-up.md 5)",
@@ -320,12 +320,12 @@ impl Hat {
                     rep.came_on_after.as_secs_f64(),
                     rep.timeout.as_secs_f64()
                 ),
-                Ok(rep) => eprintln!(
+                Ok(rep) => log_err!(
                     "watchdog: ALARM, timeout {:.1} s outside 3-20 s (drain resistor, \
                      capacitor? HAT-1wire 4.6)",
                     rep.timeout.as_secs_f64()
                 ),
-                Err(e) => eprintln!("watchdog: ALARM, self-test failed: {e:?}"),
+                Err(e) => log_err!("watchdog: ALARM, self-test failed: {e:?}"),
             }
             r
         });
@@ -371,7 +371,7 @@ impl Hat {
                     self.pwm_mismatches = self.pwm_mismatches.saturating_add(1);
                     self.pwm_mismatch_run = self.pwm_mismatch_run.saturating_add(1);
                     if self.pwm_mismatch_run == PWM_MISMATCH_LOG {
-                        eprintln!(
+                        log_err!(
                             "PWM readback: commanded {} %, measured {:?} for {} s \
                              (driver chain, voltage doubler or watchdog? HAT-1wire 4.1)",
                             c.commanded.percent(),
@@ -384,7 +384,7 @@ impl Hat {
             }
             Err(e) => {
                 self.pwm_errors = self.pwm_errors.saturating_add(1);
-                eprintln!("PWM readback: {e}");
+                log_err!("PWM readback: {e}");
             }
         }
     }
@@ -435,7 +435,7 @@ impl Backend for Hat {
             Ok(()) => self.hb.cycle_ok(),
             Err(e) => {
                 self.pwm_errors = self.pwm_errors.saturating_add(1);
-                eprintln!("PWM: {e}");
+                log_err!("PWM: {e}");
             }
         }
         self.check_pwm();

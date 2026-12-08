@@ -43,6 +43,9 @@
 //! costosd --state-dir /var/lib/costos --shadow http://localhost:11110/
 //! ```
 
+// First: its macros (log_err!, log_warn!, log_notice!) are used below.
+#[macro_use]
+mod log;
 mod backend;
 mod derived;
 mod draw;
@@ -437,7 +440,7 @@ fn load_settings(store: &Store) -> Result<Loaded, String> {
         .latest_valid()
         .map_err(|e| format!("{}: {e}", store.dir().display()))?;
     for (n, e) in &skipped {
-        eprintln!("settings: revision {n} skipped: {e}");
+        log_warn!("settings: revision {n} skipped: {e}");
     }
     let rev = match latest {
         Some(rev) => rev,
@@ -536,7 +539,7 @@ fn run(o: &Options) -> Result<(), String> {
     } else {
         let l = saved_alarms.latched();
         if l.any() {
-            eprintln!(
+            log_warn!(
                 "alarms: restored {saved_alarms:?}{}",
                 if l.inhibit {
                     " - the pump stays inhibited until --acknowledge-alarms"
@@ -560,7 +563,7 @@ fn run(o: &Options) -> Result<(), String> {
     // the night check need local time.
     let zone = || {
         jiff::tz::TimeZone::try_system().unwrap_or_else(|e| {
-            eprintln!("time zone: {e}; using UTC");
+            log_warn!("time zone: {e}; using UTC");
             jiff::tz::TimeZone::UTC
         })
     };
@@ -812,7 +815,7 @@ fn run(o: &Options) -> Result<(), String> {
             }
         }
         if out.interventions != last_interventions {
-            eprintln!(
+            log_notice!(
                 "day {} {}  supervisor: {:?}",
                 tick.day,
                 hm(tod),
@@ -832,7 +835,7 @@ fn run(o: &Options) -> Result<(), String> {
             last_latched = now_latched;
         }
         if out.alarms != last_alarms {
-            eprintln!("day {} {}  alarms: {:?}", tick.day, hm(tod), out.alarms);
+            log_warn!("day {} {}  alarms: {:?}", tick.day, hm(tod), out.alarms);
             last_alarms = out.alarms;
         }
         if i.checked_rem(o.status_every) == Some(0) {
@@ -892,7 +895,7 @@ fn main() -> ExitCode {
         Ok(o) => match run(&o) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
-                eprintln!("costosd: {e}");
+                log_err!("costosd: {e}");
                 ExitCode::FAILURE
             }
         },

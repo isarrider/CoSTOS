@@ -297,7 +297,7 @@ costosd -p costos-bringup`, or cross-compiled as in the Dockerfile:
 | `Type=notify`, `WatchdogSec=30` | "started" means the first control second ran; a hung control loop is restarted by systemd after 30 s. The HAT's own watchdog has switched the pump off long before (5–14 s): systemd's brings the daemon back, the HAT's protects the pump | 🟢 |
 | `Restart=always`, `TimeoutStopSec=20` | a crash restarts after 5 s; a stop gets time to save the counters and the latched alarms | 🟢 |
 | State in `/var/lib/costos` | counters, alarms, settings and `hat.json` (the 1-Wire map) | 🟢 |
-| Log | the daemon's output goes to the journal (`journalctl -u costosd`) | 🟢 |
+| Log | the daemon's output goes to the journal (`journalctl -u costosd`). Lines carry their priority: errors (watchdog self-test, PWM readback), warnings (alarms, sensor-side problems), notices (safety interventions), the rest info; `journalctl -u costosd -p warning` shows only what's worth a look | 🟢 |
 
 If costosd ever runs as a normal user instead: without write access to
 `therm_bulk_read` the 1-Wire reader still works, slower (every sensor
