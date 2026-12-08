@@ -886,7 +886,7 @@ From its ESPHome configuration (`Software/hardware/interval.yaml` and friends):
 | Logging | Status line every N seconds; every change of the supervisor's interventions and of the alarms logged; in shadow mode every difference to the BX (start with reason, end with length) and the agreement per day | `tracing` to journald |
 | Metrics | Every second to VictoriaMetrics, `costos_*` series, memory queue (6.5) | Disk buffer, clock check |
 | Stopping | SIGTERM (`docker stop`, systemd) or SIGINT ends the loop after the current second, saves the counters and prints the summary | — |
-| Settings by hand | `--export-settings` prints the settings in use, `--import-settings FILE --note TEXT` validates a file and saves it as the next revision (used after a restart) | The web interface (7) |
+| Settings by hand | Commands run as a second `costosd` on the same state directory (Docker: `docker exec costos /costosd --state-dir /data …`): `--list-settings`, `--export-settings`, `--draft-settings FILE` (prints what it would change), `--show-draft`, `--apply-draft`, `--discard-draft`, `--import-settings FILE` (draft + apply), `--restore-settings N`, with `--author` and `--note`. The running daemon uses a new revision from its next control second, no restart (7.3, `costosd` `settings.rs`) | The web interface (7) |
 | Web interface | `--web ADDR`: the live overview (7, slice 1), read-only; `--history DAYS` of per-second history in memory, packed, with `GET /api/history` and the charts at `/history` (7) | The other pages (7) |
 | Container | `Dockerfile`: static musl binary, image `FROM scratch`, amd64 and arm64, published by CI as `ghcr.io/isarrider/costos` | — |
 
@@ -1244,15 +1244,31 @@ Config changes can switch pumps, so they are applied carefully:
 - **Draft → review → apply.** Edits are collected in a draft. Before applying,
   the interface shows a diff against the active config. Applying is atomic and
   takes effect at the next control cycle.
+  *Implemented* (M1, 2026-12-08): one draft at a time
+  (`settings/draft.json`, validated when saved); the review is
+  `costos_config::diff`, field by field (`delta_t.on_k: 5.0 → 7.0`),
+  generic over the whole document so a new field needs no code of its
+  own; applying makes it the next revision. `costosd` lists the store's
+  directory once a control second (nothing is read unless the newest
+  number changed) and switches to a newer valid revision at the cycle
+  boundary, never within a cycle; the log names it with its changes, the
+  footer and `costos_settings_revision` follow. Safe because the cycle's
+  state (ΔT state, speed controller, anti-seize timer, latched alarms)
+  belongs to no configuration. Until the web interface exists the
+  commands of 6.3 "Settings by hand" do this.
 - **Hardware changes** (sensor/output assignment, PWM profile) put the
   affected outputs into OFF while they are applied, and are flagged in the
   review step.
 - **Revisions**: every applied config is kept as a numbered revision with
   author, time and an optional comment. Any revision can be restored.
-  *Implemented in `costos-config::store`* (6.3), still without the author.
+  *Implemented in `costos-config::store`* (6.3): every revision records
+  its author (`--author`, default the user; `costosd` for the first
+  start) and the revision it was based on.
 - **Concurrent edits**: each change carries the revision it was based on. If
   someone else applied a change in the meantime, the interface asks to
-  reload instead of silently overwriting it.
+  reload instead of silently overwriting it. *Implemented*: a save or an
+  applied draft based on anything but the newest revision is refused
+  ("reload and decide again"); the draft is kept for a second look.
 
 ### 7.4 Technology
 
@@ -2048,7 +2064,7 @@ What `costosd` does in shadow mode (`crates/costosd/src/vbus.rs`,
 
 | Difference | Why | Rating |
 |---|---|---|
-| CoSTOS starts earlier and stops later | The reference settings correct S1 by +8 K (8.4); the BX decides on the uncorrected reading. To compare the logic like for like, save a revision without the offset: `--export-settings > s.json`, set `"collector_k": 0.0`, `--import-settings s.json --note "shadow: no S1 offset"`, restart | 🟢 understood |
+| CoSTOS starts earlier and stops later | The reference settings correct S1 by +8 K (8.4); the BX decides on the uncorrected reading. To compare the logic like for like, save a revision without the offset: `--export-settings > s.json`, set `"collector_k": 0.0`, `--import-settings s.json --note "shadow: no S1 offset"` (used from the next second) | 🟢 understood |
 | CoSTOS runs 10 s around 12:00 on days without a solar run, and 60 s at its first start | Anti-seize run and weekly purge; the BX has its blocking protection off since 16 Sep (8.1) | 🟢 understood |
 | Speed differs while both run | CoSTOS's PI control on ΔTset 10 K against the BX's steps on its ΔTsoll (8.1: probably 12–14 K, value still to come) | 🟡 the comparison measures exactly this |
 | Short differences at the end of a run | The BX's early stop on falling irradiance (8.1, S3) | 🟡 to be understood |
@@ -2090,7 +2106,8 @@ come first.
    `costos-cycle` (one control second, shared with the simulation),
    `costos-config` (settings document, validation, revision store) and a
    `costosd` skeleton running against the simulator with persisted
-   counters (6.3). Open: M1–M4 in 10.2.
+   counters (6.3), live settings with draft → review → apply (M1). Open:
+   the rest of 10.2.
 5. Web interface: overview, setup wizard, all settings pages, users/login,
    manual mode.
 6. Shadow mode on the real system.
@@ -2176,7 +2193,7 @@ the two don't collide (older commit messages still use the old names).
 | SW9 | ~~Recalibrate the flow table~~ | **Done** (8.4): 0.45 × the first table, from the store balance on 67 summer days; heat counter, `costos-sim` and the yield model use it | — | — | 🟢 |
 | SW10 | Recalibrate the yield model and rerun 8.2 | Give `tools/sim/yield_sim.py` the same calibration as `costos-sim` (collector sensor 8 K low, coil surroundings 7 K colder than S2, 90 % of the data sheet), check it against the recording's monthly store balance, rerun the ΔTset, minimum-speed and other sweeps and redraw the charts. The rankings may move towards a lower ΔTset and a higher minimum speed (8.4) | — | 1 session | 🟡 |
 | D1 | ~~`AGENTS.md` / `GEMINI.md`~~ | **Done**: both point AI tools to CONTRIBUTING.md | — | — | 🟢 |
-| M1 | Live settings in `costosd` | Apply a new revision at a cycle boundary without a restart; draft → review → apply with diff and author (7.3) | — | 1 session | 🟡 |
+| M1 | ~~Live settings in `costosd`~~ | **Done** (2026-12-08): a new revision takes effect at the next cycle boundary without a restart, logged with its field-by-field diff; draft → review → apply, author and based-on revision in every revision, stale changes refused (7.3); the commands of 6.3 "Settings by hand" until the web interface. Tested with a running daemon changed by a second process. Open: the web pages (milestone 5); hardware settings switching outputs off while applied, once the document has any | — | — | 🟢 |
 | M2 | ~~Persist the latched alarms~~ | **Done**: `alarms.json` beside the counters, written when the latched state changes, restored at the start (the inhibit holds from the first second), `--acknowledge-alarms` (6.3). Tested: an inhibited pump stays off a whole sunny simulated day after a restart. Open: acknowledging from the web interface | — | — | 🟢 |
 | M3 | ~~Runtime around the loop~~ | **Done**: SIGTERM saves the counters, Docker image (6.3), metrics push with a buffer (1 h uncompressed, then the time stamp once and zstd, 176×, 512 MB by default; VictoriaMetrics ≥ v1.114.0), saved across a restart, samples held (stamped from the boot, no time limit) until the kernel reports the clock synchronized or `clock-set` confirms a hand-set clock, then shifted to real time, web banners for an unsynchronized clock and a day without VictoriaMetrics (6.5); log priorities for the journal; systemd unit with notify and watchdog, sandboxed (6.6, bring-up 5); 1-Wire without bulk conversion slower but not faulty. Open: release binaries and a tarball/`.deb` from CI. Decided against: a continuous disk spill, `tracing` | — | small | 🟢 |
 | M4 | ~~Hardware backend~~ | **Done in software**: `costos-hal` (Linux and simulated HAT, S1 and 1-Wire readers, pump with readback check, heartbeat only while cycles succeed, watchdog self-test at every start), `costosd --hat` (with `--shadow`: own S2–S10, the BX's S1 and decision, pump not driven), `costos-bringup` (docs/bring-up.md). Open: the bench test on the real RevB board, and the S1 offset after the changeover (bring-up 4.2) | the board | bench: 1 afternoon | 🟢 |
