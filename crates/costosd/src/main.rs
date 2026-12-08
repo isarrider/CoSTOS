@@ -718,21 +718,37 @@ fn run(o: &Options) -> Result<(), String> {
             m.release(shift);
         }
     }
-    if metrics.is_some() && real_time {
-        match clock_how {
-            clock::Wait::Holding => eprintln!(
-                "metrics: the kernel reports the clock unsynchronized: holding samples (stamped from the boot) until NTP has set it, then shifting them to real time"
-            ),
-            // Said even when all is well: the one check of the kernel's
-            // status that needs no D-Bus (DietPi has none, so
-            // `timedatectl` fails there): `docker logs costos | grep clock`.
-            clock::Wait::Synced => {
-                eprintln!("metrics: the kernel reports the clock synchronized: sending at once");
+    // Always said at a real-time start, with or without --metrics: the one
+    // check of the kernel's clock status that needs no D-Bus (DietPi has
+    // none, so `timedatectl` fails there): `docker logs costos 2>&1 | grep
+    // clock:`. With --metrics it also says what that means for them.
+    if real_time {
+        let held = if metrics.is_none() {
+            " (no --metrics: nothing to hold)"
+        } else {
+            match clock_how {
+                clock::Wait::Holding => {
+                    ": holding the metric samples (stamped from the boot) until NTP has set it, then shifting them to real time"
+                }
+                clock::Wait::Synced => ": metrics go out at once",
+                clock::Wait::NotWaiting => ": metrics go out at once (--no-clock-wait)",
             }
-            clock::Wait::NotWaiting if o.clock_wait => log_warn!(
-                "metrics: can't read the kernel's clock status (adjtimex): sending at once"
+        };
+        match clock::kernel() {
+            clock::Sync::Synced => eprintln!("clock: the kernel reports it synchronized{held}"),
+            clock::Sync::Unsynced if clock_how == clock::Wait::Synced => eprintln!(
+                "clock: the kernel reports it unsynchronized, but {} confirms it was set by hand{held}",
+                clock::CLOCK_SET_FILE
             ),
-            clock::Wait::NotWaiting => {}
+            clock::Sync::Unsynced => eprintln!("clock: the kernel reports it unsynchronized{held}"),
+            clock::Sync::Unknown => log_warn!(
+                "clock: can't read the kernel's status (adjtimex){}",
+                if metrics.is_some() && o.clock_wait {
+                    ": metrics go out at once, unchecked"
+                } else {
+                    ""
+                }
+            ),
         }
     }
     let sim_start_ms = metrics::now_ms();
@@ -860,7 +876,7 @@ fn run(o: &Options) -> Result<(), String> {
             }
             match clock_gate.take_event() {
                 Some(clock::Event::Synced { shift_ms, by_hand }) => eprintln!(
-                    "metrics: clock {}: the held samples move by {} s to real time and are sent",
+                    "clock: {}: the held metric samples move by {} s to real time and are sent",
                     if by_hand {
                         "set by hand (clock-set)"
                     } else {
@@ -869,7 +885,7 @@ fn run(o: &Options) -> Result<(), String> {
                     shift_ms / 1000
                 ),
                 Some(clock::Event::StillWaiting(d)) => log_warn!(
-                    "metrics: the clock is still unsynchronized after {} min, samples are held; is an NTP daemon (chrony, systemd-timesyncd) running and reaching a server? Or set it by hand and create {} (bring-up 6.1)",
+                    "clock: still unsynchronized after {} min, samples are held; is an NTP daemon (chrony, systemd-timesyncd) running and reaching a server? Or set it by hand and create {} (bring-up 6.1)",
                     d.as_secs() / 60,
                     o.state_dir.join(clock::CLOCK_SET_FILE).display()
                 ),
