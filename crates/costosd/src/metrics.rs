@@ -40,11 +40,13 @@
 //! **Sending** happens in a thread of its own, so a slow or unreachable
 //! database never delays the control second. Each second's sample goes
 //! into the buffer (`crate::buffer`): uncompressed for the newest
-//! `--metrics-raw-hours` (default 1), then compressed losslessly in gzip
-//! blocks of 10 minutes, at most `--metrics-buffer-mb` (default 512) in
-//! all. Every request carries either the newest samples (the newest always,
-//! so live dashboards recover at once, plus up to 599 of the oldest) or one
-//! compressed block, sent as stored with `Content-Encoding: gzip`. A sample
+//! `--metrics-raw-hours` (default 1), then compressed losslessly in
+//! blocks of 10 minutes (the time stamp once per sample, then zstd: about
+//! 176×), at most `--metrics-buffer-mb` (default 512) in all. Every request
+//! carries either the newest samples (the newest always, so live dashboards
+//! recover at once, plus up to 599 of the oldest) as plain text, or one
+//! block, unpacked and sent as zstd with `Content-Encoding: zstd`: that
+//! needs **VictoriaMetrics v1.114.0 or later (LTS: v1.110.4)**. A sample
 //! leaves only after VictoriaMetrics answered 2xx; a failure keeps it and
 //! waits longer before the next try (1 s, doubling, at most 60 s).
 //!
@@ -58,7 +60,7 @@
 
 use costos_web::snapshot::EXTRA;
 
-use crate::buffer::{Block, Buffer, BufferConfig, Pick, compress};
+use crate::buffer::{Block, Buffer, BufferConfig, Pick, pack, wire_body};
 use std::fmt::Write as _;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -473,18 +475,31 @@ impl Metrics {
     }
 }
 
-/// One request: plain text, or a stored gzip block as it is.
-fn post(agent: &ureq::Agent, url: &str, token: Option<&str>, pick: &Pick) -> Result<(), String> {
+/// Why a request didn't go through.
+enum PostError {
+    /// The network or VictoriaMetrics: try again later.
+    Send(String),
+    /// The block itself can't be unpacked: drop it (`Buffer::discard`).
+    Damaged(String),
+}
+
+/// One request: plain text, or a block unpacked and packed again as zstd
+/// for `Content-Encoding: zstd` (VictoriaMetrics v1.114.0 / v1.110.4 or
+/// later, `crate::buffer`).
+fn post(agent: &ureq::Agent, url: &str, token: Option<&str>, pick: &Pick) -> Result<(), PostError> {
     let mut req = agent.post(url).header("Content-Type", "text/plain");
     if let Some(t) = token {
         req = req.header("Authorization", &format!("Bearer {t}"));
     }
     match pick {
         Pick::Raw { body, .. } => req.send(body.as_bytes()),
-        Pick::Block { gz, .. } => req.header("Content-Encoding", "gzip").send(gz.as_slice()),
+        Pick::Block { packed, .. } => {
+            let body = wire_body(packed).map_err(|e| PostError::Damaged(e.to_string()))?;
+            req.header("Content-Encoding", "zstd").send(body.as_slice())
+        }
     }
     .map(|_| ())
-    .map_err(|e| e.to_string())
+    .map_err(|e| PostError::Send(e.to_string()))
 }
 
 fn send_loop(url: &str, token: Option<&str>, shared: &Shared) {
@@ -498,14 +513,14 @@ fn send_loop(url: &str, token: Option<&str>, shared: &Shared) {
     loop {
         // Compress what has left the uncompressed window: taken out under
         // the lock, compressed outside it, so the control thread's push
-        // never waits on gzip.
+        // never waits on zstd.
         let due = lock.lock().ok().and_then(|mut st| st.buf.take_due());
         if let Some(samples) = due {
             let n = samples.len();
-            match compress(&samples.concat()) {
-                Ok(gz) => {
+            match pack(&samples) {
+                Ok(packed) => {
                     if let Ok(mut st) = lock.lock() {
-                        st.buf.add_block(n, gz);
+                        st.buf.add_block(n, packed);
                     }
                 }
                 // Can't happen writing to memory; if it did, the samples
@@ -547,7 +562,13 @@ fn send_loop(url: &str, token: Option<&str>, shared: &Shared) {
                 st.last_error = None;
                 backoff = Duration::from_secs(1);
             }
-            Err(e) => {
+            Err(PostError::Damaged(e)) => {
+                if let Pick::Block { id, .. } = &pick {
+                    st.buf.discard(*id);
+                }
+                st.last_error = Some(format!("damaged block dropped: {e}"));
+            }
+            Err(PostError::Send(e)) => {
                 st.last_error = Some(e);
                 if st.stop {
                     // No more tries at the stop: the rest is saved.
@@ -748,8 +769,8 @@ mod tests {
     }
 
     /// Beyond the uncompressed window the sender compresses whole blocks
-    /// by itself; a gzip block is sent with `Content-Encoding: gzip` and
-    /// arrives intact.
+    /// by itself; a block is sent as zstd with `Content-Encoding: zstd`
+    /// and arrives as the exact original text.
     #[test]
     fn compresses_and_sends_blocks() {
         let m = Metrics::start(
@@ -774,21 +795,21 @@ mod tests {
         assert!(st.contains("(600 compressed"), "{st}");
         let (blocks, raw) = m.stop();
         assert_eq!((blocks.len(), raw.len()), (1, 10));
-        let text = crate::buffer::decompress(&blocks[0].gz).unwrap();
+        let text = crate::buffer::unpack(&blocks[0].packed).unwrap();
         assert!(text.starts_with("costos_x 0 0000\n") && text.ends_with("costos_x 599 599000\n"));
 
-        // And over HTTP: the header and the body as stored.
+        // And over HTTP: the header, and a body that unpacks to the text.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let server = thread::spawn(move || {
             let (s, _) = listener.accept().unwrap();
             let mut r = BufReader::new(s.try_clone().unwrap());
-            let (mut gzip, mut len) = (false, 0);
+            let (mut zstd, mut len) = (false, 0);
             loop {
                 let mut l = String::new();
                 r.read_line(&mut l).unwrap();
                 let low = l.to_ascii_lowercase();
-                gzip |= low.trim() == "content-encoding: gzip";
+                zstd |= low.trim() == "content-encoding: zstd";
                 if let Some(v) = low.strip_prefix("content-length:") {
                     len = v.trim().parse().unwrap();
                 }
@@ -801,13 +822,14 @@ mod tests {
             let mut s = s;
             s.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
                 .unwrap();
-            (gzip, body)
+            (zstd, body)
         });
         let m = Metrics::start(&format!("http://{addr}/"), None, BufferConfig::new(24, 64));
         m.restore(blocks.clone(), Vec::new());
-        let (gzip, body) = server.join().unwrap();
-        assert!(gzip);
-        assert_eq!(body, blocks[0].gz);
+        let (zstd, body) = server.join().unwrap();
+        assert!(zstd, "Content-Encoding: zstd");
+        let sent = zstd::bulk::decompress(&body, 1 << 24).unwrap();
+        assert_eq!(String::from_utf8(sent).unwrap(), text, "the original text");
         let _ = m.stop();
     }
 }

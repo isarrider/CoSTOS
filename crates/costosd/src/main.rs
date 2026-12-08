@@ -188,12 +188,14 @@ metrics (ARCHITECTURE 6.5):
   --metrics-raw-hours H
                        while VictoriaMetrics is unreachable, samples stay
                        uncompressed this long (default 1, about 8 MB an
-                       hour), then are compressed losslessly (gzip, about
-                       16 MB a day) until it answers again
+                       hour), then are compressed losslessly (zstd, about
+                       1.1 MB a day) until it answers again; sent as zstd,
+                       so VictoriaMetrics v1.114.0 or later (LTS v1.110.4)
+                       is required
   --metrics-buffer-mb MB
                        all waiting samples together at most this much
-                       memory (default 512: about 31 days); beyond it the
-                       oldest are dropped
+                       memory (default 512: well over a year); beyond it
+                       the oldest are dropped
 
 settings (instead of running; the state directory is the same):
   --export-settings    print the settings in use as JSON
@@ -661,7 +663,7 @@ fn run(o: &Options) -> Result<(), String> {
     let buffer_cfg = buffer::BufferConfig::new(o.metrics_raw_hours, o.metrics_buffer_mb);
     let metrics = o.metrics.as_ref().map(|url| {
         eprintln!(
-            "metrics: {url} (waiting samples: uncompressed {} h, then gzip; at most {} MB)",
+            "metrics: {url} (waiting samples: uncompressed {} h, then zstd blocks; at most {} MB)",
             o.metrics_raw_hours, o.metrics_buffer_mb
         );
         let m = metrics::Metrics::start(url, o.metrics_token.clone(), buffer_cfg);
