@@ -1066,7 +1066,9 @@ supply).
   holding saves the held samples with the boot id
   (`/proc/sys/kernel/random/boot_id`); after a reboot they can't be
   placed in time and are dropped (logged). If the status can't be read,
-  samples go out at once.
+  samples go out at once. The start always logs what the kernel said
+  ("synchronized" or "unsynchronized: holding"), the check that needs
+  no D-Bus (`timedatectl` fails without it, as on DietPi).
   **Decided 2026-12-08**: the kernel status instead of systemd-timesyncd's
   `/run/systemd/timesync/synchronized` file (used until then). The file
   exists only with timesyncd; with chrony, Docker's mount of the missing

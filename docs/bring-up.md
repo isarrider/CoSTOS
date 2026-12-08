@@ -309,8 +309,9 @@ costosd -p costos-bringup`, or cross-compiled as in the Dockerfile:
 **After a boot** the Pi's clock runs on the time saved at the last
 shutdown until NTP has set it; costosd holds the metric samples until
 the kernel reports the clock synchronized (chrony and systemd-timesyncd
-both set that status, `timedatectl` shows it as "System clock
-synchronized"), then shifts them to real time and sends them (log:
+both set that status; `timedatectl` shows it as "System clock
+synchronized" where D-Bus is installed, and costosd says it at its start:
+"the kernel reports the clock synchronized"), then shifts them to real time and sends them (log:
 "metrics: … holding samples …", "clock synchronized: the held samples
 move …"). The same in Docker: the container shares the host's kernel, no
 mount needed. Held samples wait as long as it takes, compressed like any
@@ -320,7 +321,7 @@ wrong time.
 | Clock not synchronized for | What you see | What to do |
 |---|---|---|
 | under 5 min | the footer: "… held for the clock" | nothing: normal after a boot |
-| 5 min and more | a large red banner on the web interface, a warning in the log | check the NTP daemon: `timedatectl`, `chronyc tracking` (6.1 step 2), the network |
+| 5 min and more | a large red banner on the web interface, a warning in the log | check the NTP daemon: `chronyc tracking` (6.1 step 2; `timedatectl` only with D-Bus), the network |
 | for good (no network to a time server) | the same | set the clock by hand, then confirm it: `date -s "2026-12-08 15:04:00"`, then `touch /var/lib/costos/clock-set` (Docker: `touch /mnt/dietpi_userdata/costos/clock-set` on the host). The kernel keeps reporting "unsynchronized" after a manual set, so CoSTOS needs this file; it is removed once used |
 
 A restart of costosd while holding keeps the held samples (saved with
@@ -364,7 +365,7 @@ metrics wait for NTP after a boot without any mount.
 | # | Step | Command / where | Check |
 |---|---|---|---|
 | 1 | DietPi for the Pi 5, 64-bit, current | flash the image; before the first boot set network, time zone and the rest in `/boot/dietpi.txt` on the card | `ssh root@…` works, the first-run setup finished |
-| 2 | Clock: an NTP **daemon** that keeps running, one of the two below (table "Time sync" after it). DietPi's default only runs systemd-timesyncd at boot and daily, then stops it | `timedatectl` → "System clock synchronized: yes" |
+| 2 | Clock: an NTP **daemon** that keeps running, chrony recommended (table "Time sync" after it). DietPi's default only runs systemd-timesyncd at boot and daily, then stops it | chrony: `chronyc tracking` → "Leap status : Normal" (`timedatectl` fails on DietPi, see below) |
 | 3 | Update | `dietpi-update`, then `apt update && apt full-upgrade` | any current kernel (≥ 5.10 has the 1-Wire bulk read) |
 | 4 | `config.txt`: 1-Wire, outputs low, PWM | `nano /boot/firmware/config.txt`, the lines of section 2; **don't** switch 1-Wire on in `dietpi-config` (it adds a `w1-gpio` on GPIO 4 a second time); leave I²C and SPI off; `reboot` | `ls /sys/bus/w1/devices/` → `w1_bus_master1`, `w1_bus_master2`; `ls /sys/class/pwm/` → a chip |
 | 5 | Docker | `dietpi-software install 162` (Docker Compose is 134, Portainer 185 if wanted) | `docker run --rm hello-world` |
@@ -382,11 +383,22 @@ costosd is not affected: it only waits once, at its start.
 
 | Way | Commands | Check | Rating |
 |---|---|---|---|
-| **chrony** (DietPi leaves time sync alone, chrony replaces systemd-timesyncd): steps the clock at once after a boot, then keeps it within milliseconds; better on a Pi without a battery clock | `/boot/dietpi/func/dietpi-set_software ntpd-mode custom`, then `apt update && apt install chrony` (apt removes systemd-timesyncd; chrony's Debian defaults use the Debian pool). Optional: `libsensors5`, so `htop` can show the CPU temperature | `chronyc sources -v && chronyc sourcestats && chronyc activity && chronyc serverstats && chronyc tracking` (tracking: "Leap status : Normal"), then `timedatectl` | 🟢 recommended |
-| systemd-timesyncd as a daemon | `dietpi-config` → Advanced Options → Time sync mode → **4: Daemon + Drift** (`CONFIG_NTP_MODE=4` in `dietpi.txt`) | `timedatectl timesync-status` | 🟢 |
-| DietPi mode 3: at boot and hourly | `CONFIG_NTP_MODE=3` | `timedatectl` | 🟢 the status never lapses (an hour < 9 h) |
-| DietPi mode 2: at boot and daily (the default) | `CONFIG_NTP_MODE=2` | `timedatectl` | 🟡 lapses from about 9 h after each daily run until the next one: a costosd restarted then holds until it |
-| DietPi mode 1: at boot only | `CONFIG_NTP_MODE=1` | `timedatectl` | 🔴 lapses for good about 9 h after the boot: every later costosd start holds until `clock-set` or a reboot |
+| **chrony** (DietPi leaves time sync alone, chrony replaces systemd-timesyncd): steps the clock at once after a boot, then keeps it within milliseconds; better on a Pi without a battery clock | `/boot/dietpi/func/dietpi-set_software ntpd-mode custom`, then `apt update && apt install chrony` (apt removes systemd-timesyncd; chrony's Debian defaults use the Debian pool). Optional: `libsensors5`, so `htop` can show the CPU temperature | `chronyc sources -v && chronyc sourcestats && chronyc activity && chronyc serverstats && chronyc tracking` (tracking: "Leap status : Normal") | 🟢 recommended |
+| systemd-timesyncd as a daemon | `dietpi-config` → Advanced Options → Time sync mode → **4: Daemon + Drift** (`CONFIG_NTP_MODE=4` in `dietpi.txt`) | `ls /run/systemd/timesync/synchronized` exists; `journalctl -u systemd-timesyncd -n 5`: "Contacted time server" | 🟢 |
+| DietPi mode 3: at boot and hourly | `CONFIG_NTP_MODE=3` | as above | 🟢 the status never lapses (an hour < 9 h) |
+| DietPi mode 2: at boot and daily (the default) | `CONFIG_NTP_MODE=2` | as above | 🟡 lapses from about 9 h after each daily run until the next one: a costosd restarted then holds until it |
+| DietPi mode 1: at boot only | `CONFIG_NTP_MODE=1` | as above | 🔴 lapses for good about 9 h after the boot: every later costosd start holds until `clock-set` or a reboot |
+
+**`timedatectl` on DietPi** fails with "Failed to connect to system
+scope bus via local transport: No such file or directory": it asks
+systemd over D-Bus, and DietPi doesn't install D-Bus. CoSTOS doesn't need
+it (it asks the kernel directly), so there are three ways to check:
+
+| Check | Works on DietPi as installed | Shows | Rating |
+|---|---|---|---|
+| `docker logs costos 2>&1 \| grep clock` | yes | costosd's own reading of the kernel at its start: "the kernel reports the clock synchronized" or "… unsynchronized: holding samples" | 🟢 exactly what CoSTOS sees |
+| `chronyc tracking` (chrony) | yes | "Leap status : Normal" = synchronized; chrony sets the kernel's status from that | 🟢 |
+| `timedatectl` | after `apt install dbus` (a few MB; started at once, no reboot) | "System clock synchronized: yes", the kernel's status | 🟡 one more package for a check |
 
 ### 6.2 Bench test (temporary)
 
@@ -409,6 +421,22 @@ from the same image as CoSTOS (`--entrypoint /costos-bringup`) with
 After 6.2 the Pi is exactly the base system of 6.1, plus `hat.json`.
 
 ### 6.3 Final run (in the installation)
+
+**Only the final run?** This is what has to be done before, condensed
+from 2, 6.1 and 6.2 (details there):
+
+| # | Before the final run | Command | Check | Needed for |
+|---|---|---|---|---|
+| 1 | DietPi, Pi 5, 64-bit; network and time zone in `dietpi.txt` | flash, first boot | `ssh root@…` | everything |
+| 2 | Time sync with chrony | `/boot/dietpi/func/dietpi-set_software ntpd-mode custom`, `apt update && apt install chrony` | `chronyc tracking` → "Leap status : Normal" | metrics at the right time (otherwise held, 6.1) |
+| 3 | Up to date | `dietpi-update`, `apt full-upgrade` | | 1-Wire bulk read (kernel ≥ 5.10) |
+| 4 | The HAT's lines in `/boot/firmware/config.txt` (section 2), then `reboot`; 1-Wire **not** via `dietpi-config` | `nano /boot/firmware/config.txt` | `ls /sys/bus/w1/devices/` → `w1_bus_master1`, `w1_bus_master2`; `ls /sys/class/pwm/` → a chip | the HAT |
+| 5 | Docker | `dietpi-software install 162` | `docker run --rm hello-world` | running CoSTOS |
+| 6 | The image and the state directory | `docker pull ghcr.io/isarrider/costos`, `mkdir -p /mnt/dietpi_userdata/costos` | | |
+| 7 | Reachable from the Pi: vbus2influx (the BX's data, `--shadow`) and VictoriaMetrics **v1.114.0 or later** | `curl -s http://localhost:11110/ \| head`; `curl -s http://victoriametrics:8428/metrics \| grep vm_app_version` | an answer each | shadow mode, metrics |
+| — | The bench tests of 6.2 (watchdog, pump output, relay, S1) | | | **not** needed for shadow mode: the changeover switch stays on the BX, the HAT drives nothing. Needed **before the changeover** at the latest. At the store with the switch on BX they reach nothing but the HAT's own terminals: the pump output into a dummy load or scope, the S1 test with its resistors on the HAT's S1 input; the relay test only while nothing is wired to the relay's contact |
+
+The 1-Wire map (`hat.json`) comes in step 2 below if 6.2 didn't make it.
 
 Nothing to install. The Pi with the HAT goes to the store, the
 DS18B20s are mounted next to the BX's sensors (installation.md), the
