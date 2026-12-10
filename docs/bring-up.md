@@ -513,7 +513,8 @@ but the backlog after an outage would not.
 
 **Updating**: `docker pull ghcr.io/isarrider/costos`, then `docker rm -f
 costos` and the same `docker run` (the state directory keeps counters,
-alarms, settings, `hat.json` and the unsent metrics).
+alarms, settings, `hat.json`, the unsent metrics and the web page's
+history, all saved at the stop).
 
 **DietPi specifics worth knowing:**
 
@@ -643,7 +644,7 @@ supply, the pump on its own mains plug, usually the same circuit):
 | Counters (heat, pump hours, starts, energy) | **up to the last 10 minutes lost** | saved every 10 minutes and at a clean stop | 🟡 a few Wh |
 | Metrics of the minutes without power | a gap in Grafana | nothing ran | 🟢 expected |
 | Unsent metrics (only if VictoriaMetrics was unreachable at that moment) | **lost** | kept in memory, written to disk only at a clean stop (decided M3: no SD writes all through an outage for a rare case) | 🟡 |
-| The web page's history (`/history`) | **empty again** | kept in memory only; the same after every restart or update; VictoriaMetrics / Grafana keep the long-term history | 🟡 |
+| The web page's history (`/history`) | **empty again** | kept in memory, written to disk only at a clean stop (`history.bin`: an update or a reboot keeps it, a power cut doesn't); VictoriaMetrics / Grafana keep the long-term history | 🟡 |
 | Web logins | log in again | sessions live in memory | 🟢 |
 | The SD card | normally fine | ext4's journal; CoSTOS writes rarely and atomically; DietPi keeps `/var/log` in RAM. A good card (A1/A2, from a known maker) matters more than anything here | 🟡 a cheap card can still corrupt |
 
