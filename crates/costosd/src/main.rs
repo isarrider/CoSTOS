@@ -36,8 +36,9 @@
 //! summary printed as at a normal end. A second signal while saving does
 //! nothing more: the save always completes.
 //!
-//! **Not yet:** hardware backend and watchdog, acknowledging alarms from
-//! the web interface.
+//! **Not yet:** acknowledging alarms from the web interface (W3). The
+//! hardware backend and the watchdog are in [`hat`]; outside systemd a
+//! hung loop ends the process ([`guard`]).
 //!
 //! ```text
 //! costosd --state-dir /var/lib/costos --sim --day-of-year 196 --days 3 --speed 0
@@ -149,6 +150,7 @@ HAT (CoSTOS's own sensors and pump output, ARCHITECTURE 10.1 M4):
   --pwm-hz N           pump PWM frequency, 100-4000 Hz (default 500; higher
                        is not better: keep 500, or 1000 if the pump asks for it)
   --no-watchdog-test   skip the watchdog self-test at the start (10-20 s)
+                       and the nightly one
 
 shadow mode (the BX Plus controls, CoSTOS only decides):
   --shadow URL         read the BX values from vbus2influx's endpoint,
