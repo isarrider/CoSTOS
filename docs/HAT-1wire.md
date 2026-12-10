@@ -529,12 +529,17 @@ dtoverlay=pwm
 
 **Also on the system side:**
 
-- The CoSTOS service user needs access to `/dev/gpiochip*`, `/sys/bus/w1`
-  and `/sys/class/pwm` (group `gpio` on Raspberry Pi OS); in Docker
-  `--privileged` (see the Dockerfile).
-- The SoC hardware watchdog is armed through systemd
-  (`RuntimeWatchdogSec=` in `/etc/systemd/system.conf`), in addition to the
-  HAT's own watchdog.
+- **Docker (the chosen setup):** the container runs `--privileged` as
+  root and reaches `/dev/gpiochip*`, `/sys/bus/w1` and `/sys/class/pwm`
+  that way; no service user, no groups (Dockerfile, bring-up 6.3). No
+  `spidev`: since rev B, S1 is read as GPIO edges, not over SPI.
+- *Natively* (bring-up 5 and 7): the same three, as root without
+  capabilities, or as a user in the group `gpio` with the PWM channel and
+  the 1-Wire triggers handed to it first.
+- The SoC hardware watchdog is armed by the **host's** systemd
+  (`RuntimeWatchdogSec=15` in `/etc/systemd/system.conf`, bring-up 6.3
+  step 4a), in addition to the HAT's own watchdog; Docker or not makes no
+  difference.
 
 ## 7. Field connectors
 

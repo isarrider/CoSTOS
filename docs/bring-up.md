@@ -451,6 +451,7 @@ from 2, 6.1 and 6.2 (details there):
 | 2 | Time sync with chrony | `/boot/dietpi/func/dietpi-set_software ntpd-mode custom`, `apt update && apt install chrony` | `chronyc tracking` → "Leap status : Normal" | metrics at the right time (otherwise held, 6.1) |
 | 3 | Up to date | `dietpi-update`, `apt full-upgrade` | | 1-Wire bulk read (kernel ≥ 5.10) |
 | 4 | The HAT's lines in `/boot/firmware/config.txt` (section 2), then `reboot`; 1-Wire **not** via `dietpi-config` | `nano /boot/firmware/config.txt` | `ls /sys/bus/w1/devices/` → `w1_bus_master1`, `w1_bus_master2`; `ls /sys/class/pwm/` → a chip | the HAT |
+| 4a | The SoC watchdog, armed by the host's systemd (DietPi runs systemd as PID 1; Docker changes nothing here) | `/etc/systemd/system.conf`: `RuntimeWatchdogSec=15` (the Pi's watchdog allows at most about 15 s), then `reboot` | `ls /dev/watchdog*` → `/dev/watchdog0`; `systemctl show -p RuntimeWatchdogUSec` → `15s` | a hung kernel reboots the Pi (the HAT's watchdog has stopped the pump long before) |
 | 5 | Docker | `dietpi-software install 162` | `docker run --rm hello-world` | running CoSTOS |
 | 6 | The image and the state directory (a named volume) | `docker pull ghcr.io/isarrider/costos`, `docker volume create costos` | `docker volume inspect costos --format '{{.Mountpoint}}'` → `/mnt/dietpi_userdata/docker-data/volumes/costos/_data` | the counters, settings, `hat.json` |
 | 7 | Reachable from the Pi: vbus2influx (the BX's data, `--shadow`) and VictoriaMetrics **v1.114.0 or later** | `curl -s http://localhost:11110/ \| head`; `curl -s http://victoriametrics:8428/metrics \| grep vm_app_version` | an answer each | shadow mode, metrics |
@@ -522,8 +523,11 @@ alarms, settings, `hat.json` and the unsent metrics).
 
 Two things differ from the native service: the log is `docker logs`
 (the journal's priorities from section 5 only apply under systemd), and
-there is no systemd watchdog restarting a hung daemon. The HAT's own
-watchdog protects the pump either way.
+there is no systemd watchdog restarting a hung daemon (`WatchdogSec=` is
+per unit; Docker's HEALTHCHECK only marks the container unhealthy, it
+restarts nothing). The HAT's own watchdog protects the pump either way.
+The **SoC watchdog** is the host's and works the same with Docker (step
+4a of 6.3).
 
 ## 7. Why root, and how it could run without
 
