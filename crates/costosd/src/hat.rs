@@ -47,6 +47,19 @@
 //! switches on) or runs unprotected by the hardware (never off), and the
 //! alarm makes either visible.
 //!
+//! **Nightly re-test** (`Recheck`, the same test while running): the
+//! start's test only catches a watchdog that broke since the last restart,
+//! which can be months. With the pump permanently powered (D15) the
+//! watchdog is the only hardware path that stops it, so it is tested again
+//! once a night ([`retest_due`]): pump at 0 % for at least 10 minutes,
+//! between 02:00 and 05:00, the last test at least 20 h ago; or, should
+//! the night never fit (clock wrong, pump running), after 48 h at the next
+//! 10 quiet minutes. Stepped once per control second, so the loop keeps
+//! running; when the control wants the pump during a test, the test is
+//! given up at once (the outputs are back about 2 s later) and tried again
+//! after the next 10 quiet minutes. Not in HAT + shadow (nothing driven)
+//! nor with `--no-watchdog-test`.
+//!
 //! **Stopping** (SIGTERM, an error): the backend is dropped, the PWM set to
 //! 0 % and the heartbeat line left low, so the watchdog switches the
 //! outputs off within 5–14 s even if the PWM write failed.
@@ -54,7 +67,7 @@
 use costos_web::snapshot::EXTRA;
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use costos_core::{Duty, Reading, SensorFault};
 use costos_cycle::Readings;
@@ -64,7 +77,8 @@ use costos_hal::pump::{Pump, PwmCheck};
 use costos_hal::s1::{S1, S1Config};
 use costos_hal::sim::{SimHat, SimParams, SimSensor};
 use costos_hal::watchdog::{
-    self, Heartbeat, HeartbeatConfig, SelfTestConfig, SelfTestError, SelfTestReport,
+    self, Heartbeat, HeartbeatConfig, Recheck, RecheckStep, SelfTestConfig, SelfTestError,
+    SelfTestReport,
 };
 
 use crate::backend::{Backend, RealTime, Reference, Tick};
@@ -144,6 +158,49 @@ fn wait_for_first_readings(s1: Option<&S1>, w1: &OneWireReader, limit: Duration)
 /// Consecutive PWM readback mismatches before it is logged.
 const PWM_MISMATCH_LOG: u32 = 5;
 
+/// The nightly re-test's window, local time of day in seconds: 02:00–05:00.
+/// Nothing runs then (no sun), and it is far from the morning start.
+const RETEST_WINDOW: std::ops::Range<u32> = 2 * 3600..5 * 3600;
+/// The pump must have been at 0 % this long before a re-test.
+const RETEST_PUMP_OFF: Duration = Duration::from_secs(10 * 60);
+/// At most one re-test a night: at least this long since the last test.
+const RETEST_EVERY: Duration = Duration::from_secs(20 * 3600);
+/// Overdue: test at the next quiet 10 minutes whatever the time.
+const RETEST_OVERDUE: Duration = Duration::from_secs(48 * 3600);
+/// After a re-test was given up, the outputs need about 2 s to come back;
+/// the PWM readback isn't checked meanwhile.
+const RETEST_SETTLE: Duration = Duration::from_secs(5);
+
+/// Whether the nightly re-test is due (see the module docs).
+///
+/// - `since_test`: since the last test (the start's, or the start itself
+///   if it was skipped);
+/// - `pump_off_for`: how long the pump has been at 0 % (`None`: running);
+/// - `tod`: local time of day, s.
+fn retest_due(since_test: Duration, pump_off_for: Option<Duration>, tod: u32) -> bool {
+    let quiet = pump_off_for.is_some_and(|d| d >= RETEST_PUMP_OFF);
+    let night = RETEST_WINDOW.contains(&tod) && since_test >= RETEST_EVERY;
+    quiet && (night || since_test >= RETEST_OVERDUE)
+}
+
+/// Logs a self-test's result (`what`: "self-test" at the start,
+/// "nightly test").
+fn log_selftest(what: &str, r: &Result<SelfTestReport, SelfTestError>) {
+    match r {
+        Ok(rep) if rep.in_range => eprintln!(
+            "watchdog: {what} ok, on after {:.1} s, off {:.1} s after the last heartbeat",
+            rep.came_on_after.as_secs_f64(),
+            rep.timeout.as_secs_f64()
+        ),
+        Ok(rep) => log_err!(
+            "watchdog: ALARM, {what}: timeout {:.1} s outside 3-20 s (drain resistor, \
+             capacitor? HAT-1wire 4.6)",
+            rep.timeout.as_secs_f64()
+        ),
+        Err(e) => log_err!("watchdog: ALARM, {what} failed: {e:?}"),
+    }
+}
+
 /// The 1-Wire map: `--onewire` if given, else `hat.json` in the state
 /// directory. S2 must be in it (the control can't run without the store
 /// bottom).
@@ -222,6 +279,18 @@ pub struct Hat {
     /// Its passthrough without the channels the HAT measures itself.
     passthrough: Vec<(String, f64)>,
     selftest: Option<Result<SelfTestReport, SelfTestError>>,
+    /// The nightly re-test (module docs), and whether it is enabled.
+    recheck: Recheck,
+    retest: bool,
+    /// The last test (or the start, if it was skipped); tests so far.
+    last_test: Instant,
+    tests: u64,
+    /// Since when the pump is at 0 % (`None`: running).
+    pump_off_since: Option<Instant>,
+    /// Local time of day of this second, s (from `tick`).
+    tod: u32,
+    /// No PWM readback check before this (a re-test was just given up).
+    settle_until: Option<Instant>,
     /// The last readback check, and since when the duty is unchanged.
     pwm_last: Option<PwmCheck>,
     steady: u32,
@@ -314,19 +383,7 @@ impl Hat {
         let selftest = o.watchdog_test.then(|| {
             eprintln!("watchdog self-test (about 10-20 s, the PWM stays at 0 %)...");
             let r = watchdog::self_test(&hb, wd_readback.as_mut(), SelfTestConfig::HAT);
-            match &r {
-                Ok(rep) if rep.in_range => eprintln!(
-                    "watchdog: ok, on after {:.1} s, off {:.1} s after the last heartbeat",
-                    rep.came_on_after.as_secs_f64(),
-                    rep.timeout.as_secs_f64()
-                ),
-                Ok(rep) => log_err!(
-                    "watchdog: ALARM, timeout {:.1} s outside 3-20 s (drain resistor, \
-                     capacitor? HAT-1wire 4.6)",
-                    rep.timeout.as_secs_f64()
-                ),
-                Err(e) => log_err!("watchdog: ALARM, self-test failed: {e:?}"),
-            }
+            log_selftest("self-test", &r);
             r
         });
         if !o.drive {
@@ -347,6 +404,13 @@ impl Hat {
             reference,
             passthrough: Vec::new(),
             selftest,
+            recheck: Recheck::new(SelfTestConfig::HAT),
+            retest: o.watchdog_test && o.drive,
+            last_test: Instant::now(),
+            tests: u64::from(selftest.is_some()),
+            pump_off_since: None,
+            tod: 0,
+            settle_until: None,
             pwm_last: None,
             steady: 0,
             pwm_mismatch_run: 0,
@@ -392,7 +456,9 @@ impl Hat {
 
 impl Backend for Hat {
     fn tick(&mut self) -> Tick {
-        self.clock.tick()
+        let t = self.clock.tick();
+        self.tod = t.time_of_day.get();
+        t
     }
 
     fn read(&mut self) -> Readings {
@@ -421,24 +487,7 @@ impl Backend for Hat {
     }
 
     fn apply(&mut self, duty: Duty) {
-        if !self.drive {
-            return;
-        }
-        if duty == self.pump.duty() {
-            self.steady = self.steady.saturating_add(1);
-        } else {
-            self.steady = 0;
-        }
-        match self.pump.apply(duty) {
-            // The cycle got all the way to the output: keep the watchdog
-            // fed. A failed write starves it (off within 6-15 s).
-            Ok(()) => self.hb.cycle_ok(),
-            Err(e) => {
-                self.pwm_errors = self.pwm_errors.saturating_add(1);
-                log_err!("PWM: {e}");
-            }
-        }
-        self.check_pwm();
+        self.apply_at(duty, Instant::now());
     }
 
     fn status(&self) -> String {
@@ -517,6 +566,15 @@ impl Backend for Hat {
                 v.push(("watchdog_timeout_seconds", r.timeout.as_secs_f64()));
             }
         }
+        // Tests so far (the start's and the nightly ones) and how old the
+        // last one is: an age far above a day means the re-test never
+        // finds a quiet moment.
+        v.push(("watchdog_selftests_total", self.tests as f64));
+        v.push((
+            "watchdog_selftest_age_seconds",
+            self.last_test.elapsed().as_secs_f64(),
+        ));
+        v.push(("watchdog_retest_running", b(self.recheck.running())));
         v.push(("heartbeat_beating", b(self.hb.beating())));
         // Whether the outputs are enabled now (GPIO 20). Expected: 1 while
         // driving, 0 in HAT + shadow.
@@ -562,6 +620,70 @@ impl Backend for Hat {
 }
 
 impl Hat {
+    /// [`Backend::apply`] at a given instant (tests move it forward to
+    /// make the re-test due; `Instant` can't go back before the boot).
+    fn apply_at(&mut self, duty: Duty, now: Instant) {
+        if !self.drive {
+            return;
+        }
+        // The control wants the pump during a re-test: give the test up
+        // at once; the watchdog is back on about 2 s later.
+        if self.recheck.running() && duty != Duty::OFF {
+            self.recheck.abort(&self.hb);
+            self.settle_until = now.checked_add(RETEST_SETTLE);
+            log_notice!("watchdog: nightly test given up, the pump is needed");
+        }
+        if duty == Duty::OFF {
+            self.pump_off_since.get_or_insert(now);
+        } else {
+            self.pump_off_since = None;
+        }
+        if duty == self.pump.duty() {
+            self.steady = self.steady.saturating_add(1);
+        } else {
+            self.steady = 0;
+        }
+        match self.pump.apply(duty) {
+            // The cycle got all the way to the output: keep the watchdog
+            // fed. A failed write starves it (off within 6-15 s). During a
+            // re-test the heartbeat is paused regardless.
+            Ok(()) => self.hb.cycle_ok(),
+            Err(e) => {
+                self.pwm_errors = self.pwm_errors.saturating_add(1);
+                log_err!("PWM: {e}");
+            }
+        }
+        self.step_retest(now);
+        let settling = self.settle_until.is_some_and(|t| now < t);
+        if !self.recheck.running() && !settling {
+            self.check_pwm();
+        }
+    }
+
+    /// The nightly re-test: one step of a running test, or a new one when
+    /// it is due. Runs after the PWM write, with the readback `read` took
+    /// at the start of this second.
+    fn step_retest(&mut self, now: Instant) {
+        if let RecheckStep::Done(r) = self.recheck.step(&self.hb, now, self.wd_on) {
+            log_selftest("nightly test", &r);
+            self.selftest = Some(r);
+            self.last_test = now;
+            self.tests = self.tests.saturating_add(1);
+            return;
+        }
+        if !self.retest || self.recheck.running() || self.wd_on != Some(true) {
+            return;
+        }
+        let since = now.saturating_duration_since(self.last_test);
+        let off_for = self
+            .pump_off_since
+            .map(|t| now.saturating_duration_since(t));
+        if retest_due(since, off_for, self.tod) {
+            eprintln!("watchdog: nightly test (about 10-20 s, the pump stays at 0 %)...");
+            self.recheck.begin(&self.hb, now);
+        }
+    }
+
     /// Whether the watchdog's readback says "on" now.
     fn watchdog_on(&mut self) -> Option<bool> {
         self.wd_readback.get().ok().map(|high| !high)
@@ -601,6 +723,110 @@ mod tests {
         // Without S2 the control can't run.
         assert!(load_map(&dir, Some("S3=28-aaaaaaaaaaaa")).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// When the nightly re-test is due.
+    #[test]
+    fn retest_schedule() {
+        let h = |n: u64| Duration::from_secs(n * 3600);
+        let m = |n: u64| Duration::from_secs(n * 60);
+        let three = 3 * 3600;
+        let noon = 12 * 3600;
+        // The normal case: 03:00, pump off for 10 min, last test 21 h ago.
+        assert!(retest_due(h(21), Some(m(10)), three));
+        // Not yet: pump off for 9 minutes, or running.
+        assert!(!retest_due(h(21), Some(m(9)), three));
+        assert!(!retest_due(h(21), None, three));
+        // Not twice a night.
+        assert!(!retest_due(h(1), Some(m(60)), three));
+        // Outside the window: wait for the night...
+        assert!(!retest_due(h(30), Some(m(60)), noon));
+        assert!(!retest_due(h(30), Some(m(60)), 5 * 3600));
+        assert!(retest_due(h(30), Some(m(60)), 2 * 3600));
+        // ...unless it is overdue (clock wrong, pump always running).
+        assert!(retest_due(h(48), Some(m(10)), noon));
+    }
+
+    /// A running re-test on the simulated HAT is given up as soon as the
+    /// pump is needed, and the outputs come back.
+    #[test]
+    fn retest_gives_way_to_the_pump() {
+        let mut hat = Hat::start(
+            &HatOptions {
+                kind: HatKind::Sim,
+                onewire: BTreeMap::new(),
+                pwm_hz: 500,
+                drive: true,
+                watchdog_test: true,
+            },
+            None,
+            jiff::tz::TimeZone::UTC,
+        )
+        .unwrap();
+        assert!(
+            hat.selftest.as_ref().is_some_and(|r| r.is_ok()),
+            "{:?}",
+            hat.selftest
+        );
+        assert_eq!(hat.tests, 1);
+        // Make it due: the pump off from now, and "now" 49 h later.
+        let start = Instant::now();
+        let later = || Instant::now() + Duration::from_secs(49 * 3600);
+        hat.pump_off_since = Some(start);
+        hat.wd_on = hat.watchdog_on();
+        hat.apply_at(Duty::OFF, later());
+        assert!(hat.recheck.running(), "began");
+        // The control wants the pump: given up, heartbeat back.
+        hat.apply_at(Duty::new(40).unwrap(), later());
+        assert!(!hat.recheck.running());
+        for _ in 0..30 {
+            hat.wd_on = hat.watchdog_on();
+            hat.apply_at(Duty::new(40).unwrap(), later());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert_eq!(hat.watchdog_on(), Some(true));
+        assert_eq!(hat.tests, 1, "a given-up test doesn't count");
+    }
+
+    /// A whole nightly test on the simulated HAT (its watchdog switches
+    /// off 9 s after the last heartbeat, like the board's middle): the
+    /// control "seconds" come every 200 ms, the pump stays off, and the
+    /// test ends with a timeout in range and the outputs back on. Takes
+    /// about 12 s.
+    #[test]
+    fn nightly_test_on_the_simulated_hat() {
+        let mut hat = Hat::start(
+            &HatOptions {
+                kind: HatKind::Sim,
+                onewire: BTreeMap::new(),
+                pwm_hz: 500,
+                drive: true,
+                watchdog_test: true,
+            },
+            None,
+            jiff::tz::TimeZone::UTC,
+        )
+        .unwrap();
+        assert_eq!(hat.tests, 1, "the start's test");
+        let start = Instant::now();
+        let later = || Instant::now() + Duration::from_secs(49 * 3600);
+        hat.pump_off_since = Some(start);
+        let mut began = false;
+        while start.elapsed() < Duration::from_secs(30) && hat.tests < 2 {
+            let _ = hat.read();
+            hat.apply_at(Duty::OFF, later());
+            began |= hat.recheck.running();
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        assert!(began && hat.tests == 2, "finished within 30 s");
+        let rep = hat.selftest.unwrap().unwrap();
+        assert!(rep.in_range, "{rep:?}");
+        assert!((7.0..=11.0).contains(&rep.timeout.as_secs_f64()), "{rep:?}");
+        assert_eq!(hat.watchdog_on(), Some(true), "back on");
+        // Not again right away: the last test is now.
+        let _ = hat.read();
+        hat.apply_at(Duty::OFF, later());
+        assert!(!hat.recheck.running());
     }
 
     /// The simulated HAT end to end: sensors arrive, the pump is driven

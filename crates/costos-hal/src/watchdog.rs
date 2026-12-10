@@ -20,6 +20,11 @@
 //! Hardware PWM must never drive the heartbeat: it keeps running when the
 //! software hangs.
 //!
+//! **[`Recheck`]**, the same test once a night while the daemon runs
+//! (`costosd` decides when: pump off for a while, 02:00–05:00): stepped
+//! once per control second instead of blocking, so the control loop keeps
+//! running, and given up at once when the pump is needed.
+//!
 //! **[`self_test`]**, at every start, before the pump is ever driven:
 //! heartbeat on until the readback (GPIO 20) says "on"; heartbeat off,
 //! measure how long the outputs take to switch off; heartbeat on again.
@@ -238,6 +243,141 @@ pub fn self_test(
     })
 }
 
+/// The self-test while the daemon runs, one step per control second.
+///
+/// [`self_test`] blocks for 10–20 s, which is fine at the start but not
+/// in the running control loop (`/healthz` would say "stalled", the
+/// sensors would go unread). `Recheck` does the same three phases, driven
+/// by [`Recheck::step`] once a second with the readback the cycle already
+/// read:
+///
+/// | Phase | Heartbeat | Ends when | Then |
+/// |---|---|---|---|
+/// | idle | as the cycles say | [`Recheck::begin`] (watchdog on) | off |
+/// | off | paused | the readback says "off" → timeout measured | back on |
+/// | | | still on after 2 × `max_timeout` | [`SelfTestError::NeverOff`] |
+/// | back on | resumed | the readback says "on" | report |
+/// | | | not on within `on_within` | [`SelfTestError::NotBackOn`] |
+///
+/// The timeout is measured to the control second (±1 s), against 3–20 s
+/// limits: precise enough to see a drain resistor or a capacitor drift;
+/// the start's test measures to 50 ms. [`Recheck::abort`] resumes the
+/// heartbeat at once (the pump is needed): the outputs are back about
+/// 2 s later.
+#[derive(Debug)]
+pub struct Recheck {
+    cfg: SelfTestConfig,
+    phase: Phase,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    Idle,
+    Off {
+        paused_at: Instant,
+    },
+    BackOn {
+        resumed_at: Instant,
+        timeout: Duration,
+    },
+}
+
+/// What one [`Recheck::step`] came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecheckStep {
+    /// No test running.
+    Idle,
+    /// Still running.
+    Running,
+    /// Finished: the same result as [`self_test`]'s.
+    Done(Result<SelfTestReport, SelfTestError>),
+}
+
+impl Recheck {
+    /// An idle re-test with these limits.
+    #[must_use]
+    pub const fn new(cfg: SelfTestConfig) -> Self {
+        Self {
+            cfg,
+            phase: Phase::Idle,
+        }
+    }
+
+    /// Whether a test is running (the outputs are or will be off).
+    #[must_use]
+    pub fn running(&self) -> bool {
+        self.phase != Phase::Idle
+    }
+
+    /// Starts a test: pauses the heartbeat. The caller makes sure the
+    /// pump is at 0 % and the watchdog is on now.
+    pub fn begin(&mut self, hb: &Heartbeat, now: Instant) {
+        hb.pause(true);
+        self.phase = Phase::Off { paused_at: now };
+    }
+
+    /// Gives the test up and resumes the heartbeat.
+    pub fn abort(&mut self, hb: &Heartbeat) {
+        if self.running() {
+            hb.pause(false);
+        }
+        self.phase = Phase::Idle;
+    }
+
+    /// One control second: `wd_on` is the readback this second (`None`:
+    /// it couldn't be read).
+    pub fn step(&mut self, hb: &Heartbeat, now: Instant, wd_on: Option<bool>) -> RecheckStep {
+        let done = |phase: &mut Phase, r| {
+            hb.pause(false);
+            *phase = Phase::Idle;
+            RecheckStep::Done(r)
+        };
+        match self.phase {
+            Phase::Idle => RecheckStep::Idle,
+            Phase::Off { paused_at } => {
+                let elapsed = now.saturating_duration_since(paused_at);
+                match wd_on {
+                    None => done(&mut self.phase, Err(SelfTestError::Readback)),
+                    Some(false) => {
+                        hb.pause(false);
+                        self.phase = Phase::BackOn {
+                            resumed_at: now,
+                            timeout: elapsed,
+                        };
+                        RecheckStep::Running
+                    }
+                    Some(true) if elapsed > self.cfg.max_timeout.saturating_mul(2) => {
+                        done(&mut self.phase, Err(SelfTestError::NeverOff))
+                    }
+                    Some(true) => RecheckStep::Running,
+                }
+            }
+            Phase::BackOn {
+                resumed_at,
+                timeout,
+            } => {
+                let elapsed = now.saturating_duration_since(resumed_at);
+                match wd_on {
+                    None => done(&mut self.phase, Err(SelfTestError::Readback)),
+                    Some(true) => done(
+                        &mut self.phase,
+                        Ok(SelfTestReport {
+                            came_on_after: elapsed,
+                            timeout,
+                            in_range: (self.cfg.min_timeout..=self.cfg.max_timeout)
+                                .contains(&timeout),
+                        }),
+                    ),
+                    Some(false) if elapsed > self.cfg.on_within => {
+                        done(&mut self.phase, Err(SelfTestError::NotBackOn))
+                    }
+                    Some(false) => RecheckStep::Running,
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -313,6 +453,83 @@ mod tests {
             self_test(&hb, lines.wd_readback.as_mut(), cfg),
             Err(SelfTestError::NeverOn)
         );
+    }
+
+    /// The stepped re-test: the readback as a control loop sees it, one
+    /// value per "second"; the heartbeat paused and resumed as it goes.
+    #[test]
+    fn recheck_steps_through_the_phases() {
+        let (_hat, lines) = sim(30, 60);
+        let hb = Heartbeat::start(lines.heartbeat, FAST).unwrap();
+        let mut r = Recheck::new(SelfTestConfig::HAT);
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        assert_eq!(r.step(&hb, at(0), Some(true)), RecheckStep::Idle);
+        r.begin(&hb, at(0));
+        assert!(r.running());
+        // Paused: nothing beats even though cycles keep coming.
+        hb.cycle_ok();
+        thread::sleep(Duration::from_millis(30));
+        assert!(!hb.beating());
+        for s in 1..=8 {
+            assert_eq!(r.step(&hb, at(s), Some(true)), RecheckStep::Running);
+        }
+        // Off after 9 s: back on.
+        assert_eq!(r.step(&hb, at(9), Some(false)), RecheckStep::Running);
+        hb.cycle_ok();
+        thread::sleep(Duration::from_millis(30));
+        assert!(hb.beating(), "resumed for the back-on phase");
+        assert_eq!(r.step(&hb, at(10), Some(false)), RecheckStep::Running);
+        let RecheckStep::Done(Ok(rep)) = r.step(&hb, at(11), Some(true)) else {
+            panic!("not done");
+        };
+        assert_eq!(rep.timeout, Duration::from_secs(9));
+        assert_eq!(rep.came_on_after, Duration::from_secs(2));
+        assert!(rep.in_range && !r.running());
+    }
+
+    /// The re-test's failures, and an abort resumes at once.
+    #[test]
+    fn recheck_failures_and_abort() {
+        let (_hat, lines) = sim(30, 60);
+        let hb = Heartbeat::start(lines.heartbeat, FAST).unwrap();
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let mut r = Recheck::new(SelfTestConfig::HAT);
+        // Never off within 2 × 20 s.
+        r.begin(&hb, at(0));
+        assert_eq!(r.step(&hb, at(40), Some(true)), RecheckStep::Running);
+        assert_eq!(
+            r.step(&hb, at(41), Some(true)),
+            RecheckStep::Done(Err(SelfTestError::NeverOff))
+        );
+        // Off too soon (2 s): measured, out of range.
+        r.begin(&hb, at(50));
+        r.step(&hb, at(52), Some(false));
+        let RecheckStep::Done(Ok(rep)) = r.step(&hb, at(53), Some(true)) else {
+            panic!()
+        };
+        assert!(!rep.in_range);
+        // Not back on within 5 s.
+        r.begin(&hb, at(60));
+        r.step(&hb, at(70), Some(false));
+        assert_eq!(
+            r.step(&hb, at(76), Some(false)),
+            RecheckStep::Done(Err(SelfTestError::NotBackOn))
+        );
+        // The readback fails.
+        r.begin(&hb, at(80));
+        assert_eq!(
+            r.step(&hb, at(81), None),
+            RecheckStep::Done(Err(SelfTestError::Readback))
+        );
+        // Abort: idle, heartbeat resumed.
+        r.begin(&hb, at(90));
+        r.abort(&hb);
+        assert!(!r.running());
+        hb.cycle_ok();
+        thread::sleep(Duration::from_millis(30));
+        assert!(hb.beating());
     }
 
     /// A timeout outside the limits is measured and flagged.
