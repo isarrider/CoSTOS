@@ -18,6 +18,7 @@ editions compared: [HAT.md](HAT.md)); this page does not repeat them.
 - [7. Considered: Waveshare ESP32-P4-WIFI6-DEV-KIT](#7-considered-waveshare-esp32-p4-wifi6-dev-kit)
 - [8. Relay supply switch and watchdog without fee parts](#8-relay-supply-switch-and-watchdog-without-fee-parts-d23-d24)
 - [9. One 1-Wire build: a voltage doubler instead of the DC/DC](#9-one-1-wire-build-a-voltage-doubler-instead-of-the-dcdc-d25)
+- [10. Single faults on the board, simulated](#10-single-faults-on-the-board-simulated-2026-12-10)
 
 Section numbers in the decisions (4.1, 11.1, …) refer to
 [HAT-1wire.md](HAT-1wire.md) unless they name this page or the PT edition
@@ -1080,4 +1081,123 @@ Rev A keeps a footprint for the B0512S (U2, not fitted, with its own
 0 Ω link R25) so bring-up can compare the doubler with the 12 V supply
 on the same board; never fit R25 and R26 together. Released boards drop
 U2 and R25.
+
+## 10. Single faults on the board, simulated (2026-12-10)
+
+What happens when one part fails, open or short, and whether CoSTOS
+notices. **Method** (`python3 tools/sim/faults.py --md`, ngspice, about
+4 minutes): the voltage doubler, the H3 driver chain with the watchdog
+switch Q5, the TVS D4 and the readback divider as one netlist; every part
+fails once open (gone) and once short (its main path at 0.1 Ω; a
+transistor collector to emitter). Three cases each, the ones that matter
+for a solar (PWM2) pump:
+
+| Case | Command | Watchdog | Must give |
+|---|---|---|---|
+| run | PWM 50 % at 500 Hz | on | the pump follows |
+| 0 % | PWM 0 % | on | stop |
+| watchdog off | PWM 50 % | off | stop |
+
+At the terminal (a normal pump: 2.2 kΩ and an LED, like its
+optocoupler): above 4 V a high, below 1 V a low, between "unsure"; a
+constant high is full speed for a PWM2 pump. The readback (R31/R32 →
+GPIO 6) counts as "found" only when the Pi sees a sure high where a low is
+expected or the other way round (above 2.0 V / below 0.8 V); a level
+between is "uncertain", since the Pi may read it either way. **Today** a
+readback mismatch is only logged; **with the trip** (proposal P1 below)
+it would stop the heartbeat, so the watchdog switches the output off.
+
+### 10.1 The pump signal path
+
+| Part | Fault | +V_DRV | Pump sees: run / 0 % / watchdog off | Outcome | Readback | Today | With the trip |
+|---|---|---|---|---|---|---|---|
+| R54–R57, C20–C22, Q15–Q18 (the oscillator and follower, 20 faults) | open or short | 3.8 V | unsure / stop / stop | doubler stops, the terminal reaches about 3.6 V: pump runs weakly or not | uncertain: the GPIO sees about 1.5 V | 🟡 | 🟡 |
+| none | - | 7.0 V | follows / stop / stop | no effect | not seen by the readback | 🟢 | 🟢 |
+| D21 | open | 0.5 V | stop / stop / stop | pump can't run (no yield) | found: PWM readback | 🟡 | 🟡 |
+| D21 | short | 4.4 V | follows / stop / stop | no effect | not seen by the readback (uncertain: PWM readback) | 🟢 | 🟢 |
+| D22 | open | 0.0 V | stop / stop / stop | pump can't run (no yield) | found: PWM readback | 🟡 | 🟡 |
+| D22 | short | 4.5 V | follows / stop / stop | no effect | not seen by the readback (uncertain: PWM readback) | 🟢 | 🟢 |
+| C23 | open | 5.3 V | follows / stop / stop | no effect | not seen by the readback (uncertain: PWM readback) | 🟢 | 🟢 |
+| C23 | short | 0.2 V | stop / stop / stop | pump can't run (no yield) | found: PWM readback | 🟡 | 🟡 |
+| R7 | open | 7.0 V | follows / stop / stop | no effect | not seen by the readback | 🟢 | 🟢 |
+| R7 | short | 7.0 V | follows / stop / stop | no effect | not seen by the readback | 🟢 | 🟢 |
+| R33 | open | 7.5 V | stop / stop / stop | pump can't run (no yield) | found: PWM readback | 🟡 | 🟡 |
+| R33 | short | 7.0 V | follows / stop / stop | no effect | not seen by the readback | 🟢 | 🟢 |
+| Q4 | open | 7.5 V | stop / stop / stop | pump can't run (no yield) | found: PWM readback | 🟡 | 🟡 |
+| Q4 | short | 6.8 V | full / full / stop | pump runs although 0 % is commanded; the watchdog stops it | found: PWM readback, readback at 0 % | 🔴 | 🟡 |
+| Q5 | open | 7.5 V | stop / stop / stop | pump can't run (no yield) | found: PWM readback | 🟡 | 🟡 |
+| Q5 | short | 7.0 V | follows / stop / follows | the watchdog no longer stops the pump (one layer lost) | found: watchdog test | 🟡 | 🟡 |
+| R35 | open | 7.7 V | stop / stop / stop | pump can't run (no yield) | found: PWM readback | 🟡 | 🟡 |
+| R35 | short | 5.8 V | unsure / stop / stop | pump signal weak (about 3.6 V): runs weakly or not | not seen by the readback (uncertain: PWM readback) | 🟡 | 🟡 |
+| R36 | open | 6.5 V | unsure / unsure / unsure | pump runs although 0 % is commanded, the watchdog can't stop it | not seen by the readback (uncertain: PWM readback, readback at 0 %, watchdog test) | 🔴 | 🔴 |
+| R36 | short | 7.1 V | stop / stop / stop | pump can't run (no yield) | found: PWM readback | 🟡 | 🟡 |
+| Q6 | open | 7.2 V | stop / stop / stop | pump can't run (no yield) | found: PWM readback | 🟡 | 🟡 |
+| Q6 | short | 6.4 V | full / full / full | pump runs although 0 % is commanded, the watchdog can't stop it | not seen by the readback (uncertain: PWM readback, readback at 0 %, watchdog test) | 🔴 | 🔴 |
+| R9 | open | 7.2 V | stop / stop / stop | pump can't run (no yield) | found: PWM readback | 🟡 | 🟡 |
+| R9 | short | 7.0 V | follows / stop / stop | no effect | not seen by the readback | 🟢 | 🟢 |
+| R37 | open | 7.0 V | follows / stop / stop | no effect | not seen by the readback | 🟢 | 🟢 |
+| R37 | short | 5.7 V | follows / stop / stop | no effect | not seen by the readback | 🟢 | 🟢 |
+| Q7 | open | 7.0 V | follows / stop / stop | no effect | not seen by the readback | 🟢 | 🟢 |
+| Q7 | short | 5.7 V | stop / stop / stop | pump can't run (no yield) | found: PWM readback | 🟡 | 🟡 |
+| R38 | open | 7.0 V | follows / stop / stop | no effect | not seen by the readback | 🟢 | 🟢 |
+| R38 | short | 5.7 V | stop / stop / stop | pump can't run (no yield) | found: PWM readback | 🟡 | 🟡 |
+| D4 | open | 7.0 V | follows / stop / stop | no effect | not seen by the readback | 🟢 | 🟢 |
+| D4 | short | 5.7 V | stop / stop / stop | pump can't run (no yield) | found: PWM readback | 🟡 | 🟡 |
+| R31 | open | 7.0 V | follows / stop / stop | no effect | found: PWM readback | 🟢 | 🟢 |
+| R31 | short | 7.0 V | follows / stop / stop | no effect | not seen by the readback | 🟢 | 🟢 |
+| R32 | open | 7.0 V | follows / stop / stop | no effect | not seen by the readback | 🟢 | 🟢 |
+| R32 | short | 7.0 V | follows / stop / stop | no effect | found: PWM readback | 🟢 | 🟢 |
+
+The other 16 faults (R7 open and short, R33 short, R9 short, R37 open
+and short, Q7 open, R38 open, D4 open, R31 and R32 open and short, the
+doubler's D21/D22 short and C23 open): 🟢 no effect on the pump. R31
+open and R32 short leave the readback always low: a false "PWM readback"
+alarm, and with P1 a needless stop (the safe side).
+
+**What this shows:**
+
+| Finding | Faults | Today | Rating |
+|---|---|---|---|
+| Most faults end in "pump can't run" and the readback finds them | Q4, Q5, Q6, R9, R33, R35, R36 open; Q7, R38, D4, R36 short; the doubler's rectifier | no solar heat, "PWM readback" in the log | 🟡 fail-safe, as designed (HAT-1wire 11.1) |
+| A dead doubler leaves about 3.6 V at the terminal | the 20 oscillator parts | the pump runs weakly or not; the readback sits at 1.5 V, uncertain; the "no circulation" alarm sees it (and the pump feedback, once it is checked: ARCHITECTURE 6.2) | 🟡 |
+| **Q4 short: full speed while 0 % is commanded** | Q4 C–E | the watchdog would stop it, the readback sees it ("high at 0 %"), but nothing acts: the pump runs at night until someone reads the log | 🔴 → 🟡 with P1 |
+| Q5 short: the watchdog layer is lost | Q5 D–S | normal operation unchanged; the watchdog test finds it (at the start and every night), banner | 🟡 |
+| **Q6 short: full speed, the watchdog can't stop it** | Q6 C–E (the high-side switch) | the terminal never goes below 4.3 V; the readback sees 1.7 V, uncertain; only the "night circulation" alarm (and the pump feedback, once checked) notices, and nothing on the board can stop it | 🔴 → 🟡 with P1 + P2 + P3 |
+| **R36 open: the terminal sits at 2.2 V at 0 %** | R36 open (Q6's base pull-up) | Q6 and Q7 fight; whether a pump reads 2.2 V as high is not known; the readback sees 0.9 V, uncertain | 🔴 → 🟡 with P1 + P2 + P3 |
+
+The rule "every fault ends in pump stopped" (HAT-1wire 11.1) therefore
+holds for all but three faults, two of which (Q6, R36) no software can
+fix on today's board: a single high-side switch has no second switch
+behind it.
+
+### 10.2 Proposals
+
+| # | Change | Fixes | Cost | Rating |
+|---|---|---|---|---|
+| **P1** | **Software trip:** a readback that is high while 0 % is commanded, or never matches for 10 s, or the "night circulation" alarm, makes CoSTOS stop the heartbeat for good (latched alarm, banner; a restart or an acknowledgement tests again). A failed watchdog self-test does the same, which ARCHITECTURE 6.2 already promises but the code does not do yet | Q4 short (🔴 → 🟡); the precondition for P2 | none, software (½ session) | 🟢 |
+| **P2 (D33)** | **The driver's supply switched by the watchdog**, like the relay supply (4.5): a P-MOSFET (AO3401A) between +V_DRV and Q6/R36, its gate pulled up by 100 kΩ and down by an N-MOSFET (AO3400A) on WD_OK through 1 kΩ. Simulated with `--gated`: Q6 short and R36 open now end in "stop" once the watchdog is off; Q5 short becomes 🟢 (two layers); none of the four new parts adds a 🔴 (Q19/Q20 open, R58 short: pump can't run, found) | Q6 short, R36 open (with P1 and a detection) | ≈ €0.05, 4 basic parts | 🟢 |
+| **P3** | **A readback with a threshold:** an NPN (base from the terminal through a divider, ≈ 2 V threshold) pulling GPIO 6 low against a pull-up, instead of the R31/R32 divider, so every level above about 2 V reads as a sure high. Then Q6 short (4.3 V) and R36 open (2.2 V) are found at 0 % | detection for P1 | ≈ €0.03, 1 transistor, 2 resistors; the software inverts the line | 🟡 to simulate first |
+| — | REL1 with an SSR in the pump's mains (exists, optional) | everything: a second, independent stop | ≈ €15 (SSR) | 🟢 for installations that want it; the reference installation doesn't use REL1 |
+
+With P1 + P2 + P3 every single fault in the pump path ends in "stop" or
+"can't run". Until then: the "night circulation" alarm is the backstop for
+Q6 and R36, and the pump would run against
+the store (night cooling), not dangerously.
+
+### 10.3 The other blocks (by analysis, not simulated)
+
+| Block | Fault | What happens | CoSTOS sees it | Rating |
+|---|---|---|---|---|
+| Watchdog (C17–C19, D19, D20, R48–R50, Q14) | any one part | 8.2's table: every fault ends in "off" or a measured timeout outside 3–20 s | the watchdog test, every start and every night; banner | 🟢 |
+| S1 front end: a reference resistor or its MOSFET open | that window stuck → calibration fails | S1 `ReadError` → sensor fault → pump off, alarm | 🟡 no yield, found |
+| S1: a select MOSFET shorted (two paths in parallel) | every window measures a parallel combination | expected: the fit finds no consistent `v_sat` (`ConvertError::SelfTest`) → S1 fault; not simulated yet | 🟡 found (expected) |
+| S1: a reference drifts by a few tenths of a % | the fit follows the wrong reference | not found: S1 reads off by up to a few K (3 references, 3 parameters: no spare to check) | 🟡 a fourth reference or the shadow comparison would catch it; the S1 offset check against the BX (bring-up 4.2) does once |
+| S1: comparator, ramp capacitor, divider | stuck or wrong | stuck: `OpenCircuit`/`ShortCircuit`; drift: calibrated out by the references | 🟢 |
+| S1 sensor or cable open / short | — | `OpenCircuit` / `ShortCircuit` → pump off, alarm (the collector is the ΔT's input) | 🟢 |
+| 1-Wire bus: pull-up open, series resistor open, DQ shorted | that bus silent | its sensors `Missing`; S2 on bus A → no control → pump off, alarm; bus B only measured sensors | 🟡 bus A, 🟢 bus B |
+| 1-Wire: polyfuse tripped (3.3 V sensor supply) | both buses silent or 85 °C power-on values | `Missing` / power-on value rejected → as above | 🟡 found |
+| Pump feedback input: pull-up open, series resistor open | input constant | the feedback is read but not yet checked (ARCHITECTURE 6.2); no effect on the control | 🟢 |
+| REL1: MOSFET short | relay always on while the watchdog is on | the watchdog still switches the relay supply off (Q13) | 🟡 one layer |
+| REL1: MOSFET open | relay never on | a pump behind REL1 never runs; the reference installation doesn't use REL1 | 🟡 |
+| Pi supply sagging | the pump signal falls twice as fast as the 5 V, from 6.66 V | "supply under-voltage" alarm (the Pi's own flag); the pump signal outlasts the Pi (11.1) | 🟢 |
 

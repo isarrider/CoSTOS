@@ -784,14 +784,16 @@ the result; the decision number in brackets leads to the reason.
 The HAT may stop working; it must never leave the pump running against
 the controller's will or damage the Pi:
 
-1. **Every fault ends in "pump stopped".** The PWM line keeps its
+1. **Every fault ends in "pump stopped"** (the aim; simulated part by
+   part in [HAT-development 10](HAT-development.md#10-single-faults-on-the-board-simulated-2026-12-10):
+   true for all but three single faults today, Q4 short, Q6 short and
+   R36 open, with proposals P1–P3 to close them). The PWM line keeps its
    pull-down and the watchdog switch in the driver chain (4.1, 4.6). For
    **solar-profile pumps** (Wilo PWM2, Grundfos profile C) no signal or a
    low signal means stop. **Heating-profile pumps** run at full speed
    without a signal, so CoSTOS only accepts them with REL1 wired to cut
    their power (4.5); the setup wizard asks for it.
-2. **Field wiring can't reach the Pi.** The MAX31865 with its ±45 V input
-   protection stays on the collector input, and every terminal keeps its
+2. **Field wiring can't reach the Pi.** Every terminal keeps its
    series resistors, ESD diodes, TVS diode and polyfuse. A short or a
    swapped wire damages nothing. (230 V on a low-voltage terminal is beyond
    any HAT.)
