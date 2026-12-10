@@ -116,11 +116,14 @@ metric `costos_watchdog_timeout_seconds`), with the PWM at 0 %.
 ### 3.2 `pwm`
 
 ```
-costos-bringup pwm --duty 40 --seconds 10
+costos-bringup pwm --duty 40 --seconds 10 [--hz 500]
 ```
 
-Feeds the heartbeat, sets the duty at 500 Hz and compares the terminal
-with it every second (30 ms capture on GPIO 6, ±3 %). 0 % and 100 % are
+Feeds the heartbeat, sets the duty at 500 Hz (or `--hz`, 100–4000) and
+compares the terminal with it every second (30 ms or 10 periods captured
+on GPIO 6, ±3 %). Run it once at `--hz 4000` with a scope on the terminal:
+rise and fall must stay under 0.5 µs, and every check should match; if
+not, the top of the range comes down (ARCHITECTURE 5.3). 0 % and 100 % are
 checked as steady levels. Try 0, 30, 70 and 100 % into the dummy load,
 then with the pump (ARCHITECTURE 5.3).
 

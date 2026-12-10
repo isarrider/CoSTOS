@@ -57,7 +57,7 @@ Prices are estimates until a real BOM exists (cost model:
 | 1-Wire buses for DS18x20 | 🟢 2 | 🟡 1 |
 | ***Outputs*** | | |
 | PUMP1, PWM with feedback | 🟢 ≈ 6.7 V at the pump (4 V needed), from a voltage doubler (D25) | 🟢 same |
-| PWM frequency | 🟢 settable, 100–1000 Hz ([ARCHITECTURE](ARCHITECTURE.md#pwm-frequency-settable-per-output)) | 🟢 same |
+| PWM frequency | 🟢 settable, 100–4000 Hz (default 500) ([ARCHITECTURE](ARCHITECTURE.md#pwm-frequency-settable-per-output)) | 🟢 same |
 | REL1 (cut-off relay, valve, on/off load) | 🟢 yes | 🟢 yes |
 | Pumps | 🟢 solar profile; heating profile with REL1 cutting its power | 🟢 same |
 | Unfitted spare positions | PUMP2, REL2, DS2482 | PUMP2, REL2 |

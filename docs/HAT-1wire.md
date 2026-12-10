@@ -231,8 +231,8 @@ driver supply from a voltage doubler of MMBT3904/MMBT3906 transistors,
 - Per output a 3-way terminal: **PWM, GND, FB**, in the cable's order
   (brown, blue, black).
 - **Frequency settable** per output in software, default 500 Hz, checked
-  range 100–1000 Hz, limited by the edge speed through R9 into D4's
-  capacitance
+  range 100–4000 Hz (the pumps' limit; the edges through R9 into D4's
+  capacitance allow about 6.9 kHz)
   ([ARCHITECTURE](ARCHITECTURE.md#pwm-frequency-settable-per-output)).
 
 ### 4.2 Pump feedback inputs

@@ -447,29 +447,56 @@ the feedback signal can confirm the pump reacts.
 
 The frequency is a setting per PWM output (Settings → Hardware), not a
 constant. It costs nothing in software: the Pi's hardware PWM takes any
-period. The upper limit comes from the HAT's output (below): the TVS diode
-at the terminal slows the edges, so the range is **100–1000 Hz**.
+period. The range is **100–4000 Hz**, the pumps' own limit; the HAT's
+edges allow about 6.9 kHz since D25 (below).
 
 | | **Fixed 500 Hz** | **Settable per output** (chosen) |
 |---|---|---|
 | Wilo / Grundfos solar pumps | 🟢 inside every range (100–5000, 100–4000, some Wilo variants 100–1000 Hz) | 🟢 same default |
 | Pump or datasheet that asks for its nominal 1 kHz | 🟡 works, but outside the maker's nominal value | 🟢 set 1000 Hz |
 | Slow optocoupler in the signal path ([HARDWARE.md option 2](HARDWARE.md#option-2-optocoupler-module)) | 🔴 1–2 % duty error | 🟢 set 200 Hz, error halved |
-| PWM → 0–10 V converter modules, other loads (fans, valves) | 🔴 often need 1–3 kHz | 🟡 only if the module accepts ≤ 1 kHz (the HAT output's limit, below) |
+| PWM → 0–10 V converter modules, other loads (fans, valves) | 🔴 often need 1–3 kHz | 🟢 up to 4 kHz |
 | Risk of a wrong value | 🟢 none | 🟡 limited: range checked (below) |
 | Cost | — | none: one config field, already in the web UI |
 
 Rules:
 
-- **Default 500 Hz** (the RESOL uses 512 Hz). Allowed range **100–1000 Hz**:
-  it contains the default and Wilo's nominal 1 kHz, and every listed pump
-  accepts it, including the Wilo variants limited to 100–1000 Hz. Pump
-  presets can narrow it further from the maker's datasheet.
+- **Default 500 Hz** (the RESOL uses 512 Hz). Allowed range **100–4000 Hz**
+  (`costos_hal::pump::FREQ_RANGE_HZ`): the top is the Grundfos UPM3's limit.
+  Some Wilo variants only accept 100–1000 Hz, so pump presets narrow it
+  from the maker's datasheet.
+- **Higher is not better.** The pump only reads the duty; the frequency
+  carries no information. A higher one means more edges per second
+  radiated from the cable, a less exact readback (below), and a pump
+  outside its own range. The settings page says so next to the field
+  (W2):
+
+  | Frequency | When | Rating |
+  |---|---|---|
+  | **500 Hz** (default) | every solar pump listed; what the RESOL uses | 🟢 recommended |
+  | 1000 Hz | the pump's datasheet names 1 kHz as nominal (Wilo) | 🟢 |
+  | 200 Hz | a slow optocoupler in the path (HARDWARE option 2) | 🟡 |
+  | 100 Hz | the bottom; nothing needs it | 🟡 |
+  | 2000–4000 Hz | only a load that asks for it (0–10 V converter, fan); the readback is least exact there | 🟡 |
+- **The readback across the range** (`pump.rs`, `readback_config`): it
+  captures 30 ms or 10 periods, whichever is longer, and accepts periods
+  within ±5 % or ±150 µs of the median, whichever is wider, because the
+  edge timestamps carry Linux interrupt jitter (σ about 20 µs assumed).
+  Simulated, 2000 checks each:
+
+  | Jitter σ | 100–1000 Hz | 2000 Hz | 4000 Hz | Rating |
+  |---|---|---|---|---|
+  | 20 µs | 0 % failed | 0 % | 0 % | 🟢 |
+  | 40 µs | 0 % | 0.1 % | 3 % | 🟡 at 4 kHz |
+  | 60 µs | ≤ 0.25 % | 3 % | 12 % | 🔴 at 4 kHz |
+
+  A single failed check is only counted; a run of them is logged. The
+  Pi's real jitter is measured at bring-up (`costos-bringup pwm --hz`).
 - A value outside the range is **refused when the config is saved or
   loaded** (plausibility rule, 6.1), with the allowed range in the message;
   CoSTOS never runs an output at a frequency it has not checked.
-- **Why 1000 Hz at most: the edge rule** (rise/fall ≤ T/500, 2 µs at
-  1 kHz). The HAT's driver switches in ≈ 25 ns, but behind its series
+- **The board's edges: the edge rule** (rise/fall ≤ T/500, 2 µs at
+  1 kHz, 0.5 µs at 4 kHz). The HAT's driver switches in ≈ 25 ns, but behind its series
   resistor R9 sits the TVS diode D4, and a TVS diode is also a capacitor:
   about 1 nF for the SMBJ13A at 0 V, plus ≈ 0.3 nF of cable:
 
@@ -479,12 +506,12 @@ Rules:
   | Former 1-Wire Lite (SMBJ6.0A) | 100 Ω | ≈ 4.15 nF | ≈ 0.9 µs | ≈ 2.2 kHz |
   | Former normal build | 470 Ω | ≈ 1.3 nF | ≈ 1.3 µs | ≈ 1.5 kHz |
 
-  1000 Hz kept the earlier builds inside the rule with margin. Since D25
-  the HAT could go up to the pumps' own limit (Grundfos 4000 Hz); the
-  range stays at 1000 Hz until bring-up has measured the real edges.
-  (An earlier version allowed 4 kHz, counting only the cable; the TVS
-  capacitance of the 1-Wire Lite made that too fast.) Measured at bring-up ([HAT-development 6](HAT-development.md#6-bring-up-plan-rev-a)). A higher limit would need a
-  TVS with less capacitance.
+  The earlier builds were held to 1000 Hz. Since D25 (one build) the edges
+  allow about 6.9 kHz, so the range went back to the pumps' own limit,
+  4000 Hz (2026-12-10), with 0.3 µs against the 0.5 µs the rule asks at
+  4 kHz. Measured at bring-up with `costos-bringup pwm --hz 4000` and a
+  scope ([HAT-development 6](HAT-development.md#6-bring-up-plan-rev-a));
+  if the real edges are slower, the top comes down again.
 - The frequency only sets the period; the duty cycle (the speed) is
   unaffected, so a change takes effect at once without a pump stop. The
   watchdog gating and the "no signal = stop" behaviour do not depend on it.
@@ -2231,7 +2258,12 @@ the two don't collide (older commit messages still use the old names).
 | SW10 | Recalibrate the yield model and rerun 8.2 | Give `tools/sim/yield_sim.py` the same calibration as `costos-sim` (collector sensor 8 K low, coil surroundings 7 K colder than S2, 90 % of the data sheet), check it against the recording's monthly store balance, rerun the ΔTset, minimum-speed and other sweeps and redraw the charts. The rankings may move towards a lower ΔTset and a higher minimum speed (8.4) | — | 1 session | 🟡 |
 | D1 | ~~`AGENTS.md` / `GEMINI.md`~~ | **Done**: both point AI tools to CONTRIBUTING.md | — | — | 🟢 |
 | W1 | ~~Users and login~~ | **Done** (2026-12-08): 7.5 "Implemented" | — | — | 🟢 |
-| W2 | Installation settings in the web interface | A new "installation" section of the settings document for the production options of today: VictoriaMetrics (address, buffer, clock wait; the token in a separate secrets file, never in a revision), history days, the web address, the 1-Wire map, PWM frequency. **The 1-Wire map** moves from `hat.json` into the settings, keyed by ROM ID: the page lists every sensor found with its live value and the clone check, explained in a short box that links Chris Petrich's survey (<https://github.com/cpetrich/counterfeit_DS18B20>) so people can read what "clone" and the family mean; an unassigned one ("28-… now 54.3 °C") can be given a slot, so swapping a dead probe is: fit the new one, assign it. Mockup (2026-12-10, a design canvas outside the repo): desktop table (slot, ROM ID, value, verdict chip, offset, change), a "found, not assigned" card, the draft bar, the review dialog, the phone list. A probe's calibration offset is stored with its ROM ID, not with the slot, so a new probe never inherits the old one's correction. The health check (`costos-bringup health`) then reads the web address from the settings. The bring-up flags (simulator, shadowing through vbus2influx, watchdog test) stay flags (section 1). Pages built from the document with draft → review → apply (M1). What can't switch at a cycle boundary (backend, addresses) says "after a restart", and costosd restarts itself | — | 2–3 sessions | 🔴 |
+| W2 | Installation settings in the web interface | A new "installation" section of the settings document for the production options of today: VictoriaMetrics (address, buffer, clock wait; the token in a separate secrets file, never in a revision), history days, the web address, the 1-Wire map, PWM frequency. **The PWM
+frequency field** (100–4000 Hz, default 500) carries a note: "Higher is not
+better. The pump only reads the duty. 500 Hz suits every listed solar pump
+(the RESOL uses 512 Hz); choose 1000 Hz only if the pump's datasheet names
+it as nominal, and more only for a load that asks for it." with the
+frequency table from 5.3 behind a "Which frequency?" link. **The 1-Wire map** moves from `hat.json` into the settings, keyed by ROM ID: the page lists every sensor found with its live value and the clone check, explained in a short box that links Chris Petrich's survey (<https://github.com/cpetrich/counterfeit_DS18B20>) so people can read what "clone" and the family mean; an unassigned one ("28-… now 54.3 °C") can be given a slot, so swapping a dead probe is: fit the new one, assign it. Mockup (2026-12-10, a design canvas outside the repo): desktop table (slot, ROM ID, value, verdict chip, offset, change), a "found, not assigned" card, the draft bar, the review dialog, the phone list. A probe's calibration offset is stored with its ROM ID, not with the slot, so a new probe never inherits the old one's correction. The health check (`costos-bringup health`) then reads the web address from the settings. The bring-up flags (simulator, shadowing through vbus2influx, watchdog test) stay flags (section 1). Pages built from the document with draft → review → apply (M1). What can't switch at a cycle boundary (backend, addresses) says "after a restart", and costosd restarts itself | — | 2–3 sessions | 🔴 |
 | W3 | Actions in the web interface | Acknowledge alarms, "the clock is correct" (today `clock-set`), restore a revision | — | 1 session | 🔴 |
 | W4 | Remove the production options | `--metrics*`, `--no-clock-wait`, `--history`, `--web`, `--onewire`, `--pwm-hz`, `--acknowledge-alarms`, the settings commands; `--hat` becomes the default (no flag); the bring-up flags stay (section 1) | — | 1 session | 🔴 |
 | M1 | ~~Live settings in `costosd`~~ | **Done** (2026-12-08): a new revision takes effect at the next cycle boundary without a restart, logged with its field-by-field diff; draft → review → apply, author and based-on revision in every revision, stale changes refused (7.3); the commands of 6.3 "Settings by hand" until the web interface. Tested with a running daemon changed by a second process. Open: the web pages (milestone 5); hardware settings switching outputs off while applied, once the document has any | — | — | 🟢 |

@@ -267,7 +267,7 @@ microsecond (a saturated transistor needs that long to switch off).
 Because Q7 sits behind R9, that current is limited by R9 to the same
 ≈ 50 mA (1-Wire Lite) / ≈ 25 mA (normal) a shorted cable causes, which the design
 already takes; at 1000 Hz it is a few µs per period and no heat to speak
-of.
+of (at 4000 Hz four times that, still well under a milliwatt in R9).
 
 **Fail behaviour, part by part:**
 
@@ -288,7 +288,9 @@ checked with the BOM.
 
 **4 kHz is not possible with H2 or H3 either:** the edge rule needs ≤ 0.5 µs at
 4 kHz; R4 would have to be ≈ 300 Ω (≈ 40 mA and 0.5 W at 12 V). No listed
-pump needs more than 1 kHz, so the range stays 100–1000 Hz.
+pump needs more than 1 kHz, so the range stayed 100–1000 Hz. (H3 discharges
+actively, and since D25 R9 is 100 Ω: about 6.9 kHz, so the range is
+100–4000 Hz again, ARCHITECTURE 5.3.)
 
 **Test on the rev A prototype, not on a stripboard.** The first assembled
 order (rev A) is a prototype anyway (bring-up plan, section 6). It carries
@@ -298,7 +300,7 @@ keeps one chain and no jumpers):
 
 1. Both chains on the same board, switched by jumper, measured with the
    same pump and cable: high level at J2 and at the pump (3 mA and with
-   the pump's maximum current), rise and fall time at 1000 Hz.
+   the pump's maximum current), rise and fall time at 1000 and 4000 Hz.
 2. Watchdog: with H3, the output must go to 0 V within ≈ 5–14 s after
    the heartbeat stops, measured at J2 and seen by the output readback.
 3. Fail behaviour by hand: lift R33, R35, R37 one at a time (output
@@ -738,7 +740,8 @@ RevB Pi configuration: [bring-up.md](bring-up.md).
    USB drive copying): it must stay at or above 4.75 V. Measure the PWM
    high level at J2 (pump connected, 100 % duty), idle and under load:
    it must stay above 5 V. Measure the rise and fall times at J2 at
-   1000 Hz (simulated ≈ 0.1 µs; must be ≤ 2 µs) and note how far they
+   4000 Hz with `costos-bringup pwm --hz 4000` (simulated ≈ 0.1 µs; must
+   be ≤ 0.5 µs, the top of the 100–4000 Hz range) and note how far they
    would allow the frequency range to go (ARCHITECTURE 5.3). Check that
    the Pi reports no under-voltage (`vcgencmd get_throttled` returns
    `0x0`). Then the comparison: remove R26 (the doubler's 0 Ω output
@@ -1045,7 +1048,7 @@ chain is H3 with the corrected Q7 drive (section 2), R9 = 100 Ω.
 | Other cases | Result |
 |---|---|
 | PWM low | 🟢 0.02 V (Q7 pulls the terminal down) |
-| Rise / fall time at the terminal | 🟢 about 0.07 / 0.13 µs: far below the 2 µs the 1000 Hz limit needs |
+| Rise / fall time at the terminal | 🟢 about 0.07 / 0.13 µs: far below the 2 µs at 1000 Hz and the 0.5 µs at 4000 Hz the edge rule needs |
 | Short circuit at the terminal, PWM 100 %, 5.25 V | 🟢 +V_DRV drops to 5.1 V; R9 takes 0.24 W (½ W part), Q6 10 mW, the Pi supplies 107 mA. Nothing overheats |
 | Oscillator dead (a transistor open) | 🟢 +V_DRV ≈ 3.8 V, pump terminal 3.66 V: a solar pump stops or runs weakly; the readback (R31 12 kΩ / R32 8.2 kΩ) sees only 1.5 V and reports "output low while commanded" → alarm |
 | Start-up, supply ramp 1 µs / 1 ms / 50 ms / 500 ms | 🟢 oscillates every time, +V_DRV 6.97 V (a two-transistor oscillator can lock up on a slow ramp; checked again at bring-up) |
