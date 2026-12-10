@@ -619,6 +619,40 @@ passes; a restart of CoSTOS tests again at once):
 | "… switch-off time of N s, outside 3–20 s" | it works, a part drifts | have the board checked (R49/R50, C18) | 🟡 |
 | "… not tested for 3 d" | the nightly test found no quiet 10 minutes | nothing wrong yet; a restart tests at once | 🟡 |
 
+### 6.5 After a power cut
+
+What happens when the power goes and comes back (the Pi on its USB-C
+supply, the pump on its own mains plug, usually the same circuit):
+
+| Time | What happens | Pump | Rating |
+|---|---|---|---|
+| Power gone | Pi and HAT off; the pump too if it is on the same circuit | stopped (no power, or no signal: PWM2 = stop) | 🟢 |
+| Power back, 0 s | The pump has mains again, the HAT is unpowered or its watchdog off: the PWM line at 0 V | **stays stopped** (no signal) | 🟢 |
+| ≈ 30 s | DietPi has booted, Docker starts the container (`--restart unless-stopped`; without it CoSTOS stays off) | stopped | 🟢 |
+| + 1 s | costosd: PWM to 0 %, settings, `counters.json`, `alarms.json` (a latched pump inhibit stays), the readers start | stopped | 🟢 |
+| + 10–20 s | the watchdog self-test (6.4) | stopped | 🟢 |
+| ≈ 1 min after the power came back | the control runs: the pump starts when ΔT ≥ 5 K and the collector is below its emergency limit; a collector that got very hot meanwhile keeps the pump off until it has cooled (no steam pumped) | as the control says | 🟢 |
+| seconds to minutes later | NTP syncs; until then the metrics are held and then sent with the right times (6.1) | — | 🟢 |
+
+**What a power cut loses and keeps:**
+
+| | After a power cut | Why | Rating |
+|---|---|---|---|
+| Settings, revisions, users, `hat.json` | kept | written atomically when they change (temporary file, fsync, rename) | 🟢 |
+| Latched alarms and the pump inhibit | kept | written at every change | 🟢 |
+| Counters (heat, pump hours, starts, energy) | **up to the last 10 minutes lost** | saved every 10 minutes and at a clean stop | 🟡 a few Wh |
+| Metrics of the minutes without power | a gap in Grafana | nothing ran | 🟢 expected |
+| Unsent metrics (only if VictoriaMetrics was unreachable at that moment) | **lost** | kept in memory, written to disk only at a clean stop (decided M3: no SD writes all through an outage for a rare case) | 🟡 |
+| The web page's history (`/history`) | **empty again** | kept in memory only; the same after every restart or update; VictoriaMetrics / Grafana keep the long-term history | 🟡 |
+| Web logins | log in again | sessions live in memory | 🟢 |
+| The SD card | normally fine | ext4's journal; CoSTOS writes rarely and atomically; DietPi keeps `/var/log` in RAM. A good card (A1/A2, from a known maker) matters more than anything here | 🟡 a cheap card can still corrupt |
+
+**Nothing to do afterwards.** Check if you like: `docker ps` shows the
+container up for a minute, the web page has no red banner. A UPS for the
+Pi is not needed (the pump can't run without power anyway). A planned
+"started after an unclean stop or a power cut" mail (ARCHITECTURE 6.7) is not built
+yet.
+
 ## 7. Why root, and how it could run without
 
 **What the HAT needs from Linux, and who may use it** (Raspberry Pi OS

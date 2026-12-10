@@ -1120,8 +1120,10 @@ supply).
     power cut, but writes the SD card all through every outage for a rare
     case; a power cut takes the Pi down anyway. A crash loses at most the
     memory queue.
-- **Clock** (`costosd` `clock.rs`): a Raspberry Pi has no RTC and boots
-  with the time saved at the last shutdown until NTP syncs. While the
+- **Clock** (`costosd` `clock.rs`): a Pi 4 has no RTC, and a Pi 5's
+  keeps time through a power cut only with its optional battery; either
+  boots with the time saved at the last shutdown (or a wrong RTC time)
+  until NTP syncs. What a power cut does as a whole: bring-up 6.5. While the
   kernel reports the clock unsynchronized (`adjtimex`, read-only: the
   `STA_UNSYNC` flag every NTP daemon clears, chrony, systemd-timesyncd,
   ntpd alike; also in a container, which shares the host's kernel),
