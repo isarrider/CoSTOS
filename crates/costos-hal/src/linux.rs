@@ -106,7 +106,8 @@ pub fn open(cfg: &LinuxConfig) -> io::Result<HatLines> {
         heartbeat: out(pins::WD_HB)?,
         wd_readback: Box::new(GpioIn::open(pins::WD_RB)?),
         pwm: Box::new(SysfsPwm::open(&cfg.pwm_chip, cfg.pwm_channel)?),
-        pwm_readback: Box::new(GpioEdges::open(pins::RB1)?),
+        // D33: inverted at the pin (low = terminal high).
+        pwm_readback: Box::new(GpioEdges::open_inverted(pins::RB1)?),
         relay: out(pins::REL1)?,
         onewire: Box::new(SysfsOneWire::new(&cfg.w1_devices)),
     })
@@ -204,15 +205,29 @@ struct GpioEdges {
 
 impl GpioEdges {
     fn open(gpio: u32) -> io::Result<Self> {
+        Self::open_with(gpio, false)
+    }
+
+    /// An input whose pin is low when the signal is high: the kernel
+    /// inverts the level and the edges (`active_low`), so the decoding
+    /// sees the signal itself. D33's PWM readback (Q21 pulls GPIO 6 low
+    /// while the terminal is above about 2.1 V).
+    fn open_inverted(gpio: u32) -> io::Result<Self> {
+        Self::open_with(gpio, true)
+    }
+
+    fn open_with(gpio: u32, inverted: bool) -> io::Result<Self> {
         let line = find(gpio)?;
-        let req = Request::builder()
-            .with_found_line(&line)
+        let mut b = Request::builder();
+        b.with_found_line(&line)
             .with_consumer(CONSUMER)
             .as_input()
             .with_edge_detection(EdgeDetection::BothEdges)
-            .with_event_clock(EventClock::Monotonic)
-            .request()
-            .map_err(|e| gpio_err(gpio, e))?;
+            .with_event_clock(EventClock::Monotonic);
+        if inverted {
+            b.as_active_low();
+        }
+        let req = b.request().map_err(|e| gpio_err(gpio, e))?;
         Ok(Self {
             req,
             offset: line.info.offset,
