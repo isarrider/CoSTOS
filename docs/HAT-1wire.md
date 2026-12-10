@@ -155,7 +155,7 @@ driver supply from a voltage doubler of MMBT3904/MMBT3906 transistors,
 - **The driver is a transistor chain (H3, D22)**, from basic parts only:
 
   ```
-              +V_DRV (≈ 7 V from the voltage doubler, D25)
+              +V_DRV_WD (≈ 7 V from the voltage doubler, D25, switched by the watchdog, D33)
                 │
               ┌─┴── R36 2.2 kΩ
               ├──┤ Q6 MMBT3906 PNP "to the supply" ──► R9 ──┬───────► J2 PWM
@@ -163,7 +163,7 @@ driver supply from a voltage doubler of MMBT3904/MMBT3906 transistors,
               │                                            ├──┤ Q7 MMBT3904 "pull-down"
              R35 2.7 kΩ                                    │     base from Q4's collector via R37 47 kΩ
               │                                            ├── R38 10 kΩ to GND
- PWM1 ─R33 10 kΩ─► Q4 MMBT3904  "PWM switch"               └── R31/R32 readback → GPIO 6
+ PWM1 ─R33 10 kΩ─► Q4 MMBT3904  "PWM switch"               └── R31/R32 → Q21 readback → GPIO 6
  WD_OK ──────────► Q5 AO3400A   "watchdog switch"
               │
              GND
@@ -201,14 +201,18 @@ driver supply from a voltage doubler of MMBT3904/MMBT3906 transistors,
 
   D4 only conducts far above the ≈ 7 V supply. Its capacitance (≈ 1 nF)
   together with R9 sets the edge speed (frequency, below).
-- **Output readback** (any driver chain): a divider from the PWM terminal
-  (behind R9) to a GPIO lets CoSTOS see what really leaves the board.
-  PUMP1 on GPIO 6 (pin 31), PUMP2 on GPIO 26 (pin 37, unfitted with
-  PUMP2). R31 12 kΩ and R32 8.2 kΩ to GND: ≈ 2.7 V at the GPIO when the
-  terminal is high (≈ 3.2 V at most, with a strong supply and no pump),
-  ≈ 0.33 mA load. If the doubler fails, the terminal only reaches about
-  3.7 V, the GPIO sees ≈ 1.5 V and reads it as low: the output check
-  raises an alarm.
+- **Output readback with a threshold** (D33): the PWM terminal (behind
+  R9) drives the base of Q21 (MMBT3904) through R31 22 kΩ, with R32
+  10 kΩ to GND; above about 2.1 V (0.65 V × 32/10) Q21 pulls the GPIO
+  low against R60 10 kΩ to 3.3 V. CoSTOS reads the line **active low**,
+  so it sees the terminal itself. PUMP1 on GPIO 6 (pin 31), PUMP2 on
+  GPIO 26 (pin 37, unfitted with PUMP2). Load on the terminal ≈ 0.3 mA.
+  Why a threshold instead of the earlier divider (12 kΩ / 8.2 kΩ): a
+  shorted Q6 leaves the terminal at 4.3 V and an open R36 at 2.2 V while
+  0 % is commanded, which the divider turned into 1.7 / 0.9 V at the
+  GPIO, levels the Pi may read either way; now both read as a sure high
+  and trip CoSTOS (HAT-development 10). A dead doubler (≈ 3.6 V at the
+  terminal) now reads as high: the "no circulation" alarm finds it.
 
   CoSTOS uses it twice (ARCHITECTURE 6.2, "PWM output check"):
   continuously, the line must be low when 0 % is commanded and its duty
@@ -223,8 +227,11 @@ driver supply from a voltage doubler of MMBT3904/MMBT3906 transistors,
   cable it dissipates ≈ 0.25 W for as long as
   the short lasts, more than an 0805 resistor takes.
 
-- **Watchdog gating:** the watchdog switch Q5 sits in series with the PWM
-  switch Q4, so a stopped watchdog also forces the output to 0 %. With a solar (PWM2)
+- **Watchdog gating, twice** (D24, D33): the watchdog switch Q5 sits in
+  series with the PWM switch Q4, and **Q19 switches the driver's supply**
+  (+V_DRV → +V_DRV_WD, gate pulled up by R58 100 kΩ, pulled down by Q20
+  AO3400A on WD_OK through R59 1 kΩ). A stopped watchdog forces the
+  output to 0 %, even with a shorted Q4 or Q6. With a solar (PWM2)
   pump that means "stop", in addition to the relay cutting its mains.
   (For heating-profile pumps 0 % means full speed; there the relay is
   what stops them. The documentation for the outputs must say so.)
@@ -686,8 +693,9 @@ eight times higher for these parts.)
 | 100 mA polyfuse | 1 | ≈ $0.03 | 0.03 | estimate |
 | AO3400A, 1N4148W | 2 | ≈ $0.02 | 0.03 | estimate |
 | Relay supply switch: AO3401A, AO3400A (D23) | 2 | ≈ $0.02 | 0.03 | estimate |
-| **Total, with ⅓ of an AISLER PCB set** | | | **≈ 12.95** | |
-| Total without PCB (the parts JLCPCB fits) | | | ≈ 6.50 | |
+| Driver supply switch and threshold readback: AO3401A, AO3400A, MMBT3904, 3 resistors (D33; R31/R32 change values) | 6 | ≈ $0.05 | 0.05 | estimate |
+| **Total, with ⅓ of an AISLER PCB set** | | | **≈ 13.00** | |
+| Total without PCB (the parts JLCPCB fits) | | | ≈ 6.55 | |
 
 The MAX31865 is by far the most expensive part. The
 terminal brand is a choice still to make: Kefa KF350 is the cheap common
@@ -784,10 +792,11 @@ the result; the decision number in brackets leads to the reason.
 The HAT may stop working; it must never leave the pump running against
 the controller's will or damage the Pi:
 
-1. **Every fault ends in "pump stopped"** (the aim; simulated part by
-   part in [HAT-development 10](HAT-development.md#10-single-faults-on-the-board-simulated-2026-12-10):
-   true for all but three single faults today, Q4 short, Q6 short and
-   R36 open, with proposals P1–P3 to close them). The PWM line keeps its
+1. **Every fault ends in "pump stopped"** (simulated part by part in
+   [HAT-development 10](HAT-development.md#10-single-faults-on-the-board-simulated-2026-12-10)):
+   with D33 on the board and CoSTOS's trip, every single fault in the
+   pump path ends in "stop" or "can't run"; without D33 three don't
+   (Q4 short, Q6 short, R36 open). The PWM line keeps its
    pull-down and the watchdog switch in the driver chain (4.1, 4.6). For
    **solar-profile pumps** (Wilo PWM2, Grundfos profile C) no signal or a
    low signal means stop. **Heating-profile pumps** run at full speed
@@ -853,6 +862,6 @@ Regenerate with `python3 tools/hw/pwm_chain_svg.py > docs/img/hat-pwm-chain.svg`
    cable.
 8. **LED D12** with R22 (2.2 kΩ) sits right at the driver output and shows
    what really leaves the board: off = stop, brighter = faster. The
-   readback (R31/R32 to GPIO 6) lets CoSTOS check the same thing.
+   readback (R31/R32 into Q21, GPIO 6, active low) lets CoSTOS check the same thing.
 
 Four transistors, all basic parts, and two protection parts.

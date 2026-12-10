@@ -60,6 +60,7 @@ Section numbers in the decisions (4.1, 11.1, …) refer to
 | D30 | Third self-test reference on the comparator-ramp board (Gemini, 4.2)? | **Yes: 1.50 kΩ** (R112A 1 kΩ in series with R112B ∥ R112C, all three C110774 from the 0.1 % reel already used for R102/R103), switched to AGND by one more AO3400A like Q2/Q3, gate from a free GPIO (onewire edition) or a free 74HC138 output (all_pt1000), strictly one-hot with the sensor and the other references. Reason: the LM393's output low voltage moves the reading by several K and can only be fitted with three references; two give up to about 2.6 K over the 1 % ramp-network tolerances, three give 0.03 K against Gemini's ngspice netlist and 0.00 K over all corners (`costos-pt1000`). About €0.20 per board, no new part number, no fee. Section 4.2 |
 | D31 | Keep the 8-channel (all_pt1000) edition for the reference installation? | **No: the onewire edition only** (2 Dec 2026, owner). S1 stays Pt1000 on the existing roof cable (DS18B20 stops at 125 °C, the collector stagnates far above). **S2–S10 become DS18B20** on the two 1-Wire buses, mounted next to the BX's Pt1000s, which stay connected: during shadow mode CoSTOS reads its own sensors beside the BX, and at the switch the BX remains the fallback with only the pump PWM and the S1 cable on the changeover switch (ARCHITECTURE 9). **S4/S5 need silicone-cable probes** (PVC is good to about 100 °C, S4 reached 102 °C in the recording); **genuine chips** (Analog Devices) at least for S2–S5, which the control uses (the cheap packs are often clones), always 3-wire (never parasite power), each sensor calibrated once (ARCHITECTURE 10.2, SW4/SW11). Sensor cost ≈ €35–50. Gains: one board to order, check and bring up; the analog front end only has to work for S1; DS18B20 noise far below the ramp circuit's. Losses: 7 new sensors to fit; ±2 K above 85 °C uncalibrated; the all_pt1000 design (kept on its branch, documented, not ordered) for others who want to reuse their Pt1000 sensors. **Supersedes D26's "the reference installation keeps its eight Pt1000 sensors"**; D26's discrete front end stays, for S1. Bus plan: section 4.3 |
 | D32 | RoHS and CE? | **Both boards RoHS-compliant (lead-free)**, a requirement of every order (10 Dec 2026, owner): lead-free HASL or ENIG (at JLCPCB not the default "HASL", which is tin-lead), lead-free solder only, the RoHS variant of every part (`+` for Maxim, `#PBF` for Analog Devices/Linear), checked in a BOM column before ordering. No mains voltage on the boards, so the Low Voltage Directive doesn't apply. CE marking only when boards are passed on, not for one's own installation ([HAT-1wire.md 8.3](HAT-1wire.md#83-rohs-reach-and-ce-d32-both-boards)) |
+| D33 | Close the three single faults that start or run the pump against CoSTOS (10)? | **Yes** (10 Dec 2026, owner): **the driver supply switched by the watchdog** (Q19 AO3401A between +V_DRV and Q6/R36 = +V_DRV_WD, gate pulled up by R58 100 kΩ, pulled down by Q20 AO3400A on WD_OK through R59 1 kΩ) and **a readback with a threshold** (Q21 MMBT3904, base from the terminal through R31 22 kΩ with R32 10 kΩ to GND, ≈ 2.1 V; collector pulls GPIO 6 low against R60 10 kΩ; read active low). With the software trip (P1, built) every single fault of the pump path ends in "stop" or "can't run" (simulated, 10). ≈ €0.05, 7 basic parts | 10, 4.1 |
 
 ## 2. Pump driver chain: alternatives (D22)
 
@@ -1174,25 +1175,47 @@ behind it.
 
 | # | Change | Fixes | Cost | Rating |
 |---|---|---|---|---|
-| **P1** | **Software trip:** a readback that is high while 0 % is commanded, or never matches for 10 s, or the "night circulation" alarm, makes CoSTOS stop the heartbeat for good (latched alarm, banner; a restart or an acknowledgement tests again). A failed watchdog self-test does the same, which ARCHITECTURE 6.2 already promises but the code does not do yet | Q4 short (🔴 → 🟡); the precondition for P2 | none, software (½ session) | 🟢 |
-| **P2 (D33)** | **The driver's supply switched by the watchdog**, like the relay supply (4.5): a P-MOSFET (AO3401A) between +V_DRV and Q6/R36, its gate pulled up by 100 kΩ and down by an N-MOSFET (AO3400A) on WD_OK through 1 kΩ. Simulated with `--gated`: Q6 short and R36 open now end in "stop" once the watchdog is off; Q5 short becomes 🟢 (two layers); none of the four new parts adds a 🔴 (Q19/Q20 open, R58 short: pump can't run, found) | Q6 short, R36 open (with P1 and a detection) | ≈ €0.05, 4 basic parts | 🟢 |
-| **P3** | **A readback with a threshold:** an NPN (base from the terminal through a divider, ≈ 2 V threshold) pulling GPIO 6 low against a pull-up, instead of the R31/R32 divider, so every level above about 2 V reads as a sure high. Then Q6 short (4.3 V) and R36 open (2.2 V) are found at 0 % | detection for P1 | ≈ €0.03, 1 transistor, 2 resistors; the software inverts the line | 🟡 to simulate first |
+| **P1** ✔ built | **Software trip:** a readback that is high while 0 % is commanded (5 s), or never matches while the watchdog is on (10 s), or a failed watchdog test makes CoSTOS stop the heartbeat for good (alarm, banner, metric `pwm_trip`; a restart tests again). Not on the "night circulation" alarm after all: gravity circulation through a weak check valve looks the same, and the pump inhibit already covers the alarms that need it; with P3 the readback sees Q6 and R36 directly | Q4 short (🔴 → 🟡); the precondition for P2 | none, software | 🟢 |
+| **P2 (D33)** ✔ adopted | **The driver's supply switched by the watchdog**, like the relay supply (4.5): a P-MOSFET (AO3401A) between +V_DRV and Q6/R36, its gate pulled up by 100 kΩ and down by an N-MOSFET (AO3400A) on WD_OK through 1 kΩ. Simulated with `--gated`: Q6 short and R36 open now end in "stop" once the watchdog is off; Q5 short becomes 🟢 (two layers); none of the four new parts adds a 🔴 (Q19/Q20 open, R58 short: pump can't run, found) | Q6 short, R36 open (with P1 and a detection) | ≈ €0.05, 4 basic parts | 🟢 |
+| **P3 (D33)** ✔ adopted | **A readback with a threshold:** an NPN (base from the terminal through a divider, ≈ 2 V threshold) pulling GPIO 6 low against a pull-up, instead of the R31/R32 divider, so every level above about 2 V reads as a sure high. Then Q6 short (4.3 V) and R36 open (2.2 V) are found at 0 % | detection for P1 | ≈ €0.03, 1 transistor, 2 resistors (R31/R32 stay, with new values); the software reads the line active low (done) | 🟢 simulated (10.3) |
 | — | REL1 with an SSR in the pump's mains (exists, optional) | everything: a second, independent stop | ≈ €15 (SSR) | 🟢 for installations that want it; the reference installation doesn't use REL1 |
 
-**Decision (owner, 2026-12-10): noted, not built.** A pump that keeps
-running is not the worry; an unwanted *start* is. The three 🔴 faults
-are exactly that, too: a shorted Q4 or Q6, or an open R36, put the
-signal on as soon as the board has power (and the watchdog is on, for
-Q4), so after a power cut on a sunny day the pump would also start into
-a hot collector, which the collector emergency stop (130 °C) can then no
-longer prevent. To be reconsidered with the next board revision.
+**Decision (owner, 2026-12-10): all three, after a first "noted only".**
+The three 🔴 faults are also unwanted *starts*: a shorted Q4 or Q6, or an
+open R36, put the signal on as soon as the board has power (and the
+watchdog is on, for Q4), so after a power cut on a sunny day the pump
+would start into a hot collector, which the collector emergency stop
+(130 °C) could not prevent. **P1 is built** (`costosd` `hat.rs`, "the
+trip"); **P2 and P3 are D33** (section 1, schematic block 7 in
+`docs/img/hat-sch-pwm.svg`).
+
+### 10.3 With D33 and the trip, simulated
+
+`python3 tools/sim/faults.py --md --gated --threshold`: the same faults
+plus the seven new parts. Only what differs from 10.1:
+
+| Part | Fault | Pump sees: run / 0 % / watchdog off | Readback | Today (10.1) | With D33 and the trip |
+|---|---|---|---|---|---|
+| Q4 | short | full / full / stop | found at 0 % | 🔴 | 🟡 the trip stops it within 5 s, then the watchdog |
+| Q6 | short | full / full / stop | found at 0 % (now a sure high) | 🔴 | 🟡 the trip, then Q19 cuts the supply |
+| R36 | open | unsure / unsure / stop | found at 0 % | 🔴 | 🟡 as Q6 |
+| Q5 | short | follows / stop / stop | — | 🟡 one layer | 🟢 Q19 is the second layer |
+| The doubler's oscillator parts, R35 short | — | unsure (3.6 V) / stop / stop | not seen: 3.6 V reads as high now | 🟡 | 🟡 the "no circulation" alarm sees it |
+| R31 short (the new base resistor) | — | unsure / stop / stop | not seen | 🟢 (as divider) | 🟡 loads the terminal like a weak driver |
+| Q19, Q20 open; R58 short | — | stop / stop / stop | found | — | 🟡 pump can't run |
+| Q19, Q20 short; R58, R59 open or short; Q21, R60 | — | follows / stop / stop | — | — | 🟢 |
+
+**No 🔴 left.** The readback keeps its timing: at 4 kHz it measured
+40.4 % for 40.3 % at the terminal (Q21's storage time is a few hundred
+ns). What D33 costs on the board: seven basic parts, ≈ €0.05, room
+beside the driver chain; the KiCad project still needs them (rev B).
 
 With P1 + P2 + P3 every single fault in the pump path ends in "stop" or
 "can't run". Until then: the "night circulation" alarm is the backstop for
 Q6 and R36, and the pump would run against
 the store (night cooling), not dangerously.
 
-### 10.3 The other blocks (by analysis, not simulated)
+### 10.4 The other blocks (by analysis, not simulated)
 
 | Block | Fault | What happens | CoSTOS sees it | Rating |
 |---|---|---|---|---|

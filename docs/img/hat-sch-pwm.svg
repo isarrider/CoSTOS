@@ -1,8 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="800" viewBox="0 0 1500 800" font-family="Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="950" viewBox="0 0 1500 950" font-family="Helvetica, Arial, sans-serif">
 <title>CoSTOS HAT rev A: watchdog, PWM pump output, feedback and readback</title>
-<desc>Capacitor watchdog: a heartbeat charge pump keeps WD_OK charged; the PWM pump output as a transistor chain: two NPN switches in series (PWM and watchdog) drive a PNP to the supply, an NPN pulls the terminal low; series resistor and TVS; pump feedback inputs with pull-up and RC filter; output readback divider.</desc>
+<desc>Capacitor watchdog: a heartbeat charge pump keeps WD_OK charged; the PWM pump output as a transistor chain: two NPN switches in series (PWM and watchdog) drive a PNP to the supply, an NPN pulls the terminal low; series resistor and TVS; the driver supply switched by the watchdog and a threshold readback (D33); pump feedback inputs with pull-up and RC filter.</desc>
 <style>.w{stroke:#222;stroke-width:2;fill:none}.b{stroke:#222;stroke-width:2;fill:white}.r{font-size:12px;font-weight:bold;fill:#222}.v{font-size:11px;fill:#444}.pn{font-size:11px;fill:#222}.num{font-size:10px;fill:#c62828}.n{font-size:11px;fill:#555;font-style:italic}.h{font-size:16px;font-weight:bold;fill:#222}</style>
-<rect width="1500" height="800" fill="white"/>
+<rect width="1500" height="950" fill="white"/>
 <text x="20" y="30" class="h" text-anchor="start">4 · Hardware watchdog (capacitor watchdog, D24)</text>
 <polygon points="130,150 122,141 51,141 51,159 122,159" style="fill:#e3f2fd;stroke:#1565c0;stroke-width:1.5"/>
 <text x="86.5" y="154" class="pn" text-anchor="middle" style="font-weight:bold;fill:#1565c0">HEARTBEAT</text>
@@ -100,7 +100,7 @@
 <text x="640" y="30" class="h" text-anchor="start">5 · PWM pump output PUMP1 (transistor chain H3, D22)</text>
 <path class="w" d="M860 70 L1020 70"/>
 <path d="M940 70 V58 M928 58 H952" style="stroke:#222;stroke-width:2.5;fill:none"/>
-<text x="940" y="48" class="r" text-anchor="middle" style="fill:#222">+V_DRV</text>
+<text x="940" y="48" class="r" text-anchor="middle" style="fill:#222">+V_DRV_WD</text>
 <circle cx="940" cy="70" r="3.5" fill="#222"/>
 <g transform="translate(860 70) rotate(90)"><path class="w" d="M0 0 H12"/><path class="w" d="M48 0 H60"/><rect class="b" x="12" y="-7" width="36" height="14"/></g>
 <text x="844.0" y="98.0" class="r" text-anchor="end">R36</text>
@@ -208,14 +208,16 @@
 <text x="1180" y="165" class="n" text-anchor="start">and Q7 pulls the terminal actively to 0 V = stop.</text>
 <text x="1180" y="180" class="n" text-anchor="start">R7 holds PWM1 low while the Pi boots. R9 limits a shorted</text>
 <text x="1180" y="195" class="n" text-anchor="start">cable and the brief Q6/Q7 overlap when switching.</text>
-<text x="1180" y="210" class="n" text-anchor="start">+V_DRV ≈ 7 V from the voltage doubler (D25).</text>
-<text x="1180" y="225" class="n" text-anchor="start">D12 shows what leaves the board: off = stop, brighter = faster.</text>
-<text x="1180" y="240" class="n" text-anchor="start">Terminal order = cable colours brown, blue, black.</text>
-<text x="1180" y="255" class="n" text-anchor="start">PUMP2 (n.f.): the same chain, Q8–Q11, R39–R44, R10, R24,</text>
-<text x="1180" y="270" class="n" text-anchor="start">D5, D14, J3, from PWM2 = GPIO19 (pin 35).</text>
-<text x="1180" y="285" class="n" text-anchor="start">Prototype rev A only: the AND gate + TC4427 chain (U4, U6,</text>
-<text x="1180" y="300" class="n" text-anchor="start">C7, C8) as a jumper-selected fallback (4.1); not on the</text>
-<text x="1180" y="315" class="n" text-anchor="start">released board.</text>
+<text x="1180" y="210" class="n" text-anchor="start">+V_DRV_WD: the doubler's ≈ 7 V (D25), switched by the</text>
+<text x="1180" y="225" class="n" text-anchor="start">watchdog through Q19 (D33, block 7): with the watchdog off</text>
+<text x="1180" y="240" class="n" text-anchor="start">even a shorted Q6 can't drive the pump.</text>
+<text x="1180" y="255" class="n" text-anchor="start">D12 shows what leaves the board: off = stop, brighter = faster.</text>
+<text x="1180" y="270" class="n" text-anchor="start">Terminal order = cable colours brown, blue, black.</text>
+<text x="1180" y="285" class="n" text-anchor="start">PUMP2 (n.f.): the same chain, Q8–Q11, R39–R44, R10, R24,</text>
+<text x="1180" y="300" class="n" text-anchor="start">D5, D14, J3, from PWM2 = GPIO19 (pin 35).</text>
+<text x="1180" y="315" class="n" text-anchor="start">Prototype rev A only: the AND gate + TC4427 chain (U4, U6,</text>
+<text x="1180" y="330" class="n" text-anchor="start">C7, C8) as a jumper-selected fallback (4.1); not on the</text>
+<text x="1180" y="345" class="n" text-anchor="start">released board.</text>
 <text x="20" y="610" class="h" text-anchor="start">6 · Pump feedback inputs (open collector, 75 Hz)</text>
 <polygon points="70,710 62,701 19,701 19,719 62,719" style="fill:#e3f2fd;stroke:#1565c0;stroke-width:1.5"/>
 <text x="40.5" y="714" class="pn" text-anchor="middle" style="font-weight:bold;fill:#1565c0">P1_FB</text>
@@ -269,21 +271,59 @@
 <text x="862.5" y="714" class="pn" text-anchor="middle" style="font-weight:bold;fill:#1565c0">FB2</text>
 <text x="840" y="738" class="n" text-anchor="start">GPIO16 (pin 36)</text>
 </g>
-<text x="960" y="655" class="h" text-anchor="start">7 · PWM output readback</text>
-<polygon points="1040,710 1032,701 982,701 982,719 1032,719" style="fill:#e3f2fd;stroke:#1565c0;stroke-width:1.5"/>
-<text x="1007.0" y="714" class="pn" text-anchor="middle" style="font-weight:bold;fill:#1565c0">P1_OUT</text>
-<path class="w" d="M1040 710 L1060 710"/>
-<g transform="translate(1060 710) rotate(0)"><path class="w" d="M0 0 H12"/><path class="w" d="M48 0 H60"/><rect class="b" x="12" y="-7" width="36" height="14"/></g>
-<text x="1090.0" y="696.0" class="v" text-anchor="middle"><tspan class="r">R31</tspan> 12 kΩ</text>
-<path class="w" d="M1120 710 L1200 710"/>
-<circle cx="1150" cy="710" r="3.5" fill="#222"/>
-<g transform="translate(1150 710) rotate(90)"><path class="w" d="M0 0 H12"/><path class="w" d="M48 0 H60"/><rect class="b" x="12" y="-7" width="36" height="14"/></g>
-<text x="1166.0" y="738.0" class="r" text-anchor="start">R32</text>
-<text x="1166.0" y="752.0" class="v" text-anchor="start">8.2 kΩ</text>
-<path d="M1150 770 V780 M1138 780 H1162 M1142 785 H1158 M1146 790 H1154" style="stroke:#2e7d32;stroke-width:2;fill:none"/>
-<polygon points="1200,710 1208,701 1237,701 1237,719 1208,719" style="fill:#e3f2fd;stroke:#1565c0;stroke-width:1.5"/>
-<text x="1222.5" y="714" class="pn" text-anchor="middle" style="font-weight:bold;fill:#1565c0">RB1</text>
-<text x="1200" y="738" class="n" text-anchor="start">GPIO6 (pin 31)</text>
-<g opacity="0.42"><rect x="1248" y="772" width="26" height="14" style="fill:white;stroke:#222;stroke-width:2"/></g>
-<text x="1282" y="784" class="n" text-anchor="start">faded = not fitted in rev A (n.f.)</text>
+<text x="900" y="640" class="h" text-anchor="start">7 · Driver supply switch and readback (D33)</text>
+<path d="M1060 690 V678 M1048 678 H1072" style="stroke:#222;stroke-width:2.5;fill:none"/>
+<text x="1060" y="668" class="r" text-anchor="middle" style="fill:#222">+V_DRV</text>
+<path class="w" d="M1060 690 L1160 690"/>
+<circle cx="1060" cy="690" r="3.5" fill="#222"/>
+<g transform="translate(1060 690) rotate(90)"><path class="w" d="M0 0 H12"/><path class="w" d="M48 0 H60"/><rect class="b" x="12" y="-7" width="36" height="14"/></g>
+<text x="1044.0" y="718.0" class="r" text-anchor="end">R58</text>
+<text x="1044.0" y="732.0" class="v" text-anchor="end">100 kΩ</text>
+<path class="w" d="M1060 750 L1130 750"/>
+<circle cx="1060" cy="750" r="3.5" fill="#222"/>
+<g transform="translate(1160 720)"><path class="w" d="M-30 0 H-14 M-14 -14 V14"/><path class="w" d="M-8 -17 V-7 M-8 -5 V5 M-8 7 V17" style="stroke-width:2.5"/><path class="w" d="M-8 -12 H0 V-30 M-8 12 H0 V30 M-8 0 H0 V-12"/><path d="M-1 0 L-8 -4 L-8 4 Z" fill="#222"/></g>
+<text x="1170" y="718" class="r" text-anchor="start">Q19</text>
+<text x="1170" y="732" class="v" text-anchor="start">AO3401A</text>
+<path class="w" d="M1130 750 L1130 720"/>
+<path class="w" d="M1160 750 L1160 845"/>
+<polygon points="1160,845 1168,836 1239,836 1239,854 1168,854" style="fill:#e3f2fd;stroke:#1565c0;stroke-width:1.5"/>
+<text x="1203.5" y="849" class="pn" text-anchor="middle" style="font-weight:bold;fill:#1565c0">+V_DRV_WD</text>
+<g transform="translate(1060 810)"><path class="w" d="M-30 0 H-14 M-14 -14 V14"/><path class="w" d="M-8 -17 V-7 M-8 -5 V5 M-8 7 V17" style="stroke-width:2.5"/><path class="w" d="M-8 -12 H0 V-30 M-8 12 H0 V30 M-8 0 H0 V12"/><path d="M-8 0 L-1 -4 L-1 4 Z" fill="#222"/></g>
+<text x="1070" y="838" class="n" text-anchor="start">Q20 AO3400A</text>
+<path class="w" d="M1060 780 L1060 750"/>
+<path class="w" d="M1060 840 L1060 845"/>
+<path d="M1060 845 V855 M1048 855 H1072 M1052 860 H1068 M1056 865 H1064" style="stroke:#2e7d32;stroke-width:2;fill:none"/>
+<g transform="translate(970 810) rotate(0)"><path class="w" d="M0 0 H12"/><path class="w" d="M48 0 H60"/><rect class="b" x="12" y="-7" width="36" height="14"/></g>
+<text x="1000.0" y="796.0" class="v" text-anchor="middle"><tspan class="r">R59</tspan> 1 kΩ</text>
+<polygon points="970,810 962,801 919,801 919,819 962,819" style="fill:#e3f2fd;stroke:#1565c0;stroke-width:1.5"/>
+<text x="940.5" y="814" class="pn" text-anchor="middle" style="font-weight:bold;fill:#1565c0">WD_OK</text>
+<polygon points="1290,780 1282,771 1232,771 1232,789 1282,789" style="fill:#e3f2fd;stroke:#1565c0;stroke-width:1.5"/>
+<text x="1257.0" y="784" class="pn" text-anchor="middle" style="font-weight:bold;fill:#1565c0">P1_OUT</text>
+<g transform="translate(1290 780) rotate(0)"><path class="w" d="M0 0 H12"/><path class="w" d="M48 0 H60"/><rect class="b" x="12" y="-7" width="36" height="14"/></g>
+<text x="1320.0" y="766.0" class="v" text-anchor="middle"><tspan class="r">R31</tspan> 22 kΩ</text>
+<circle cx="1360" cy="780" r="3.5" fill="#222"/>
+<path class="w" d="M1350 780 L1360 780"/>
+<g transform="translate(1360 780) rotate(90)"><path class="w" d="M0 0 H12"/><path class="w" d="M48 0 H60"/><rect class="b" x="12" y="-7" width="36" height="14"/></g>
+<text x="1344.0" y="808.0" class="r" text-anchor="end">R32</text>
+<text x="1344.0" y="822.0" class="v" text-anchor="end">10 kΩ</text>
+<path d="M1360 840 V850 M1348 850 H1372 M1352 855 H1368 M1356 860 H1364" style="stroke:#2e7d32;stroke-width:2;fill:none"/>
+<g transform="translate(1420 780)"><circle cx="-4" cy="0" r="17" style="fill:white;stroke:#222;stroke-width:1.5"/><path class="w" d="M-30 0 H-10 M-10 -11 V11" style="stroke-width:2.5"/><path class="w" d="M-10 -5 L0 -13 V-30 M-10 5 L0 13 V30"/><path d="M0 13 L-7 12 L-3 7 Z" fill="#222"/></g>
+<text x="1438" y="778" class="r" text-anchor="start">Q21</text>
+<text x="1438" y="792" class="v" text-anchor="start">MMBT3904</text>
+<path class="w" d="M1360 780 L1390 780"/>
+<path class="w" d="M1420 810 L1420 820"/>
+<path d="M1420 820 V830 M1408 830 H1432 M1412 835 H1428 M1416 840 H1424" style="stroke:#2e7d32;stroke-width:2;fill:none"/>
+<g transform="translate(1420 690) rotate(90)"><path class="w" d="M0 0 H12"/><path class="w" d="M48 0 H60"/><rect class="b" x="12" y="-7" width="36" height="14"/></g>
+<text x="1436.0" y="718.0" class="r" text-anchor="start">R60</text>
+<text x="1436.0" y="732.0" class="v" text-anchor="start">10 kΩ</text>
+<path d="M1420 690 V678 M1408 678 H1432" style="stroke:#b8860b;stroke-width:2.5;fill:none"/>
+<text x="1420" y="668" class="r" text-anchor="middle" style="fill:#b8860b">+3V3</text>
+<circle cx="1420" cy="750" r="3.5" fill="#222"/>
+<path class="w" d="M1420 750 L1440 750"/>
+<polygon points="1440,750 1448,741 1477,741 1477,759 1448,759" style="fill:#e3f2fd;stroke:#1565c0;stroke-width:1.5"/>
+<text x="1462.5" y="754" class="pn" text-anchor="middle" style="font-weight:bold;fill:#1565c0">RB1</text>
+<text x="900" y="900" class="n" text-anchor="start">RB1 → GPIO6 (pin 31), low = terminal high (above ≈ 0.65 V × 32/10 ≈ 2.1 V).</text>
+<text x="900" y="916" class="n" text-anchor="start">Q19 passes +V_DRV only while WD_OK holds Q20 on: watchdog off = no driver supply.</text>
+<g opacity="0.42"><rect x="1248" y="922" width="26" height="14" style="fill:white;stroke:#222;stroke-width:2"/></g>
+<text x="1282" y="934" class="n" text-anchor="start">faded = not fitted in rev A (n.f.)</text>
 </svg>

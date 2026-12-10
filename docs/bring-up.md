@@ -113,6 +113,12 @@ the readback *and* the pump terminal take to go off.
 The same timeout is measured by `costosd` at every start (self-test,
 metric `costos_watchdog_timeout_seconds`), with the PWM at 0 %.
 
+With D33 (rev B), measure once with a multimeter while the watchdog is
+off: **+V_DRV_WD at 0 V** (Q19's drain; +V_DRV itself stays at ≈ 7 V),
+and on again within 2 s of the heartbeat. And with the PWM at 0 %, touch
+the terminal through 1 kΩ to +V_DRV (a simulated shorted Q6): CoSTOS
+must trip within about 5 s ("pump output switched off for good").
+
 ### 3.2 `pwm`
 
 ```
@@ -285,6 +291,7 @@ All `costos_` + the name, every second:
 | `temperature_06` … `temperature_10` | S6–S8 heating, S9 cold water in, S10 hot water out, like S1–S5 (not written while faulty) | — |
 | `hot_water_draw`, `hot_water_draws_today`, `hot_water_draw_minutes_today` | hot-water draws from S9/S10 (ARCHITECTURE 10.2 SW14); thresholds still to tune with real data | — |
 | `pwm_readback_ok`, `pwm_readback_percent` | the terminal against the command | 0 for more than a few seconds |
+| `pwm_trip` | 1: CoSTOS switched the outputs off for good (terminal high at 0 %, readback never matching, or a failed watchdog test; the banner says which) | 1: check the board (HAT-development 10), then restart |
 | `pwm_mismatches_total`, `pwm_errors_total` | | rising |
 
 ### 4.2 The S1 offset
