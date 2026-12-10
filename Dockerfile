@@ -69,4 +69,13 @@ ENV TZ=Europe/Berlin
 # The state directory is fixed to the mount point; everything else comes
 # from the arguments after the image name, e.g. `--shadow URL`, or
 # `--sim --days 2` for a simulated run.
+# Is the control loop running? `costos-bringup health` asks costosd's
+# /healthz on 127.0.0.1:8080 (the image has no shell or curl). 503 when no
+# control second came for 10 s, no answer when costosd or its web interface
+# isn't up. The start period covers the HAT's self-test (about 20 s) before
+# the web interface starts. Docker only marks the container unhealthy
+# (docker ps, monitors); restarting is --restart's job when the process
+# exits. A web interface on another port than 8080 makes this check fail.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+  CMD ["/costos-bringup", "health"]
 ENTRYPOINT ["/costosd", "--state-dir", "/data"]

@@ -10,6 +10,7 @@
 //! | `watchdog` | the heartbeat switches the outputs on; stopping it switches them off in 3–20 s, the pump terminal with them | nothing (PWM readback is on the board) | all within limits | terminal and readback disagree > 0.5 s | never on / never off / timeout out of range |
 //! | `pwm --duty P` | the PWM chain: duty at the terminal (readback) every second | nothing; optionally a scope or the pump | every check matches | some don't | none |
 //! | `relay` | relay 1 switches (by ear or meter) | nothing | — (manual) | — | — |
+//! | `health [--port N]` | not the HAT: whether the running costosd's control loop runs (`/healthz`); the Docker image's `HEALTHCHECK` | costosd with its web interface | 200 `ok` | — | 503 or no answer (exit 1) |
 //!
 //! Every subcommand also runs with `--sim` against the simulated HAT
 //! (`costos_hal::sim`), so the tool itself is tested without hardware and
@@ -31,6 +32,8 @@ use costos_hal::sim::{SimHat, SimParams, SimSensor};
 use costos_hal::watchdog::{Heartbeat, HeartbeatConfig, SelfTestConfig};
 use costos_pt1000::cvd;
 
+mod health;
+
 const USAGE: &str = "\
 usage: costos-bringup [--sim] COMMAND [options]
 
@@ -43,6 +46,10 @@ usage: costos-bringup [--sim] COMMAND [options]
   pwm [--duty P] [--seconds N]  duty P % on pump 1, readback every second
                                 (default 40 %, 10 s)
   relay [--seconds N]           relay 1 on for N s (default 3)
+  health [--port N]             whether the running costosd's control loop
+                                runs (its /healthz on 127.0.0.1, default
+                                port 8080); exit 0 if so: the Docker
+                                image's HEALTHCHECK
 
   --sim                         the simulated HAT instead of this Pi's
   Stop costosd first: a line can only be held by one program.
@@ -77,6 +84,7 @@ enum Cmd {
     Watchdog,
     Pwm { duty: u8, seconds: u64 },
     Relay { seconds: u64 },
+    Health { port: u16 },
 }
 
 fn parse(args: &[String]) -> Result<(Cmd, bool), String> {
@@ -113,6 +121,7 @@ fn parse(args: &[String]) -> Result<(Cmd, bool), String> {
         "watchdog" => &[],
         "pwm" => &["--duty", "--seconds"],
         "relay" => &["--seconds"],
+        "health" => &["--port"],
         other => return Err(format!("unknown command {other}")),
     };
     if let Some(bad) = kv.keys().find(|k| !allowed.contains(k)) {
@@ -141,6 +150,12 @@ fn parse(args: &[String]) -> Result<(Cmd, bool), String> {
                 seconds: whole(num("--seconds", 10.0)?).max(1),
             }
         }
+        "health" => Cmd::Health {
+            port: u16::try_from(whole(num("--port", f64::from(health::DEFAULT_PORT))?))
+                .ok()
+                .filter(|p| *p > 0)
+                .ok_or("--port: 1-65535")?,
+        },
         _ => Cmd::Relay {
             seconds: whole(num("--seconds", 3.0)?).max(1),
         },
@@ -553,6 +568,23 @@ fn run_relay(lines: HatLines, seconds: u64) -> Result<Verdict, String> {
 }
 
 fn run(cmd: &Cmd, sim: bool) -> Result<Verdict, String> {
+    // Not a HAT test: no lines to open (they belong to the running costosd).
+    if let Cmd::Health { port } = cmd {
+        return Ok(match health::check(*port) {
+            Ok((200, body)) => {
+                println!("{body}");
+                Verdict::Green
+            }
+            Ok((code, body)) => {
+                println!("{code} {body}");
+                Verdict::Red
+            }
+            Err(e) => {
+                println!("no answer: {e}");
+                Verdict::Red
+            }
+        });
+    }
     let params = |ohms: f64| SimParams {
         s1_ohms: ohms,
         ..SimParams::default()
@@ -575,6 +607,7 @@ fn run(cmd: &Cmd, sim: bool) -> Result<Verdict, String> {
         Cmd::Watchdog => run_watchdog(lines, SelfTestConfig::HAT),
         Cmd::Pwm { duty, seconds } => run_pwm(lines, *duty, *seconds),
         Cmd::Relay { seconds } => run_relay(lines, *seconds),
+        Cmd::Health { .. } => Ok(Verdict::Green), // handled above
     }
 }
 

@@ -9,7 +9,7 @@
 //! | `GET /events` | Server-Sent Events: event `live` with the rendered `#live` fragment after every control second; htmx swaps it in |
 //! | `GET /api/status` | The latest [`Snapshot`] as JSON, for scripts and Home Assistant |
 //! | `GET /api/history` | CoSTOS's own short-term history ([`history`]), averaged down: `?seconds=3600` (the last hour; default: all kept) or `?from=MS&to=MS` (Unix ms), and `&points=N` (default 720, at most 5000). Columnar JSON |
-//! | `GET /healthz` | `ok` once the first control second has arrived, else 503 |
+//! | `GET /healthz` | for monitors (Docker's `HEALTHCHECK` via `costos-bringup health`, Uptime Kuma …): `ok` while control seconds arrive; 503 `starting` before the first, 503 `stalled` when none came for [`STALE_AFTER`] |
 //! | `GET /assets/…` | htmx, its SSE extension and the stylesheet, embedded in the binary |
 //!
 //! Nothing can be changed through the interface yet, so it needs no login
@@ -35,8 +35,8 @@ pub mod snapshot;
 use std::convert::Infallible;
 use std::io;
 use std::net::SocketAddr;
-use std::sync::{Arc, PoisonError, RwLock};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::extract::{ConnectInfo, Form, FromRef, FromRequestParts, Path, Query, State};
@@ -70,6 +70,21 @@ pub struct AppState {
     pub history: SharedHistory,
     /// Users and sessions.
     pub auth: Arc<Auth>,
+    /// When the last control second arrived (monotonic), for `/healthz`.
+    pub beat: Beat,
+}
+
+/// When the last control second arrived; `None` before the first.
+pub type Beat = Arc<Mutex<Option<Instant>>>;
+
+/// `/healthz` says `stalled` when no control second came for this long:
+/// ten missed seconds are no hiccup but a stuck loop (or a stuck backend).
+pub const STALE_AFTER: Duration = Duration::from_secs(10);
+
+impl FromRef<AppState> for Beat {
+    fn from_ref(s: &AppState) -> Self {
+        Arc::clone(&s.beat)
+    }
 }
 
 impl FromRef<AppState> for Arc<Auth> {
@@ -94,6 +109,7 @@ impl FromRef<AppState> for SharedHistory {
 pub struct Web {
     tx: watch::Sender<Latest>,
     history: SharedHistory,
+    beat: Beat,
     addr: SocketAddr,
 }
 
@@ -108,10 +124,12 @@ impl Web {
         let bound = std_listener.local_addr()?;
         let (tx, rx) = watch::channel::<Latest>(None);
         let history: SharedHistory = Arc::new(RwLock::new(History::new(history_seconds)));
+        let beat: Beat = Arc::new(Mutex::new(None));
         let state = AppState {
             latest: rx,
             history: Arc::clone(&history),
             auth,
+            beat: Arc::clone(&beat),
         };
         std::thread::Builder::new()
             .name("costos-web".into())
@@ -145,6 +163,7 @@ impl Web {
         Ok(Self {
             tx,
             history,
+            beat,
             addr: bound,
         })
     }
@@ -167,6 +186,7 @@ impl Web {
             .unwrap_or_else(PoisonError::into_inner)
             .push(sample);
         self.tx.send_replace(Some(Arc::new(snapshot)));
+        *self.beat.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
     }
 
     /// Samples in the history now, and at most (for the status line).
@@ -607,11 +627,20 @@ async fn status(State(rx): State<watch::Receiver<Latest>>) -> Response {
     }
 }
 
-async fn healthz(State(rx): State<watch::Receiver<Latest>>) -> Response {
-    if rx.borrow().is_some() {
-        (StatusCode::OK, "ok").into_response()
-    } else {
-        (StatusCode::SERVICE_UNAVAILABLE, "starting").into_response()
+/// For monitors (module docs): is the control loop running? Answers
+/// from the time of the last control second, so a loop that stopped
+/// publishing (stuck, or its backend hanging) turns the check red even
+/// though the web server itself still answers.
+async fn healthz(State(beat): State<Beat>) -> Response {
+    let last = *beat.lock().unwrap_or_else(PoisonError::into_inner);
+    match last.map(|t| t.elapsed()) {
+        None => (StatusCode::SERVICE_UNAVAILABLE, "starting").into_response(),
+        Some(d) if d > STALE_AFTER => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!("stalled: no control second for {} s", d.as_secs()),
+        )
+            .into_response(),
+        Some(_) => (StatusCode::OK, "ok").into_response(),
     }
 }
 
@@ -672,10 +701,8 @@ mod tests {
                 .contains("Waiting for the first")
         );
         tx.send_replace(Some(Arc::new(Snapshot::example())));
-        assert_eq!(
-            get_text(app.clone(), "/healthz").await,
-            (StatusCode::OK, "ok".into())
-        );
+        // `/healthz` goes by the heartbeat `Web::publish` sets, not by the
+        // snapshot: `healthz_sees_a_stalled_loop`.
         let (st, body) = get_text(app.clone(), "/api/status").await;
         assert_eq!(st, StatusCode::OK);
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
@@ -728,7 +755,34 @@ mod tests {
             latest: rx,
             history: Arc::new(RwLock::new(History::new(seconds))),
             auth: Arc::new(Auth::in_memory()),
+            beat: Arc::new(Mutex::new(None)),
         }
+    }
+
+    /// `/healthz`: starting before the first second, ok while they come,
+    /// stalled when they stop.
+    #[tokio::test]
+    async fn healthz_sees_a_stalled_loop() {
+        let (_tx, rx) = watch::channel::<Latest>(None);
+        let st = state(rx, 0);
+        let app = router(st.clone());
+        let (code, text) = get_text(app.clone(), "/healthz").await;
+        assert_eq!(
+            (code, text.as_str()),
+            (StatusCode::SERVICE_UNAVAILABLE, "starting")
+        );
+        *st.beat.lock().unwrap() = Some(Instant::now());
+        assert_eq!(
+            get_text(app.clone(), "/healthz").await,
+            (StatusCode::OK, "ok".into())
+        );
+        *st.beat.lock().unwrap() = Instant::now().checked_sub(STALE_AFTER * 2);
+        let (code, text) = get_text(app, "/healthz").await;
+        assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(
+            text.starts_with("stalled: no control second for 2"),
+            "{text}"
+        );
     }
 
     /// A request, optionally with the session cookie and a form body;
