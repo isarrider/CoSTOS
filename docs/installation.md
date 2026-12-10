@@ -134,6 +134,22 @@ only PUMP1 is used; REL1 stays free for an optional cut-off relay.
 | Feedback output | open collector, 75 Hz, duty cycle = pump status (see below) |
 | Cable break | Pump stops (active stop mode) |
 
+### Routing the signal cable
+
+The PWM cable may run right next to a mains cable (the pump's own two
+cables leave the pump side by side anyway), as long as **each cable keeps
+its own sheath**:
+
+| Question | Answer | Rating |
+|---|---|---|
+| Does 50 Hz from a parallel 230 V cable disturb the PWM? | No. The HAT drives the input actively, ≈ 12 V through 100 Ω, and the pump's optocoupler draws a few mA. Over 3 m, a few tens of pF of coupling pick up ≈ 230 V · 2π · 50 Hz · 100 pF ≈ 7 µA, about a thousand times too little | 🟢 |
+| Does the PWM disturb anything else? | Barely: it radiates at its edges, and at the default 500 Hz the cable carries 1000 edges a second, 8 times fewer than at 4 kHz. Another reason to stay at 500 Hz (ARCHITECTURE 5.3) | 🟢 at 500 Hz, 🟡 at 4 kHz |
+| The feedback wire (black)? | An open collector with a pull-up on the HAT, so a little more sensitive than the driven PWM, but at 75 Hz and 3 m still far from any problem | 🟢 |
+| Loose cores in one box or conduit with mains? | Only if the signal wiring is itself insulated for 230 V; never mains and signal cores loose together in one terminal box | 🔴 avoid |
+| 1-Wire cables | Keep a few cm from mains cables where it is easy (more sensitive than the PWM, long lines) | 🟡 |
+
+The pump's own limit for the signal cable is 3 m (ARCHITECTURE 5.3).
+
 Earlier versions of this page listed a Yonos PARA ST 15/7.0-PWM2. The type
 plate says **iPWM2**: the same solar profile, plus a feedback output on a
 third wire.

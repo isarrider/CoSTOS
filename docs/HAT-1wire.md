@@ -306,7 +306,7 @@ driver supply from a voltage doubler of MMBT3904/MMBT3906 transistors,
   every relay output is off, whatever the GPIOs do.
 - Flyback diode per output (for relay coils), gate pull-down so outputs
   are off while the Pi boots, LED per output.
-- Intended load: a DIN-rail SSR with a 3–32 V DC control input
+- Intended load: a DIN-rail SSR with a 4–32 V DC control input (e.g. Finder 77.01.9.024.8050)
   (typically under 20 mA), or a 5 V relay coil up to about 100 mA.
 - 2-way terminal per output: **+5 V (switched)** and **OUT**.
 

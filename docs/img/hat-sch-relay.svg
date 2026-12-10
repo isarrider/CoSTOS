@@ -45,7 +45,7 @@
 <text x="20" y="395" class="n" text-anchor="start">WD_OK low (capacitor empty) → R45 holds the gate at 5 V → every</text>
 <text x="20" y="410" class="n" text-anchor="start">relay output is off, whatever the GPIOs do (D23).</text>
 <text x="20" y="425" class="n" text-anchor="start"></text>
-<text x="20" y="440" class="n" text-anchor="start">Load per output: DIN-rail SSR with 3–32 V DC input</text>
+<text x="20" y="440" class="n" text-anchor="start">Load per output: DIN-rail SSR with 4–32 V DC input</text>
 <text x="20" y="455" class="n" text-anchor="start">(typ. &lt; 20 mA) or a 5 V relay coil up to about 100 mA.</text>
 <text x="20" y="470" class="n" text-anchor="start">D6 catches a coil's turn-off spike; with an SSR it</text>
 <text x="20" y="485" class="n" text-anchor="start">does nothing.</text>
