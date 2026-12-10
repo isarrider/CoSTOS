@@ -277,7 +277,7 @@ All `costos_` + the name, every second:
 |---|---|---|
 | `watchdog_selftest_ok`, `watchdog_timeout_seconds` | the last self-test: the start's, then the nightly one | 0, or outside 3–20 s |
 | `watchdog_selftests_total`, `watchdog_selftest_age_seconds`, `watchdog_retest_running` | tests so far, age of the last, a nightly test running now | age above about 2 days |
-| `watchdog_on`, `heartbeat_beating` | readback (GPIO 20) and heartbeat now | 0 while driving |
+| `watchdog_on`, `heartbeat_beating` | readback (GPIO 20) and heartbeat now | 0 while driving, except during the nightly test (`watchdog_retest_running` 1) |
 | `s1_ohms`, `s1_vsat` | S1 resistance without the 50 Ω, the comparator's saturation (fraction of the rail) | v_sat drifts far from ≈ 0.035 |
 | `s1_rejected_share` | late-interrupt periods thrown away | ≫ 5 % |
 | `s1_failed_windows_total`, `s1_selftest_failures_total` | windows without a reading (held through if short), failed calibrations | rising faster than a few per hour |
