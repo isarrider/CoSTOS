@@ -145,7 +145,8 @@ HAT (CoSTOS's own sensors and pump output, ARCHITECTURE 10.1 M4):
                        S2=28-0123456789ab,S3=28-...; default: hat.json in
                        the state directory. S2 is required
                        (costos-bringup onewire lists the sensors)
-  --pwm-hz N           pump PWM frequency, 100-1000 Hz (default 500)
+  --pwm-hz N           pump PWM frequency, 100-4000 Hz (default 500; higher
+                       is not better: keep 500, or 1000 if the pump asks for it)
   --no-watchdog-test   skip the watchdog self-test at the start (10-20 s)
 
 shadow mode (the BX Plus controls, CoSTOS only decides):
@@ -260,8 +261,8 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String>
             "--pwm-hz" => {
                 let v = value("--pwm-hz")?;
                 o.pwm_hz = v.parse().map_err(|e| format!("--pwm-hz {v}: {e}"))?;
-                if !(100..=1000).contains(&o.pwm_hz) {
-                    return Err(format!("--pwm-hz {v}: 100-1000 (the board's range)"));
+                if !costos_hal::pump::FREQ_RANGE_HZ.contains(&o.pwm_hz) {
+                    return Err(format!("--pwm-hz {v}: 100-4000 (the pumps' range)"));
                 }
             }
             "--day-of-year" => {
@@ -1070,6 +1071,8 @@ mod tests {
         assert_eq!(o.hat, Some(hat::HatKind::Sim));
         assert!(!o.watchdog_test);
         assert!(parse_args(args("--state-dir x --hat --pwm-hz 50")).is_err());
+        assert!(parse_args(args("--state-dir x --hat --pwm-hz 4001")).is_err());
+        assert!(parse_args(args("--state-dir x --hat --pwm-hz 4000")).is_ok());
         assert!(parse_args(args("--state-dir x")).unwrap().clock_wait);
         assert!(
             !parse_args(args("--state-dir x --no-clock-wait"))

@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 
 use costos_core::Duty;
 use costos_hal::io::{HatLines, OneWire, OneWireError, S1Lines};
-use costos_hal::pump::{DEFAULT_FREQ_HZ, Pump};
+use costos_hal::pump::{DEFAULT_FREQ_HZ, FREQ_RANGE_HZ, Pump};
 use costos_hal::s1::{S1, S1Config};
 use costos_hal::sim::{SimHat, SimParams, SimSensor};
 use costos_hal::watchdog::{Heartbeat, HeartbeatConfig, SelfTestConfig};
@@ -43,8 +43,10 @@ usage: costos-bringup [--sim] COMMAND [options]
                                 N rounds 1 s apart (default 1; warm one
                                 sensor by hand to find out which is which)
   watchdog                      heartbeat on/off, readback and pump terminal
-  pwm [--duty P] [--seconds N]  duty P % on pump 1, readback every second
-                                (default 40 %, 10 s)
+  pwm [--duty P] [--seconds N] [--hz F]
+                                duty P % on pump 1 at F Hz, readback every
+                                second (default 40 %, 10 s, 500 Hz; F within
+                                100-4000, to measure the edges at the top)
   relay [--seconds N]           relay 1 on for N s (default 3)
   health [--port N]             whether the running costosd's control loop
                                 runs (its /healthz on 127.0.0.1, default
@@ -82,7 +84,7 @@ enum Cmd {
     S1 { ohms: f64, seconds: u64 },
     OneWire { rounds: u32 },
     Watchdog,
-    Pwm { duty: u8, seconds: u64 },
+    Pwm { duty: u8, seconds: u64, hz: u32 },
     Relay { seconds: u64 },
     Health { port: u16 },
 }
@@ -119,7 +121,7 @@ fn parse(args: &[String]) -> Result<(Cmd, bool), String> {
         "s1" => &["--ohms", "--seconds"],
         "onewire" => &["--rounds"],
         "watchdog" => &[],
-        "pwm" => &["--duty", "--seconds"],
+        "pwm" => &["--duty", "--seconds", "--hz"],
         "relay" => &["--seconds"],
         "health" => &["--port"],
         other => return Err(format!("unknown command {other}")),
@@ -148,6 +150,10 @@ fn parse(args: &[String]) -> Result<(Cmd, bool), String> {
                     .filter(|d| *d <= 100)
                     .ok_or("--duty: 0-100")?,
                 seconds: whole(num("--seconds", 10.0)?).max(1),
+                hz: u32::try_from(whole(num("--hz", f64::from(DEFAULT_FREQ_HZ))?))
+                    .ok()
+                    .filter(|f| FREQ_RANGE_HZ.contains(f))
+                    .ok_or("--hz: 100-4000")?,
             }
         }
         "health" => Cmd::Health {
@@ -526,7 +532,7 @@ fn run_watchdog(lines: HatLines, lim: SelfTestConfig) -> Result<Verdict, String>
 }
 
 /// `pwm`: the duty on pump 1, checked at the terminal every second.
-fn run_pwm(lines: HatLines, duty: u8, seconds: u64) -> Result<Verdict, String> {
+fn run_pwm(lines: HatLines, duty: u8, seconds: u64, hz: u32) -> Result<Verdict, String> {
     let HatLines {
         heartbeat,
         mut wd_readback,
@@ -535,7 +541,7 @@ fn run_pwm(lines: HatLines, duty: u8, seconds: u64) -> Result<Verdict, String> {
         ..
     } = lines;
     let d = Duty::new(duty).ok_or("--duty: 0-100")?;
-    let mut pump = Pump::new(pwm, pwm_readback, DEFAULT_FREQ_HZ).map_err(|e| e.to_string())?;
+    let mut pump = Pump::new(pwm, pwm_readback, hz).map_err(|e| e.to_string())?;
     let hb = Heartbeat::start(heartbeat, HeartbeatConfig::HAT).map_err(|e| e.to_string())?;
     if feed_until_on(&hb, wd_readback.as_mut(), Duration::from_secs(5)).is_none() {
         println!(
@@ -545,7 +551,7 @@ fn run_pwm(lines: HatLines, duty: u8, seconds: u64) -> Result<Verdict, String> {
         return Ok(Verdict::Red);
     }
     pump.apply(d).map_err(|e| e.to_string())?;
-    println!("pump 1 at {duty} %, {DEFAULT_FREQ_HZ} Hz, {seconds} s");
+    println!("pump 1 at {duty} %, {hz} Hz, {seconds} s");
     println!("| s | at the terminal | ok |");
     println!("|---|---|---|");
     let mut ok = 0_u64;
@@ -646,7 +652,7 @@ fn run(cmd: &Cmd, sim: bool) -> Result<Verdict, String> {
         Cmd::S1 { ohms, seconds } => run_s1(lines.s1, *ohms, *seconds),
         Cmd::OneWire { rounds } => run_onewire(lines.onewire, *rounds),
         Cmd::Watchdog => run_watchdog(lines, SelfTestConfig::HAT),
-        Cmd::Pwm { duty, seconds } => run_pwm(lines, *duty, *seconds),
+        Cmd::Pwm { duty, seconds, hz } => run_pwm(lines, *duty, *seconds, *hz),
         Cmd::Relay { seconds } => run_relay(lines, *seconds),
         Cmd::Health { .. } => Ok(Verdict::Green), // handled above
     }
@@ -775,7 +781,10 @@ mod tests {
     #[test]
     fn pwm_on_the_sim() {
         let (h, lines) = open(Some(fast())).unwrap();
-        assert_eq!(run_pwm(lines, 40, 2).unwrap(), Verdict::Green);
+        assert_eq!(
+            run_pwm(lines, 40, 2, DEFAULT_FREQ_HZ).unwrap(),
+            Verdict::Green
+        );
         assert_eq!(h.unwrap().pwm().1, Duty::OFF, "back to 0 % at the end");
     }
 }
