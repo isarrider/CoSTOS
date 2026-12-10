@@ -592,8 +592,8 @@ The PT edition gets the same layout with its own terminal table (S1–S8 as
 - **Design tool:** KiCad. Project in `hardware/hat/` in this repository,
   with schematic, layout, and Gerber/BOM exports for each released
   revision.
-- **Manufacturer:** AISLER (Germany). 2-layer, 1.6 mm, HASL, Budget
-  service. Their price is a job fee plus a price per cm² and board; for a
+- **Manufacturer:** AISLER (Germany). 2-layer, 1.6 mm, lead-free HASL
+  (AISLER's only HASL), Budget service; lead-free throughout, see 8.3. Their price is a job fee plus a price per cm² and board; for a
   65 × 56.5 mm board (about 37 cm²) a set of 3 bare boards is about
   €19 net at the time of writing (check their current pricing).
 - **Design rules:** AISLER's KiCad design rules, imported before routing.
@@ -610,7 +610,8 @@ The PT edition gets the same layout with its own terminal table (S1–S8 as
 - **Checks before ordering:** KiCad ERC and DRC clean, every net compared
   against the stripboard circuits, footprints of the MAX31865 and DS2482
   checked against their datasheets, a 1:1 paper print to check
-  connector and mounting-hole positions on the real Pi.
+  connector and mounting-hole positions on the real Pi, and the RoHS
+  checks of 8.3 (finish, solder, every BOM line).
 - **Parts rule (D20):** every ordinary part is a JLCPCB basic or preferred
   extended part, so only the MAX31865 pays a loading fee. Other
   assembly services compared:
@@ -692,6 +693,31 @@ a pump signal of ≈ 7 V instead of ≈ 4.8 V.
 AISLER's assembly price is not estimated here; it gets quoted with the
 BOM. Earlier estimates (with EU distributor prices, before D18 and D22)
 are in the decisions.
+
+### 8.3 RoHS, REACH and CE (D32, both boards)
+
+The boards are built **RoHS-compliant (lead-free)**, whoever makes them.
+This is a requirement of every order, for this edition and for the PT
+edition ([HAT-PT.md 5](HAT-PT.md#5-space-and-cost)):
+
+| What | Requirement | Why / how it is checked | Rating |
+|---|---|---|---|
+| Board surface | **lead-free HASL** (or ENIG) | AISLER uses lead-free HASL only. At JLCPCB the cheapest option, "HASL", is tin-lead (up to 37 % lead, not RoHS): choose "Lead-free HASL" | 🟢 AISLER / 🟡 JLCPCB: one order option |
+| Solder (assembly) | **lead-free only** | JLCPCB solders leaded on a leaded board and decides by the parts on a lead-free one: lead-free board **and** "lead-free solder only" in the order remark. At AISLER ask for it in the quote | 🟡 one line in the order |
+| Every part | the RoHS variant | a "RoHS" column in the KiCad BOM, checked against the distributor (LCSC/DigiKey show it per part) before ordering. The special chips carry it in the part number: Maxim's `+` (MAX31865AAP**+**, DS2482-100**+**), Analog Devices'/Linear's `#PBF` (LTC2983…**#PBF**, PT edition); a number without it can be the old tin-lead version | 🟡 once per BOM revision |
+| Terminals, header, spacers | RoHS versions (the usual ones are) | same BOM column | 🟢 |
+| REACH | no declarable substances expected in these parts | the distributors' REACH statements per part, kept with the BOM | 🟢 |
+| Mains voltage | none on the board (section 1: 3.3 / 5 / ≈ 7 V; 230 V and its relay stay off) | the Low Voltage Directive doesn't apply to the HAT | 🟢 |
+
+**CE** (a summary, not legal advice). A board built for one's own
+installation is not "placed on the market"; the usual reading is that it
+needs no CE marking but should still meet the essential safety and EMC
+requirements, which the design aims for anyway (low voltage only,
+protection on every terminal, short tracks, the PWM's slow edges). Whoever
+**sells or hands on** boards becomes their manufacturer: an EMC
+assessment and declaration, RoHS documentation, the CE mark, and in
+Germany a WEEE registration (stiftung ear). This project publishes the
+design; it does not sell boards.
 
 ## 9. Bring-up and testing
 

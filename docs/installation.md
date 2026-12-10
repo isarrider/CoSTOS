@@ -72,14 +72,13 @@ be BX Plus inputs S1–S8.
   pressure sensors), and `irradiation_10` **1350 W/m²** in the dark (no
   irradiation sensor on S10; the open input reads as full scale). Relays
   R2–R5 and PWM B are always 0. These series stay out of the replay data.
-- **Plan for CoSTOS: keep all eight Pt1000 sensors** with the HAT's
-  [PT edition](HAT-PT.md) (8 × Pt1000, plus one 1-Wire bus; its
-  measuring front end is being redesigned from cheap basic parts,
-  [HAT D26](HAT-development.md#1-decisions)). S1–S8 connect as they are: no new
-  sensors, nothing changes at the store or the pipes, and the readings
-  continue the vbus2influx history seamlessly. DS18B20 probes can still be
-  added on the 1W-A bus where an extra reading is wanted.
-- **Alternative, kept documented: 1 Pt1000 + 7 DS18B20** with the 1-Wire
+- **Plan for CoSTOS (decided 2 Dec 2026,
+  [HAT D31](HAT-development.md#1-decisions)): 1 Pt1000 + DS18B20** with
+  the 1-Wire edition, as below (S9/S10 for the hot-water draw join bus
+  B with S6–S8). The earlier plan, keeping all eight Pt1000 sensors with the
+  [PT edition](HAT-PT.md), stays documented as the alternative but is
+  not pursued for now.
+- **The 1-Wire layout: 1 Pt1000 + DS18B20** with the 1-Wire
   edition. S1 (collector) stays Pt1000 on the MAX31865: only 2 wires go
   to the roof, and the collector gets hotter than a DS18x20's 125 °C.
   S2–S8 become **DS18B20 probes** (6 mm stainless, they fit the ½"
@@ -87,7 +86,8 @@ be BX Plus inputs S1–S8.
   cable per sensor, because 1-Wire works reliably as a line, not as a
   star:
   - **Bus A** (HAT 1W-A, GPIO4): along the store, S2 → S3 → S4 → S5.
-  - **Bus B** (HAT 1W-B, GPIO17): along the heating pipes, S6 → S7 → S8.
+  - **Bus B** (HAT 1W-B, GPIO17): along the heating pipes, S6 → S7 → S8,
+    then S9/S10 at the store top (hot-water draw, measurement only).
   - The new sensors read slightly differently from the old Pt1000s (about
     ±0.5 K, different seat in the sleeve). Per-sensor calibration
     offsets, set against the BX Plus during shadow mode, keep the

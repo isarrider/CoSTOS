@@ -68,6 +68,9 @@ Prices are estimates until a real BOM exists (cost model:
 | Assembled, per board in a group order of 5 | 🟢 ≈ €18 | 🔴 ≈ €62 |
 | Build it yourself (parts from LCSC + 3 bare PCBs, LCSC shipping extra) | 🟢 ≈ €30.50 | 🔴 ≈ €73.50 |
 | Parts for one board (LCSC prices, excl. VAT) | ≈ €12.95 | ≈ €49.20 (LTC2983 ≈ €39 of it) |
+| ***Compliance*** | | |
+| RoHS (lead-free) | 🟢 required for every order: lead-free HASL or ENIG, lead-free solder, RoHS parts ([HAT-1wire.md 8.3](HAT-1wire.md#83-rohs-reach-and-ce-d32-both-boards)) | 🟢 same (LTC2983 as `#PBF`) |
+| CE | 🟢 not needed for one's own installation; whoever passes boards on needs it (EMC, RoHS, WEEE) | 🟢 same |
 | JLCPCB loading fees (non-basic parts) | 🟢 1 (MAX31865) | 🟢 1 (LTC2983 handling) |
 | ***Building and status*** | | |
 | Hardest part to solder (only when building it yourself) | 🟡 MAX31865, SSOP-20 at 0.65 mm pitch | 🔴 LTC2983, LQFP-48 at 0.5 mm pitch |

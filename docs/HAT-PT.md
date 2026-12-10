@@ -5,9 +5,9 @@ the RESOL BX Plus measures every sensor as a 2-wire Pt1000, and those
 sensors already sit in their sleeves with their cables in place. One
 1-Wire bus stays on the board, so DS18x20 sensors can still be added.
 
-Status: **planned as the second board**, after the 1-Wire edition. The
-reference installation plans to use it (see
-[installation.md](installation.md#sensors-and-outputs-in-use)).
+Status: **documented as an alternative, not pursued for now** (D31,
+2 Dec 2026): the reference installation uses the 1-Wire edition (S1 as
+Pt1000, S2–S10 as DS18B20).
 
 This page describes only what differs from the 1-Wire edition; everything
 else (power, pump output, watchdog, relay, LEDs, terminals for PUMP1 and
@@ -114,5 +114,11 @@ gpio=27=ip,pu   # LTC2983 INTERRUPT (conversion done)
   16 sensor wires.
 - **Sourcing:** LCSC rarely has the LTC2983 in stock. For JLCPCB assembly
   the chips are bought at DigiKey (≈ €39) and consigned to JLCPCB, or
-  AISLER assembles with EU-sourced parts.
+  AISLER assembles with EU-sourced parts. Order the lead-free variant:
+  the part number ends in **`#PBF`** (`#TRPBF` on tape and reel).
+- **RoHS, REACH and CE:** the same requirements as the 1-Wire edition
+  ([HAT-1wire.md 8.3](HAT-1wire.md#83-rohs-reach-and-ce-d32-both-boards)):
+  lead-free HASL (or ENIG), lead-free solder only, the RoHS variant of
+  every part checked in the BOM, no mains voltage on the board; CE only
+  matters when boards are passed on.
 
