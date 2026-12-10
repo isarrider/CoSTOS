@@ -455,7 +455,7 @@ from 2, 6.1 and 6.2 (details there):
 | 2 | Time sync with chrony | `/boot/dietpi/func/dietpi-set_software ntpd-mode custom`, `apt update && apt install chrony` | `chronyc tracking` → "Leap status : Normal" | metrics at the right time (otherwise held, 6.1) |
 | 3 | Up to date | `dietpi-update`, `apt full-upgrade` | | 1-Wire bulk read (kernel ≥ 5.10) |
 | 4 | The HAT's lines in `/boot/firmware/config.txt` (section 2), then `reboot`; 1-Wire **not** via `dietpi-config` | `nano /boot/firmware/config.txt` | `ls /sys/bus/w1/devices/` → `w1_bus_master1`, `w1_bus_master2`; `ls /sys/class/pwm/` → a chip | the HAT |
-| 4a | The SoC watchdog, armed by the host's systemd (DietPi runs systemd as PID 1; Docker changes nothing here) | a drop-in, so system updates leave it alone: `mkdir -p /etc/systemd/system.conf.d && printf '[Manager]\nRuntimeWatchdogSec=15\n' > /etc/systemd/system.conf.d/costos-watchdog.conf` (`RuntimeWatchdogSec=15` (the Pi's watchdog allows at most about 15 s), then `reboot` | `ls /dev/watchdog*` → `/dev/watchdog0`; `systemctl show -p RuntimeWatchdogUSec` → `15s` | a hung kernel reboots the Pi (the HAT's watchdog has stopped the pump long before) |
+| 4a | *(optional)* The SoC watchdog, armed by the host's systemd (DietPi runs systemd as PID 1; Docker changes nothing here) | a drop-in, so system updates leave it alone: `mkdir -p /etc/systemd/system.conf.d && printf '[Manager]\nRuntimeWatchdogSec=15\n' > /etc/systemd/system.conf.d/costos-watchdog.conf` (`RuntimeWatchdogSec=15` (the Pi's watchdog allows at most about 15 s), then `reboot` | `ls /dev/watchdog*` → `/dev/watchdog0`; `systemctl show -p RuntimeWatchdogUSec` → `15s` | a hung kernel reboots the Pi (the HAT's watchdog has stopped the pump long before) |
 | 5 | Docker | `dietpi-software install 162` | `docker run --rm hello-world` | running CoSTOS |
 | 6 | The image and the state directory (a named volume) | `docker pull ghcr.io/isarrider/costos`, `docker volume create costos` | `docker volume inspect costos --format '{{.Mountpoint}}'` → `/mnt/dietpi_userdata/docker-data/volumes/costos/_data` | the counters, settings, `hat.json` |
 | 7 | Reachable from the Pi: vbus2influx (the BX's data, `--shadow`) and VictoriaMetrics **v1.114.0 or later** | `curl -s http://localhost:11110/ \| head`; `curl -s http://victoriametrics:8428/metrics \| grep vm_app_version` | an answer each | shadow mode, metrics |
@@ -538,7 +538,27 @@ The **SoC watchdog** is the host's and works the same with Docker (step
 
 ### 6.4 The watchdogs: what you do at setup
 
-Three watchdogs, each catching what the others can't:
+**Required: nothing.** A Pi running CoSTOS is expected to run for months;
+a dead CoSTOS is like a broken solar controller, and with a solar-profile
+pump (Wilo PWM2, Grundfos profile C: no signal = stop) it fails safe:
+
+| CoSTOS … | Pump | Worst case | Rating |
+|---|---|---|---|
+| dead, crashed, Pi off, power cut | no signal (the PWM line at 0 V) → **stops** | no solar heat; on a sunny day the collector goes into stagnation, as in every summer power cut, which the system is built for (expansion vessel, glycol); when CoSTOS is back, the collector emergency stop (130 °C) keeps the pump off until it has cooled, so no steam is pumped | 🟢 safe, only lost yield |
+| hung **while the pump runs**, HAT watchdog working | stopped by the HAT within 5–14 s | as above | 🟢 |
+| hung while the pump runs, **without** the HAT watchdog (JP1 closed, or a heating-profile pump, PWM1: no signal = full speed) | runs on at its last speed | the store overheats towards collector temperature (scalding water at the taps without a mixing valve), at night the pump carries the store's heat out to the roof | 🔴 why the HAT watchdog stays and is tested every night |
+
+So the HAT watchdog is part of the board and needs only JP1 open (its
+default). Everything else here is optional and only shortens the time
+without solar heat:
+
+| Optional | Brings back CoSTOS after | Without it | Rating |
+|---|---|---|---|
+| the stall guard (always on in costosd) | a hung control loop: 30 s | CoSTOS stays hung until you restart it | 🟢 nothing to do |
+| `--restart unless-stopped` | the stall guard's exit, a crash, **a reboot or a power cut** | CoSTOS stays off after any of these | 🟢 recommended: it is what starts CoSTOS after a power cut at all |
+| the SoC watchdog (`RuntimeWatchdogSec=15`) | a hung kernel or Pi: the Pi reboots | the Pi stays hung until you power-cycle it | 🟡 nice to have, rare |
+
+The three watchdogs, each catching what the others can't:
 
 | Watchdog | Catches | Then | Your part |
 |---|---|---|---|
@@ -546,12 +566,13 @@ Three watchdogs, each catching what the others can't:
 | **The stall guard** (costosd, guard.rs) | the control loop hung, the process still alive | CoSTOS exits after 30 s, Docker starts it again | `--restart unless-stopped` in the `docker run` (it is in the command above) |
 | **The SoC watchdog** (the Pi's, armed by the host's systemd) | the kernel or the whole Pi hung | the Pi reboots, Docker starts CoSTOS | `RuntimeWatchdogSec=15`, 6.3 step 4a |
 
-**In production, the whole setup** (as root on the DietPi Pi, once):
+**In production, the whole setup** (as root on the DietPi Pi, once; step
+2 is optional):
 
 ```
 # 1. The HAT: jumper JP1 open (by eye, before fitting it).
 
-# 2. The Pi's watchdog, armed by the host's systemd:
+# 2. (optional) The Pi's watchdog, armed by the host's systemd:
 mkdir -p /etc/systemd/system.conf.d
 printf '[Manager]\nRuntimeWatchdogSec=15\n' > /etc/systemd/system.conf.d/costos-watchdog.conf
 reboot
@@ -579,7 +600,7 @@ Step by step:
 |---|---|---|---|
 | 1 | Before fitting the HAT | Jumper **JP1 open** (it forces the watchdog on for bench work and makes it useless) | by eye |
 | 2 | Bench test (6.2) | `costos-bringup watchdog` (3.1) | every row 🟢: on after ≈ 2 s, off 5–14 s after the last heartbeat, terminal at 0 V with it |
-| 3 | Host (6.3 step 4a) | `RuntimeWatchdogSec=15`, reboot | `systemctl show -p RuntimeWatchdogUSec` → `15s` |
+| 3 | Host (6.3 step 4a), *optional* | `RuntimeWatchdogSec=15`, reboot | `systemctl show -p RuntimeWatchdogUSec` → `15s` |
 | 4 | Every `docker run` | keep `--restart unless-stopped`; **never `--no-watchdog-test`** outside the bench (it turns off both tests) | the command |
 | 5 | First start | wait about 30 s | `docker logs costos 2>&1 \| grep watchdog` → "self-test ok, … off 9.0 s after the last heartbeat"; LED WD on; no red banner on the web page |
 | 6 | The morning after | — | `docker logs costos 2>&1 \| grep "nightly test"` → "nightly test ok"; or `costos_watchdog_selftest_age_seconds` below a day |
