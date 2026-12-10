@@ -424,10 +424,11 @@ def sheet_power(path):
 
 # ======================================================================
 def sheet_pwm(path):
-    s = Sheet(1500, 800, "CoSTOS HAT rev A: watchdog, PWM pump output, feedback and readback",
+    s = Sheet(1500, 950, "CoSTOS HAT rev A: watchdog, PWM pump output, feedback and readback",
               "Capacitor watchdog: a heartbeat charge pump keeps WD_OK charged; the PWM pump output as a transistor chain: two NPN "
               "switches in series (PWM and watchdog) drive a PNP to the supply, an NPN pulls the terminal low; series "
-              "resistor and TVS; pump feedback inputs with pull-up and RC filter; output readback divider.")
+              "resistor and TVS; the driver supply switched by the watchdog and a threshold readback (D33); pump "
+              "feedback inputs with pull-up and RC filter.")
     s.heading(20, 30, "4 · Hardware watchdog (capacitor watchdog, D24)")
     s.flag(130, 150, "HEARTBEAT", "L"); s.text(51, 176, "GPIO24 (pin 18)", "n")
     s.wire((130, 150), (140, 150))
@@ -479,7 +480,7 @@ def sheet_pwm(path):
     ])
     # ---- PWM channel (H3, default; D22) ----
     s.heading(640, 30, "5 · PWM pump output PUMP1 (transistor chain H3, D22)")
-    s.wire((860, 70), (1020, 70)); s.rail(940, 70, "+V_DRV"); s.dot(940, 70)
+    s.wire((860, 70), (1020, 70)); s.rail(940, 70, "+V_DRV_WD"); s.dot(940, 70)
     s.part("R", 860, 70, "d", "R36", "2.2 kΩ", lab="l")
     s.wire((860, 130), (860, 170)); s.dot(860, 150)
     s.wire((800, 150), (990, 150)); s.flag(800, 150, "PWM_OFF", "L")
@@ -522,7 +523,9 @@ def sheet_pwm(path):
         "and Q7 pulls the terminal actively to 0 V = stop.",
         "R7 holds PWM1 low while the Pi boots. R9 limits a shorted",
         "cable and the brief Q6/Q7 overlap when switching.",
-        "+V_DRV ≈ 7 V from the voltage doubler (D25).",
+        "+V_DRV_WD: the doubler's ≈ 7 V (D25), switched by the",
+        "watchdog through Q19 (D33, block 7): with the watchdog off",
+        "even a shorted Q6 can't drive the pump.",
         "D12 shows what leaves the board: off = stop, brighter = faster.",
         "Terminal order = cable colours brown, blue, black.",
         "PUMP2 (n.f.): the same chain, Q8–Q11, R39–R44, R10, R24,",
@@ -549,13 +552,32 @@ def sheet_pwm(path):
         s.flag(x0 + 200, y, f"FB{n}", "R")
         s.text(x0 + 200, y + 28, f"GPIO{23 if n == 1 else 16} (pin {16 if n == 1 else 36})", "n")
         if nf: s.end_nf()
-    s.heading(960, 655, "7 · PWM output readback")
-    s.flag(1040, 710, "P1_OUT", "L")
-    s.wire((1040, 710), (1060, 710))
-    s.part("R", 1060, 710, "r", "R31", "12 kΩ", lab="a")
-    s.wire((1120, 710), (1200, 710)); s.dot(1150, 710)
-    s.part("R", 1150, 710, "d", "R32", "8.2 kΩ", lab="r"); s.gnd(1150, 770)
-    s.flag(1200, 710, "RB1", "R"); s.text(1200, 738, "GPIO6 (pin 31)", "n")
+    s.heading(900, 640, "7 · Driver supply switch and readback (D33)")
+    # Q19 switches +V_DRV to +V_DRV_WD while WD_OK is up (Q20 pulls its gate low).
+    s.rail(1060, 690, "+V_DRV")
+    s.wire((1060, 690), (1160, 690)); s.dot(1060, 690)
+    s.part("R", 1060, 690, "d", "R58", "100 kΩ", lab="l")
+    s.wire((1060, 750), (1130, 750)); s.dot(1060, 750)
+    p19 = s.pmos(1160, 720, "Q19", "AO3401A")
+    s.wire((1130, 750), (1130, 720))
+    s.wire((1160, 750), (1160, 845)); s.flag(1160, 845, "+V_DRV_WD", "R")
+    g20, d20, s20 = s.nmos(1060, 810, "Q20", "AO3400A", lab=None)
+    s.text(1070, 838, "Q20 AO3400A", "n")
+    s.wire(d20, (1060, 750)); s.wire(s20, (1060, 845)); s.gnd(1060, 845)
+    s.part("R", 970, 810, "r", "R59", "1 kΩ", lab="a")
+    s.flag(970, 810, "WD_OK", "L")
+    # Readback: NPN with a threshold of about 2.1 V, inverted at the GPIO.
+    s.flag(1290, 780, "P1_OUT", "L")
+    s.part("R", 1290, 780, "r", "R31", "22 kΩ", lab="a")
+    s.dot(1360, 780); s.wire((1350, 780), (1360, 780))
+    s.part("R", 1360, 780, "d", "R32", "10 kΩ", lab="l"); s.gnd(1360, 840)
+    q21 = s.bjt(1420, 780, "Q21", "MMBT3904")
+    s.wire((1360, 780), q21["B"])
+    s.wire(q21["E"], (1420, 820)); s.gnd(1420, 820)
+    s.part("R", 1420, 690, "d", "R60", "10 kΩ", lab="r"); s.rail(1420, 690, "+3V3")
+    s.dot(1420, 750); s.wire((1420, 750), (1440, 750)); s.flag(1440, 750, "RB1", "R")
+    s.text(900, 900, "RB1 → GPIO6 (pin 31), low = terminal high (above ≈ 0.65 V × 32/10 ≈ 2.1 V).", "n")
+    s.text(900, 916, "Q19 passes +V_DRV only while WD_OK holds Q20 on: watchdog off = no driver supply.", "n")
     s.save(path)
 
 

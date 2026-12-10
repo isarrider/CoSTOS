@@ -21,7 +21,9 @@ The readback (R31/R32 to GPIO 6) is judged with the Pi's input levels
 command every second (pwm readback) and at every watchdog test, so a
 fault that changes it is found.
 
-Usage: python3 tools/sim/faults.py [--md]   (needs ngspice; about 2 min)
+Usage: python3 tools/sim/faults.py [--md] [--gated] [--threshold]
+(needs ngspice; about 4 min on two cores). --gated adds D33's
+watchdog-switched driver supply, --threshold its threshold readback.
 """
 
 import os
@@ -126,6 +128,22 @@ CASES = {
 }
 
 
+# Proposal D33 part 2 (--threshold): the readback through an NPN with a
+# threshold of about 2 V instead of the R31/R32 divider. The terminal
+# drives the base through R31 (22 kΩ) with R32 (10 kΩ) to GND: the NPN
+# conducts above 0.65 V x 32/10 ≈ 2.1 V and pulls GPIO 6 low against a
+# 10 kΩ pull-up to 3.3 V (R60, placeholder). The line is inverted:
+# low = terminal high; `readback` turns it back.
+THRESHOLD = """
+* D33: readback with a threshold (inverted at the GPIO)
+R31 term b21 22k
+R32 b21 0 10k
+Q21 rb b21 0 Q3904
+R60 v33 rb 10k
+V33 v33 0 3.3
+"""
+
+
 def netlist(parts, case):
     pwm, wd = CASES[case]
     return f"""* fault case
@@ -185,7 +203,11 @@ def pump_sees(v):
 
 
 def readback(v):
-    return level(v["rh"], GPIO_HIGH, GPIO_LOW) + level(v["rl"], GPIO_HIGH, GPIO_LOW)
+    got = level(v["rh"], GPIO_HIGH, GPIO_LOW) + level(v["rl"], GPIO_HIGH, GPIO_LOW)
+    if THRESHOLD_MODE:
+        # Inverted line: the software reads "high" when the pin is low.
+        got = got.translate(str.maketrans("HL", "LH"))
+    return got
 
 
 # What CoSTOS's checks expect from the readback in each case (high
@@ -239,6 +261,7 @@ def judge(name, mode, res):
 
 
 GATED_MODE = "--gated" in sys.argv
+THRESHOLD_MODE = "--threshold" in sys.argv
 
 
 def main():
@@ -250,9 +273,14 @@ def main():
         text = re.sub(r"^(R36 )vdrv", r"\1vdg", text, flags=re.M)
         text = re.sub(r"^(Q6 c6 poff )vdrv", r"\1vdg", text, flags=re.M)
         text += GATED
+    if THRESHOLD_MODE:
+        text = re.sub(r"^R3[12] .*\n", "", text, flags=re.M) + THRESHOLD
     lines = [l for l in text.strip().splitlines() if l and not l.startswith("*")]
+    # Supplies (V...) are the Pi's, not parts of the board: never failed.
+    parts_idx = [i for i, l in enumerate(lines) if not l.startswith("V")]
     jobs = [("none", None, None)]
-    for i, l in enumerate(lines):
+    for i in parts_idx:
+        l = lines[i]
         for mode in (OPEN, SHORT):
             # MQ5: ngspice wants MOSFETs named M...; the board calls it Q5.
             jobs.append((l.split()[0].removeprefix("M"), mode, i))
