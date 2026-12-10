@@ -1179,6 +1179,14 @@ behind it.
 | **P3** | **A readback with a threshold:** an NPN (base from the terminal through a divider, ≈ 2 V threshold) pulling GPIO 6 low against a pull-up, instead of the R31/R32 divider, so every level above about 2 V reads as a sure high. Then Q6 short (4.3 V) and R36 open (2.2 V) are found at 0 % | detection for P1 | ≈ €0.03, 1 transistor, 2 resistors; the software inverts the line | 🟡 to simulate first |
 | — | REL1 with an SSR in the pump's mains (exists, optional) | everything: a second, independent stop | ≈ €15 (SSR) | 🟢 for installations that want it; the reference installation doesn't use REL1 |
 
+**Decision (owner, 2026-12-10): noted, not built.** A pump that keeps
+running is not the worry; an unwanted *start* is. The three 🔴 faults
+are exactly that, too: a shorted Q4 or Q6, or an open R36, put the
+signal on as soon as the board has power (and the watchdog is on, for
+Q4), so after a power cut on a sunny day the pump would also start into
+a hot collector, which the collector emergency stop (130 °C) can then no
+longer prevent. To be reconsidered with the next board revision.
+
 With P1 + P2 + P3 every single fault in the pump path ends in "stop" or
 "can't run". Until then: the "night circulation" alarm is the backstop for
 Q6 and R36, and the pump would run against
