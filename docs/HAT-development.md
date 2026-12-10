@@ -60,8 +60,8 @@ Section numbers in the decisions (4.1, 11.1, …) refer to
 | D30 | Third self-test reference on the comparator-ramp board (Gemini, 4.2)? | **Yes: 1.50 kΩ** (R112A 1 kΩ in series with R112B ∥ R112C, all three C110774 from the 0.1 % reel already used for R102/R103), switched to AGND by one more AO3400A like Q2/Q3, gate from a free GPIO (onewire edition) or a free 74HC138 output (all_pt1000), strictly one-hot with the sensor and the other references. Reason: the LM393's output low voltage moves the reading by several K and can only be fitted with three references; two give up to about 2.6 K over the 1 % ramp-network tolerances, three give 0.03 K against Gemini's ngspice netlist and 0.00 K over all corners (`costos-pt1000`). About €0.20 per board, no new part number, no fee. Section 4.2 |
 | D31 | Keep the 8-channel (all_pt1000) edition for the reference installation? | **No: the onewire edition only** (2 Dec 2026, owner). S1 stays Pt1000 on the existing roof cable (DS18B20 stops at 125 °C, the collector stagnates far above). **S2–S10 become DS18B20** on the two 1-Wire buses, mounted next to the BX's Pt1000s, which stay connected: during shadow mode CoSTOS reads its own sensors beside the BX, and at the switch the BX remains the fallback with only the pump PWM and the S1 cable on the changeover switch (ARCHITECTURE 9). **S4/S5 need silicone-cable probes** (PVC is good to about 100 °C, S4 reached 102 °C in the recording); **genuine chips** (Analog Devices) at least for S2–S5, which the control uses (the cheap packs are often clones), always 3-wire (never parasite power), each sensor calibrated once (ARCHITECTURE 10.2, SW4/SW11). Sensor cost ≈ €35–50. Gains: one board to order, check and bring up; the analog front end only has to work for S1; DS18B20 noise far below the ramp circuit's. Losses: 7 new sensors to fit; ±2 K above 85 °C uncalibrated; the all_pt1000 design (kept on its branch, documented, not ordered) for others who want to reuse their Pt1000 sensors. **Supersedes D26's "the reference installation keeps its eight Pt1000 sensors"**; D26's discrete front end stays, for S1. Bus plan: section 4.3 |
 | D32 | RoHS and CE? | **Both boards RoHS-compliant (lead-free)**, a requirement of every order (10 Dec 2026, owner): lead-free HASL or ENIG (at JLCPCB not the default "HASL", which is tin-lead), lead-free solder only, the RoHS variant of every part (`+` for Maxim, `#PBF` for Analog Devices/Linear), checked in a BOM column before ordering. No mains voltage on the boards, so the Low Voltage Directive doesn't apply. CE marking only when boards are passed on, not for one's own installation ([HAT-1wire.md 8.3](HAT-1wire.md#83-rohs-reach-and-ce-d32-both-boards)) |
-| D33 | Close the three single faults that start or run the pump against CoSTOS (10)? | **Yes** (10 Dec 2026, owner): **the driver supply switched by the watchdog** (Q19 AO3401A between +V_DRV and Q6/R36 = +V_DRV_WD, gate pulled up by R58 100 kΩ, pulled down by Q20 AO3400A on WD_OK through R59 1 kΩ) and **a readback with a threshold** (Q21 MMBT3904, base from the terminal through R31 22 kΩ with R32 10 kΩ to GND, ≈ 2.1 V; collector pulls GPIO 6 low against R60 10 kΩ; read active low). With the software trip (P1, built) every single fault of the pump path ends in "stop" or "can't run" (simulated, 10). ≈ €0.05, 7 basic parts | 10, 4.1 |
-| D34 | DS18B20 supply: 3.3 V or 5 V? | **5 V** (10 Dec 2026, owner's question "better 5 V?"): VDD from the Pi's 5 V through F2, DQ pulled up to 3.3 V as before, series resistors R29/R30 100 Ω → 470 Ω. 2 V margin to the sensors' 3.0 V minimum instead of 0.3 V, the clone survey's test voltage, and the sensors' conversion pulses off the 3.3 V rail the S1 front end measures on. No extra parts | HAT-1wire 4.4 |
+| D33 | Close the three single faults that start or run the pump against CoSTOS (10)? | **Yes** (10 Dec 2026, owner): **the driver supply switched by the watchdog** (Q19 AO3401A between +V_DRV and Q6/R36 = +V_DRV_WD, gate pulled up by R58 100 kΩ, pulled down by Q20 AO3400A on WD_OK through R59 1 kΩ) and **a readback with a threshold** (Q21 MMBT3904, base from the terminal through R31 22 kΩ with R32 10 kΩ to GND, ≈ 2.1 V; collector pulls GPIO 6 low against R60 10 kΩ; read active low). With the software trip (P1, built) every single fault of the pump path ends in "stop" or "can't run" (simulated, 10). ≈ €0.05, 7 basic parts. **On Gemini's rev B** (class-B stage, 10.4): the switched supply in front of Q8/R36/Q6/D4a and R31 22 kΩ → 10 kΩ instead of the transistor readback; also R49/R50 1 MΩ → 470 kΩ for a ≈ 9 s watchdog | 10, 4.1 |
+| D34 | DS18B20 supply: 3.3 V or 5 V? | **5 V** (Gemini's rev B already runs the whole bus at 5 V with level shifters; nothing to change there) (10 Dec 2026, owner's question "better 5 V?"): VDD from the Pi's 5 V through F2, DQ pulled up to 3.3 V as before, series resistors R29/R30 100 Ω → 470 Ω. 2 V margin to the sensors' 3.0 V minimum instead of 0.3 V, the clone survey's test voltage, and the sensors' conversion pulses off the 3.3 V rail the S1 front end measures on. No extra parts | HAT-1wire 4.4 |
 
 ## 2. Pump driver chain: alternatives (D22)
 
@@ -1128,7 +1128,7 @@ it would stop the heartbeat, so the watchdog switches the output off.
 | Q4 | open | 7.5 V | stop / stop / stop | pump can't run (no yield) | found: PWM readback | 🟡 | 🟡 |
 | Q4 | short | 6.8 V | full / full / stop | pump runs although 0 % is commanded; the watchdog stops it | found: PWM readback, readback at 0 % | 🔴 | 🟡 |
 | Q5 | open | 7.5 V | stop / stop / stop | pump can't run (no yield) | found: PWM readback | 🟡 | 🟡 |
-| Q5 | short | 7.0 V | follows / stop / follows | the watchdog no longer stops the pump (one layer lost) | found: watchdog test | 🟡 | 🟡 |
+| Q5 | short | 7.0 V | follows / stop / follows | the watchdog no longer stops the pump (one layer lost) | only at bring-up (see below) | 🟡 | 🟡 |
 | R35 | open | 7.7 V | stop / stop / stop | pump can't run (no yield) | found: PWM readback | 🟡 | 🟡 |
 | R35 | short | 5.8 V | unsure / stop / stop | pump signal weak (about 3.6 V): runs weakly or not | not seen by the readback (uncertain: PWM readback) | 🟡 | 🟡 |
 | R36 | open | 6.5 V | unsure / unsure / unsure | pump runs although 0 % is commanded, the watchdog can't stop it | not seen by the readback (uncertain: PWM readback, readback at 0 %, watchdog test) | 🔴 | 🔴 |
@@ -1163,7 +1163,7 @@ alarm, and with P1 a needless stop (the safe side).
 | Most faults end in "pump can't run" and the readback finds them | Q4, Q5, Q6, R9, R33, R35, R36 open; Q7, R38, D4, R36 short; the doubler's rectifier | no solar heat, "PWM readback" in the log | 🟡 fail-safe, as designed (HAT-1wire 11.1) |
 | A dead doubler leaves about 3.6 V at the terminal | the 20 oscillator parts | the pump runs weakly or not; the readback sits at 1.5 V, uncertain; the "no circulation" alarm sees it (and the pump feedback, once it is checked: ARCHITECTURE 6.2) | 🟡 |
 | **Q4 short: full speed while 0 % is commanded** | Q4 C–E | the watchdog would stop it, the readback sees it ("high at 0 %"), but nothing acts: the pump runs at night until someone reads the log | 🔴 → 🟡 with P1 |
-| Q5 short: the watchdog layer is lost | Q5 D–S | normal operation unchanged; the watchdog test finds it (at the start and every night), banner | 🟡 |
+| Q5 short: the watchdog layer is lost | Q5 D–S | normal operation unchanged. **Correction (2026-12-10):** costosd's watchdog test runs with the PWM at 0 % and reads only the watchdog's own readback (GPIO 20), so it can't see whether Q5 still cuts the output; only `costos-bringup watchdog` (PWM at 100 %, terminal watched) finds it. The simulation's "watchdog off" case counted the PWM readback, which the daemon doesn't look at then | 🟡 found at bring-up only; with D33 a second layer (🟢) |
 | **Q6 short: full speed, the watchdog can't stop it** | Q6 C–E (the high-side switch) | the terminal never goes below 4.3 V; the readback sees 1.7 V, uncertain; only the "night circulation" alarm (and the pump feedback, once checked) notices, and nothing on the board can stop it | 🔴 → 🟡 with P1 + P2 + P3 |
 | **R36 open: the terminal sits at 2.2 V at 0 %** | R36 open (Q6's base pull-up) | Q6 and Q7 fight; whether a pump reads 2.2 V as high is not known; the readback sees 0.9 V, uncertain | 🔴 → 🟡 with P1 + P2 + P3 |
 
@@ -1221,7 +1221,42 @@ With P1 + P2 + P3 every single fault in the pump path ends in "stop" or
 Q6 and R36, and the pump would run against
 the store (night cooling), not dangerously.
 
-### 10.4 The other blocks (by analysis, not simulated)
+### 10.4 Gemini's rev B board, simulated (2026-12-10)
+
+**The board that will be ordered is not the circuit this page and
+HAT-1wire describe.** Gemini's rev B (branch `CoSTOS_Hats_2026_12_02_v2`,
+"ready to order" in 4.2) realises the same functions differently:
+
+| Function | These docs (H3, D22–D25) | Gemini's rev B |
+|---|---|---|
+| Pump output | H3: Q4 + Q5 in series, Q6 PNP to the supply, Q7 NPN pull-down | class B: Q4 + Q5 (AO3400A) in series, Q8 S8550 pre-driver, Q6 MMBT3904 / Q7 S8550 emitter followers, R9A + R9B 200 Ω, D4a/D4b clamps |
+| Readback | R31 12 kΩ / R32 8.2 kΩ | R31 22 kΩ / R32 10 kΩ, D18 clamp to 3.3 V: 2.32 V at 7.43 V, close to the Pi's 2.0 V |
+| Driver supply | transistor doubler | LM393 oscillator (U3) and a CMOS charge pump (Q17/Q18), ≈ 7.4 V |
+| Watchdog | capacitor watchdog, MOSFET threshold, ≈ 5–14 s | LM393 dual Schmitt (U4), C18 38 µF, R49 ∥ R50 500 kΩ: **WD_OK off ≈ 18.4 s**, relay ≈ 16.1 s; red fault LED D36 |
+| 1-Wire | 3.3 V logic, 5 V supply (D34) | **5 V bus** (supply and DQ), 2N7002 level shifters (Q19/Q20), TL431 clamps, Schottky blockers: D34 is already there |
+
+`python3 tools/sim/faults.py --md --revb` runs the single faults on rev
+B's output stage (from its own `spice/CoSTOS_HAT_RevB_Full_Sim.cir`,
+supply as an ideal 7.43 V):
+
+| Rev B as uploaded | Faults that run the pump against CoSTOS | Rating |
+|---|---|---|
+| Today | **Q4 short** (watchdog stops it, readback uncertain at 1.9 V), **Q5 short** (layer lost), **Q8, Q6, D4a short** (full speed, the watchdog can't stop them) | 🔴 five |
+| `--gated` (D33's switched supply in front of Q8, R36, Q6, D4a) | Q4 and Q8 short: the watchdog would stop them, but the readback (1.9 V) doesn't see them | 🔴 two |
+| `--gated` and **R31 22 kΩ → 10 kΩ** (ratio 0.5; D18 clamps the 3.7 V, ≈ 0.35 mA) | none: every fault ends in "stop" or "can't run", with the trip | 🟢 |
+| `--gated --threshold` (D33's transistor readback) | none | 🟢 |
+
+**So D33 on rev B is: the switched driver supply (4 parts) and R31 =
+10 kΩ.** The transistor readback isn't needed there, because rev B's
+faults all go to a full high, never to a middle level; one resistor
+value is simpler. The software reads GPIO 6 as before (not inverted).
+
+**Watchdog timeout:** rev B's ≈ 18.4 s sits just under CoSTOS's 20 s
+limit; with ±20 % capacitors it can pass it and raise "timeout outside
+3–20 s" at every test. R49 and R50 470 kΩ (instead of 1 MΩ) halve it to
+≈ 9 s, the middle of the 5–14 s these docs plan with.
+
+### 10.5 The other blocks (by analysis, not simulated)
 
 | Block | Fault | What happens | CoSTOS sees it | Rating |
 |---|---|---|---|---|

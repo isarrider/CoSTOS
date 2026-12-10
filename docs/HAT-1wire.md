@@ -22,6 +22,12 @@ real system: the [bring-up plan](HAT-development.md#6-bring-up-plan-rev-a) tests
 and the pump only gets connected once its output and the watchdog have
 been checked on the bench.
 
+> **Note (10 Dec 2026):** Gemini's KiCad rev B, the board to be ordered,
+> realises several blocks differently from this page (class-B output
+> stage, LM393 watchdog and charge pump, a 5 V 1-Wire bus with level
+> shifters): [HAT-development 10.4](HAT-development.md#104-geminis-rev-b-board-simulated-2026-12-10)
+> compares them and says what D33 means there.
+
 ## 1. Scope
 
 **On the HAT** (low voltage only, 3.3 V / 5 V / ≈ 7 V):
