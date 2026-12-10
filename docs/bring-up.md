@@ -507,7 +507,7 @@ but the backlog after an outage would not.
 | 1 | At night (collector steady): note the BX's S1 | vbus2influx / Grafana |
 | 2 | Changeover switch to **CoSTOS** (pump PWM and the S1 cable move to the HAT) | |
 | 3 | CoSTOS without `--shadow` | `docker rm -f costos`, then the command above without `--shadow http://…` |
-| 4 | Check | `docker logs costos`: watchdog self-test ok, "first readings"; the pump starts on the next sunny morning; `costos_pwm_readback_ok` 1 |
+| 4 | Check | `docker logs costos`: watchdog self-test ok, "first readings"; no red banner; the pump starts on the next sunny morning; `costos_pwm_readback_ok` 1; the next morning "nightly test ok" (6.4) |
 | 5 | The S1 offset | compare with step 1, adjust (section 4.2) |
 | **Back to the BX** | any time | switch to BX, `docker rm -f costos`, start it again with `--shadow` |
 
@@ -535,6 +535,39 @@ came for 30 s (log line "the control loop hangs; exiting with 70"), and
 protects the pump either way.
 The **SoC watchdog** is the host's and works the same with Docker (step
 4a of 6.3).
+
+### 6.4 The watchdogs: what you do at setup
+
+Three watchdogs, each catching what the others can't:
+
+| Watchdog | Catches | Then | Your part |
+|---|---|---|---|
+| **The HAT's** (capacitor, HAT-1wire 4.6) | CoSTOS hung or dead, a control second failing, the Pi hung | the pump terminal at 0 V within 5–14 s | JP1 open; the bench test; nothing after that: CoSTOS tests it at every start and every night |
+| **The stall guard** (costosd, guard.rs) | the control loop hung, the process still alive | CoSTOS exits after 30 s, Docker starts it again | `--restart unless-stopped` in the `docker run` (it is in the command above) |
+| **The SoC watchdog** (the Pi's, armed by the host's systemd) | the kernel or the whole Pi hung | the Pi reboots, Docker starts CoSTOS | `RuntimeWatchdogSec=15`, 6.3 step 4a |
+
+Step by step:
+
+| # | When | Do | Check |
+|---|---|---|---|
+| 1 | Before fitting the HAT | Jumper **JP1 open** (it forces the watchdog on for bench work and makes it useless) | by eye |
+| 2 | Bench test (6.2) | `costos-bringup watchdog` (3.1) | every row 🟢: on after ≈ 2 s, off 5–14 s after the last heartbeat, terminal at 0 V with it |
+| 3 | Host (6.3 step 4a) | `RuntimeWatchdogSec=15`, reboot | `systemctl show -p RuntimeWatchdogUSec` → `15s` |
+| 4 | Every `docker run` | keep `--restart unless-stopped`; **never `--no-watchdog-test`** outside the bench (it turns off both tests) | the command |
+| 5 | First start | wait about 30 s | `docker logs costos 2>&1 \| grep watchdog` → "self-test ok, … off 9.0 s after the last heartbeat"; LED WD on; no red banner on the web page |
+| 6 | The morning after | — | `docker logs costos 2>&1 \| grep "nightly test"` → "nightly test ok"; or `costos_watchdog_selftest_age_seconds` below a day |
+| 7 | From then on | nothing; look when a banner appears | `costos_watchdog_timeout_seconds` in Grafana: a flat line; a slow drift shows ageing parts |
+
+**The red banners** on every page (they stay until the next test
+passes; a restart of CoSTOS tests again at once):
+
+| Banner | Means | Do | Rating |
+|---|---|---|---|
+| "… never switches off" | a hang would not stop the pump | JP1 open? Then restart; if it repeats, the board (C18, Q5) | 🔴 the pump unprotected |
+| "… never saw it switch on" / "didn't switch on again" / "off for … while CoSTOS is running" | the pump gets no signal and can't run | the log (failing control seconds?), LED WD, restart; then the board | 🔴 no solar heat |
+| "… couldn't read its state (GPIO 20)" | unknown whether the stop works | restart; then the readback (Q14) | 🟡 |
+| "… switch-off time of N s, outside 3–20 s" | it works, a part drifts | have the board checked (R49/R50, C18) | 🟡 |
+| "… not tested for 3 d" | the nightly test found no quiet 10 minutes | nothing wrong yet; a restart tests at once | 🟡 |
 
 ## 7. Why root, and how it could run without
 

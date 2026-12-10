@@ -341,6 +341,9 @@ reasoning, simulation and failure analysis are in
   pump is needed; after 48 h without one at the next quiet 10 minutes).
   With the pump permanently powered this circuit is the only hardware
   stop path, so a broken part must not wait for the next restart to show.
+  A failed test, a timeout outside the limits, the readback "off" while
+  running, or no test for 3 days put a red banner on every web page
+  (what each means and what to do: bring-up 6.4).
 - **Timeout 5–14 s, kept** (2026-12-10): the software stops the heartbeat
   1 s after a failed control second, so a longer timeout would catch no
   extra fault; it would only let the pump run longer after a hang and
