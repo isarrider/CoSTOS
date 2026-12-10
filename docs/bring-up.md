@@ -259,7 +259,10 @@ costosd --state-dir /var/lib/costos --hat
 
 What happens at the start, in order: PWM to 0 %, relay off, the S1 and
 1-Wire readers start, the watchdog self-test (10–20 s, `--no-watchdog-test`
-skips it), then the control loop. Each second that reaches the PWM write
+skips it and the nightly one), then the control loop. Each night between
+02:00 and 05:00, with the pump at 0 % for 10 minutes, the same test runs
+again inside the loop (`watchdog: nightly test ok …` in the log; given up
+when the pump is needed). Each second that reaches the PWM write
 feeds the heartbeat; when the loop hangs for 1 s the heartbeat stops, the
 outputs go off 5–14 s later. On SIGTERM the PWM goes to 0 % at once.
 
@@ -272,7 +275,8 @@ All `costos_` + the name, every second:
 
 | Series | Meaning | Alarm when |
 |---|---|---|
-| `watchdog_selftest_ok`, `watchdog_timeout_seconds` | the start's self-test | 0, or outside 3–20 s |
+| `watchdog_selftest_ok`, `watchdog_timeout_seconds` | the last self-test: the start's, then the nightly one | 0, or outside 3–20 s |
+| `watchdog_selftests_total`, `watchdog_selftest_age_seconds`, `watchdog_retest_running` | tests so far, age of the last, a nightly test running now | age above about 2 days |
 | `watchdog_on`, `heartbeat_beating` | readback (GPIO 20) and heartbeat now | 0 while driving |
 | `s1_ohms`, `s1_vsat` | S1 resistance without the 50 Ω, the comparator's saturation (fraction of the rail) | v_sat drifts far from ≈ 0.035 |
 | `s1_rejected_share` | late-interrupt periods thrown away | ≫ 5 % |
@@ -523,9 +527,12 @@ alarms, settings, `hat.json` and the unsent metrics).
 
 Two things differ from the native service: the log is `docker logs`
 (the journal's priorities from section 5 only apply under systemd), and
-there is no systemd watchdog restarting a hung daemon (`WatchdogSec=` is
-per unit; Docker's HEALTHCHECK only marks the container unhealthy, it
-restarts nothing). The HAT's own watchdog protects the pump either way.
+there is no systemd watchdog (`WatchdogSec=` is per unit; Docker's
+HEALTHCHECK only marks the container unhealthy, it restarts nothing).
+Instead costosd's **stall guard** ends the process when no control second
+came for 30 s (log line "the control loop hangs; exiting with 70"), and
+`--restart unless-stopped` starts it again. The HAT's own watchdog
+protects the pump either way.
 The **SoC watchdog** is the host's and works the same with Docker (step
 4a of 6.3).
 

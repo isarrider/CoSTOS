@@ -336,7 +336,20 @@ reasoning, simulation and failure analysis are in
   parallel, the coupling capacitors two in series.
 - **Readback on GPIO 20** (pin 38, through Q14, low = watchdog on): at
   every start the self-test stops the heartbeat and measures the real
-  timeout (alarm outside about 3–20 s).
+  timeout (alarm outside about 3–20 s), and **again every night**
+  (02:00–05:00, the pump at 0 % for 10 minutes, given up at once when the
+  pump is needed; after 48 h without one at the next quiet 10 minutes).
+  With the pump permanently powered this circuit is the only hardware
+  stop path, so a broken part must not wait for the next restart to show.
+- **Timeout 5–14 s, kept** (2026-12-10): the software stops the heartbeat
+  1 s after a failed control second, so a longer timeout would catch no
+  extra fault; it would only let the pump run longer after a hang and
+  make every test slower:
+
+  | Timeout | Rides through Linux stalls up to | Pump runs on after a hang | A test takes | Rating |
+  |---|---|---|---|---|
+  | **5–14 s** (chosen) | ≈ 5 s | ≤ 14 s | 10–20 s | 🟢 |
+  | 30–60 s | ≈ 30 s | up to 1 min | 35–65 s | 🟡 no gain |
 - LED "WD", and jumper JP1 to force `WD_OK` for bench tests (clearly
   marked, open by default).
 - Built only from JLCPCB basic parts for a few cents; the 74LVC1G123 it

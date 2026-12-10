@@ -1046,11 +1046,15 @@ supply).
       alarm (`costos_alarm{kind}`, 6.2).
   - **PWM output readback** (6.2, "PWM output check"):
     - `costos_pump_output_duty_01`: the duty measured at the terminal, %.
-    - `costos_watchdog_selftest`: 1 if the last start-up self-test passed,
-      0 if it failed.
-    - `costos_watchdog_timeout_seconds`: the watchdog timeout measured at
-      the last start through the readback on GPIO 20; a slow drift shows
-      ageing parts long before they fail.
+    - `costos_watchdog_selftest_ok`: 1 if the last self-test passed (the
+      start's, or the nightly one), 0 if it failed.
+    - `costos_watchdog_timeout_seconds`: the watchdog timeout measured by
+      the last test through the readback on GPIO 20 (the start's to 50 ms,
+      the nightly one to the second); a slow drift shows ageing parts long
+      before they fail.
+    - `costos_watchdog_selftests_total`, `costos_watchdog_selftest_age_seconds`:
+      tests so far and the age of the last one; an age well above a day
+      means the nightly test never finds a quiet moment.
   - **Supply voltage** (6.2, "supply under-voltage"):
     - `costos_supply_undervoltage`: 1 while the Pi reports under-voltage,
       else 0.
@@ -2290,7 +2294,7 @@ frequency table from 5.3 behind a "Which frequency?" link. **The 1-Wire map** mo
 | M1 | ~~Live settings in `costosd`~~ | **Done** (2026-12-08): a new revision takes effect at the next cycle boundary without a restart, logged with its field-by-field diff; draft → review → apply, author and based-on revision in every revision, stale changes refused (7.3); the commands of 6.3 "Settings by hand" until the web interface. Tested with a running daemon changed by a second process. Open: the web pages (milestone 5); hardware settings switching outputs off while applied, once the document has any | — | — | 🟢 |
 | M2 | ~~Persist the latched alarms~~ | **Done**: `alarms.json` beside the counters, written when the latched state changes, restored at the start (the inhibit holds from the first second), `--acknowledge-alarms` (6.3). Tested: an inhibited pump stays off a whole sunny simulated day after a restart. Open: acknowledging from the web interface | — | — | 🟢 |
 | M3 | ~~Runtime around the loop~~ | **Done**: SIGTERM saves the counters, Docker image (6.3), metrics push with a buffer (1 h uncompressed, then the time stamp once and zstd, 176×, 512 MB by default; VictoriaMetrics ≥ v1.114.0), saved across a restart, samples held (stamped from the boot, no time limit) until the kernel reports the clock synchronized or `clock-set` confirms a hand-set clock, then shifted to real time, web banners for an unsynchronized clock and a day without VictoriaMetrics (6.5); log priorities for the journal; systemd unit with notify and watchdog, sandboxed (6.6, bring-up 5); 1-Wire without bulk conversion slower but not faulty. Open: release binaries and a tarball/`.deb` from CI. Decided against: a continuous disk spill, `tracing` | — | small | 🟢 |
-| M4 | ~~Hardware backend~~ | **Done in software**: `costos-hal` (Linux and simulated HAT, S1 and 1-Wire readers, pump with readback check, heartbeat only while cycles succeed, watchdog self-test at every start), `costosd --hat` (with `--shadow`: own S2–S10, the BX's S1 and decision, pump not driven), `costos-bringup` (docs/bring-up.md). Open: the bench test on the real RevB board, and the S1 offset after the changeover (bring-up 4.2) | the board | bench: 1 afternoon | 🟢 |
+| M4 | ~~Hardware backend~~ | **Done in software**: `costos-hal` (Linux and simulated HAT, S1 and 1-Wire readers, pump with readback check, heartbeat only while cycles succeed, watchdog self-test at every start and every night (2026-12-10), a stall guard that exits a hung daemon outside systemd so Docker restarts it), `costosd --hat` (with `--shadow`: own S2–S10, the BX's S1 and decision, pump not driven), `costos-bringup` (docs/bring-up.md). Open: the bench test on the real RevB board, and the S1 offset after the changeover (bring-up 4.2) | the board | bench: 1 afternoon | 🟢 |
 | SW11 | Optional two-point calibration per channel | Gain and offset per channel in the settings document (`costos-config`), applied in `costos-cycle` before the offset; the web interface guides through it (connect 1000 Ω, confirm, connect about 1400 Ω, confirm). Recommended at least for S4/S5 (HAT D27, 4.1); now DS18B20s, so it is their ice-water / near-boiling calibration in H5 entered as gain and offset | H5, web interface | small | 🟡 |
 | SW12 | Night check of S4 against S5 | S4 reads 0.4–1.0 K above S5 at night in the BX recording, more in summer than in November (8.1). Find out how much of it is real (heat from the store reaching the flow pipe) before an automatic night zeroing of the pair is considered; with the DS18B20s, compare after their calibration | H5 | small | 🟢 |
 | SW13 | ~~Pt1000 ramp decoder~~ | **Done**: `costos-pt1000` (edges → duty → exact ramp model → °C, two or three references, faults mapped), checked against Gemini's ngspice netlist; jitter table in 5.1. The GPIO edges (gpio-cdev v2, kernel timestamps), the round schedule (references 1.0/1.5/2.0 kΩ interleaved with sensor windows, 30 ms settle, 350 ms window) and the averaging (A + D4, 5.1) are in `costos-hal` (M4). Open: the bench test (`costos-bringup s1`, bring-up 3.4) | the RevB board | — | 🟢 |
