@@ -798,7 +798,10 @@ fn run(o: &Options) -> Result<(), String> {
             active = new;
         }
         let config = &active.config;
-        let (next, out) = costos_cycle::step(config, state, tick.now, tick.time_of_day, &raw);
+        // A tripped HAT (hat.rs) holds the output off: the control asks
+        // for 0 % too, so page, metrics and counters match the pump.
+        let state_in = state.with_output_off(backend.output_off());
+        let (next, out) = costos_cycle::step(config, state_in, tick.now, tick.time_of_day, &raw);
         state = next;
         backend.apply(out.duty);
 

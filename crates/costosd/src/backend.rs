@@ -146,6 +146,12 @@ pub trait Backend {
     fn health(&self) -> Vec<(&'static str, f64)> {
         Vec::new()
     }
+    /// Whether the hardware holds the pump output off for good (the
+    /// HAT's trip): the control then asks for 0 %, so everything shown
+    /// and counted matches what reaches the pump.
+    fn output_off(&self) -> bool {
+        false
+    }
     /// Problems for the web page's red banners: each one says what is
     /// wrong, what it means for the pump and what to do. Empty when fine.
     fn problems(&self) -> Vec<String> {

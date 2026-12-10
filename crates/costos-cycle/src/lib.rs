@@ -167,6 +167,11 @@ pub struct CycleState {
     monitor: MonitorState,
     heat: HeatState,
     inhibit: bool,
+    /// The hardware has switched the pump output off for good (the HAT's
+    /// trip, `costosd` `hat.rs`): the control asks for 0 % like with the
+    /// inhibit, so the web page, the metrics and the counters show what
+    /// really reaches the pump. Not saved: a restart tests the board again.
+    output_off: bool,
 }
 
 impl CycleState {
@@ -180,6 +185,7 @@ impl CycleState {
             monitor: MonitorState::default(),
             heat: HeatState::from_counters(counters),
             inhibit: false,
+            output_off: false,
         }
     }
 
@@ -226,6 +232,16 @@ impl CycleState {
         Self {
             monitor: self.monitor.with_latched(l.alarms),
             inhibit: l.inhibit,
+            ..self
+        }
+    }
+
+    /// Whether the hardware holds the pump output off (see the field);
+    /// set by the daemon before each step from its backend.
+    #[must_use]
+    pub const fn with_output_off(self, off: bool) -> Self {
+        Self {
+            output_off: off,
             ..self
         }
     }
@@ -314,7 +330,7 @@ pub fn step(
     };
     let (solar_state, solar_out) = solar::step(&config.solar, state.solar, &inputs);
 
-    let requested = if state.inhibit {
+    let requested = if state.inhibit || state.output_off {
         Duty::OFF
     } else {
         solar_out.requested
@@ -370,6 +386,7 @@ pub fn step(
             monitor,
             heat,
             inhibit,
+            output_off: state.output_off,
         },
         CycleOutput {
             duty,
@@ -484,6 +501,40 @@ mod tests {
     /// A saved inhibit holds from the very first second after a restart:
     /// a warm collector over a cool store would start the pump, but the
     /// pump stays off and the alarm is shown, until acknowledged.
+    /// The hardware holds the output off: 0 % whatever the sun, no
+    /// start counted, nothing latched or saved; lifted, the pump runs.
+    #[test]
+    fn output_off_holds_the_pump_at_zero() {
+        let cfg = config();
+        let mut s = CycleState::start(Counters::default());
+        for t in 0..200 {
+            let (ns, o) = step(
+                &cfg,
+                s.with_output_off(true),
+                Seconds::new(t),
+                TimeOfDay::MIDNIGHT,
+                &readings(60.0),
+            );
+            s = ns;
+            assert!(o.duty.is_off(), "second {t}");
+        }
+        assert_eq!(s.counters().starts, 0);
+        assert!(!s.latched().any(), "not saved: a restart tests again");
+        let mut ran = false;
+        for t in 200..400 {
+            let (ns, o) = step(
+                &cfg,
+                s.with_output_off(false),
+                Seconds::new(t),
+                TimeOfDay::MIDNIGHT,
+                &readings(60.0),
+            );
+            s = ns;
+            ran |= !o.duty.is_off();
+        }
+        assert!(ran);
+    }
+
     #[test]
     fn latched_inhibit_survives_a_restart() {
         let cfg = config();

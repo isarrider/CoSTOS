@@ -417,6 +417,18 @@ impl Hat {
         reference: Option<Vbus2Influx>,
         zone: jiff::tz::TimeZone,
     ) -> Result<Self, String> {
+        Self::start_with(o, reference, zone, costos_hal::sim::PwmFault::None)
+    }
+
+    /// [`Hat::start`] with a fault in the simulated driver chain from the
+    /// first moment (tests of the trip at the start; ignored for the real
+    /// HAT).
+    fn start_with(
+        o: &HatOptions,
+        reference: Option<Vbus2Influx>,
+        zone: jiff::tz::TimeZone,
+        sim_fault: costos_hal::sim::PwmFault,
+    ) -> Result<Self, String> {
         let (lines, map, sim) = match o.kind {
             HatKind::Real => {
                 let cfg =
@@ -432,6 +444,7 @@ impl Hat {
             }
             HatKind::Sim => {
                 let (hat, lines) = SimHat::new(SimParams::default());
+                hat.set_pwm_fault(sim_fault);
                 let map: BTreeMap<Slot, String> =
                     SIM_VALUES.iter().map(|&(s, _)| (s, sim_rom(s))).collect();
                 for (s, v) in SIM_VALUES {
@@ -537,6 +550,24 @@ impl Hat {
             hat.trip(format!(
                 "the watchdog self-test at the start failed ({e:?})"
             ));
+        }
+        // Right after the self-test the watchdog is on again and the PWM
+        // at 0 %: one readback now catches a terminal stuck high (Q4 or
+        // Q6 shorted) within about 2 s of it coming on, instead of 5 s
+        // after the control loop has begun. Only a clear high (more than
+        // half the window) trips this early; the loop's 5-second rule
+        // covers the rest.
+        if hat.drive && hat.tripped.is_none() && hat.selftest.is_some() {
+            hat.wd_on = hat.watchdog_on();
+            match hat.pump.check() {
+                Ok(c) if c.measured.is_some_and(|m| m > 0.5) => hat.trip(
+                    "the pump terminal is high right after the watchdog self-test, with 0 % \
+                     commanded (a shorted driver transistor, Q4 or Q6?)"
+                        .into(),
+                ),
+                Ok(_) => {}
+                Err(e) => log_err!("PWM readback: {e}"),
+            }
         }
         Ok(hat)
     }
@@ -719,6 +750,10 @@ impl Backend for Hat {
 
     fn lateness(&self) -> Option<Duration> {
         Some(self.clock.lateness())
+    }
+
+    fn output_off(&self) -> bool {
+        self.tripped.is_some()
     }
 
     fn problems(&self) -> Vec<String> {
@@ -1019,6 +1054,29 @@ mod tests {
         hat.apply(Duty::new(60).unwrap());
         assert_eq!(hat.pump.duty(), Duty::OFF);
         assert!(hat.health().contains(&("pwm_trip", 1.0)));
+    }
+
+    /// Q4 shorted from the start: caught by the readback right after the
+    /// self-test, before the control loop's first second; the control is
+    /// held at 0 % from then on (`output_off`).
+    #[test]
+    fn trip_right_after_the_self_test() {
+        let hat = Hat::start_with(
+            &HatOptions {
+                kind: HatKind::Sim,
+                onewire: BTreeMap::new(),
+                pwm_hz: 500,
+                drive: true,
+                watchdog_test: true,
+            },
+            None,
+            jiff::tz::TimeZone::UTC,
+            costos_hal::sim::PwmFault::HighWhileWatchdogOn,
+        )
+        .unwrap();
+        let why = hat.tripped.clone().expect("tripped at the start");
+        assert!(why.contains("right after"), "{why}");
+        assert!(hat.output_off());
     }
 
     /// A readback that never matches trips after 10 s; a healthy board at
