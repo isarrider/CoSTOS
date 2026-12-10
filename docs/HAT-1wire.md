@@ -422,6 +422,28 @@ light pipes above them.
 | ≈ 7 V (+V_DRV) | voltage doubler on the HAT (D25) | pump driver chain, PWM output | < 15 mA (the doubler draws ≈ 10 mA more from the 5 V) |
 | 3.3 V | Pi header pins 1/17 | S1 front end (RevB; rev A: MAX31865), 1-Wire level shifting, pull-ups | < 30 mA |
 
+**What it draws in practice** (estimates from the numbers in this
+section and the driver calculation in HAT-development 2, not measured
+yet; bring-up 6.2 step 8 measures them):
+
+| Consumer | Rail | Current |
+|---|---|---|
+| Voltage doubler (runs all the time) | 5 V | ≈ 10 mA |
+| Pump driver and the pump's PWM input | ≈ 7 V, from the doubler (about twice that from the 5 V) | ≈ 0–9 mA with the duty |
+| LEDs PWR, WD, PUMP1, R1 | 5 / 3.3 / 7 V | ≈ 1–3 mA each, PUMP1 and R1 only while on |
+| S1 front end, 1-Wire pull-ups | 3.3 V | a few mA |
+| 9 DS18B20, converting most of each second | 3.3 V | ≈ 1–1.5 mA each while converting, ≈ 10–14 mA together |
+| An external relay on REL1: SSR / 5 V relay coil | 5 V | < 20 mA / up to ≈ 100 mA |
+
+| Situation | Current | Power | Rating |
+|---|---|---|---|
+| Pump off | ≈ 30–40 mA | ≈ 0.15 W | 🟢 |
+| Pump running, SSR on | ≈ 60–80 mA | ≈ 0.3 W | 🟢 |
+| Worst case: mechanical relay coil, pump at 100 % | ≈ 150 mA | ≈ 0.75 W | 🟢 within the budget above |
+
+Next to the Pi 5 itself (roughly 2.5–3 W idle) the HAT is a small part
+of the controller's consumption.
+
 ## 5. Pin assignment
 
 **RevB**, from its netlist (`CoSTOS_HAT_RevB.net`, connector J1). The same

@@ -112,6 +112,11 @@ gpio=27=ip,pu   # LTC2983 INTERRUPT (conversion done)
   converter chip costs about €1 more than on the 1-Wire edition
   ([HAT-1wire.md 8.1](HAT-1wire.md#81-parts-list-with-prices-rev-a-as-fitted-per-board)), for the bigger terminal block and the protection of the
   16 sensor wires.
+- **Current draw:** the LTC2983 takes 15 mA typical (20 mA at most) from
+  the 3.3 V while it converts, in place of the 1-Wire edition's S1 front
+  end and second 1-Wire bus: in total roughly the same, about 10 mA more
+  ([HAT-1wire.md 4.9](HAT-1wire.md#49-power-budget): ≈ 0.2–0.35 W in normal
+  operation).
 - **Sourcing:** LCSC rarely has the LTC2983 in stock. For JLCPCB assembly
   the chips are bought at DigiKey (≈ €39) and consigned to JLCPCB, or
   AISLER assembles with EU-sourced parts. Order the lead-free variant:

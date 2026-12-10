@@ -88,6 +88,15 @@ be BX Plus inputs S1–S8.
   - **Bus A** (HAT 1W-A, GPIO4): along the store, S2 → S3 → S4 → S5.
   - **Bus B** (HAT 1W-B, GPIO17): along the heating pipes, S6 → S7 → S8,
     then S9/S10 at the store top (hot-water draw, measurement only).
+  - **Genuine DS18B20s**: most cheap probes carry clones (offsets of
+    several kelvin, noise); buy at least S2–S5 from an authorised
+    distributor. `costos-bringup onewire` flags recognisable clones
+    (bring-up 3.5).
+  - **Spares at home**: 2–3 genuine DS18B20 probes, at least one with a
+    silicone cable (like S4/S5), and one Pt1000 for the collector (S1).
+    A dead probe is then swapped in minutes: the ROM ID only tells CoSTOS
+    which probe is which slot, so the new one is just assigned to the old
+    one's slot (today in `hat.json`, with W2 in the web interface).
   - The new sensors read slightly differently from the old Pt1000s (about
     ±0.5 K, different seat in the sleeve). Per-sensor calibration
     offsets, set against the BX Plus during shadow mode, keep the

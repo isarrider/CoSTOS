@@ -202,8 +202,24 @@ read too early). The tool shows the raw values; `costosd` treats a single
 CRC error, power-on value or implausible jump as a glitch and keeps the
 last good value for up to 3 s, so only a lasting problem reaches the
 control (a sensor gone from the bus is reported at once). To find out which ROM ID is which, warm one sensor in
-your hand and watch which value rises. The tool ends with a skeleton of
-the map:
+your hand and watch which value rises.
+
+**Genuine or clone?** After the rounds the tool checks every sensor
+(`costos_hal::ds18b20`, after Chris Petrich's survey,
+<https://github.com/cpetrich/counterfeit_DS18B20>), from harmless reads
+only: the ROM code and the scratchpad the kernel shows anyway, never an
+undocumented function code (those can ruin a sensor). About 750 ms per
+sensor.
+
+| Result | Meaning | What to do |
+|---|---|---|
+| 🟢 likely genuine | ROM `28-0000…` and the scratchpad's reserved bytes as on the genuine part | nothing |
+| 🟢 suspect | passes, but in the one way a clone imitates (ROM `28-000000…`), or the scratchpad couldn't be read | nothing; bought from a distributor it is genuine |
+| 🟡 clone | a test fails; the family and what it is known for (offset, noise) in the "Why" column | calibrate it (ice water, near boiling) or keep it away from S2–S5, which the control uses |
+
+Most probes sold on marketplaces carry clones; probes with a genuine chip
+come from authorised distributors (DigiKey, Mouser, TME). The tool ends
+with a skeleton of the map:
 
 ```
 --onewire S?=28-…,S?=28-…
@@ -416,7 +432,8 @@ from the same image as CoSTOS (`--entrypoint /costos-bringup`) with
 | 5 | S1 | … `s1 --ohms 1100`, then 1385.1 and 1758.6 Ω; under load once (3.4) | 🟢 at 1100 Ω |
 | 6 | 1-Wire | … `onewire --rounds 20` with the sensors on their terminals (3.5); if they are already mounted at the store, do this in 6.3 instead | every sensor answers |
 | 7 | *(if 6 was done)* the map | the skeleton into `/mnt/dietpi_userdata/docker-data/volumes/costos/_data/hat.json`, warming one sensor at a time (3.5) | |
-| 8 | Clean up | `apt purge gpiod raspi-utils-core && apt autoremove` if step 1 was done (or keep them: a few hundred KB) | `docker ps -a` shows no test container |
+| 8 | *(optional)* current draw | a USB-C power meter between the supply and the Pi: once without the HAT, once with it (idle, then `pwm --duty 100` and `relay`) | the HAT's share as estimated in HAT-1wire 4.9: ≈ 0.15 W idle, ≈ 0.3 W pump and SSR on, below 1 W with a relay coil |
+| 9 | Clean up | `apt purge gpiod raspi-utils-core && apt autoremove` if step 1 was done (or keep them: a few hundred KB) | `docker ps -a` shows no test container |
 
 After 6.2 the Pi is exactly the base system of 6.1, plus `hat.json`.
 
