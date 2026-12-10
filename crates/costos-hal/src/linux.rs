@@ -106,8 +106,10 @@ pub fn open(cfg: &LinuxConfig) -> io::Result<HatLines> {
         heartbeat: out(pins::WD_HB)?,
         wd_readback: Box::new(GpioIn::open(pins::WD_RB)?),
         pwm: Box::new(SysfsPwm::open(&cfg.pwm_chip, cfg.pwm_channel)?),
-        // D33: inverted at the pin (low = terminal high).
-        pwm_readback: Box::new(GpioEdges::open_inverted(pins::RB1)?),
+        // Rev B (D33 there: R31 10 kΩ) reads the terminal through a
+        // divider: not inverted. `open_inverted` stays for the transistor
+        // readback of the H3 design (HAT-development 10.3).
+        pwm_readback: Box::new(GpioEdges::open(pins::RB1)?),
         relay: out(pins::REL1)?,
         onewire: Box::new(SysfsOneWire::new(&cfg.w1_devices)),
     })
@@ -212,6 +214,7 @@ impl GpioEdges {
     /// inverts the level and the edges (`active_low`), so the decoding
     /// sees the signal itself. D33's PWM readback (Q21 pulls GPIO 6 low
     /// while the terminal is above about 2.1 V).
+    #[allow(dead_code)] // the H3 design's transistor readback; rev B uses a divider
     fn open_inverted(gpio: u32) -> io::Result<Self> {
         Self::open_with(gpio, true)
     }

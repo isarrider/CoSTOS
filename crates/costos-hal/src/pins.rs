@@ -19,7 +19,7 @@
 //! | 23 | 16 | `FB1` | input | pump 1 feedback (not used yet) |
 //! | 24 | 18 | `WD_HB` | output | watchdog heartbeat (software toggle, never hardware PWM) |
 //! | 20 | 38 | `WD_RB` | input | watchdog readback: **low = watchdog on** (outputs enabled) |
-//! | 6 | 31 | `RB1` | input, both edges, **active low** | readback of what leaves the PWM terminal: Q21 pulls it low while the terminal is above ≈ 2.1 V (D33) |
+//! | 6 | 31 | `RB1` | input, both edges | readback of what leaves the PWM terminal: rev B's divider R31 10 kΩ / R32 10 kΩ with a clamp to 3.3 V (D33); the H3 design's transistor readback would be active low |
 //! | 25 | 22 | `REL1` | output | relay 1 (switched 5 V, cut by the watchdog) |
 //! | 5 | 29 | `REL2_SPARE` | output | relay 2, not fitted |
 //!
