@@ -183,6 +183,75 @@ fn retest_due(since_test: Duration, pump_off_for: Option<Duration>, tod: u32) ->
     quiet && (night || since_test >= RETEST_OVERDUE)
 }
 
+/// The readback says "off" while driving, outside a test, this long:
+/// a banner (the pump can't run). Longer than a test's back-on phase.
+const WD_OFF_BANNER: Duration = Duration::from_secs(20);
+/// No test for this long while the nightly test is on: a banner. The
+/// catch-up after 48 h failed for another day.
+const RETEST_BANNER: Duration = Duration::from_secs(72 * 3600);
+
+/// The watchdog's banners for the web page (pure, tested below).
+///
+/// - `selftest`, `when`: the last test's result and "at the start" /
+///   "last night";
+/// - `off_for`: how long the readback has said "off" while driving,
+///   outside a test;
+/// - `untested_for`: since the last test, when the nightly test is on.
+///
+/// Each banner says what it means for the pump and what to check, with
+/// the place in the docs; it stays until the next test passes.
+fn watchdog_problems(
+    selftest: Option<&Result<SelfTestReport, SelfTestError>>,
+    when: &str,
+    off_for: Option<Duration>,
+    untested_for: Option<Duration>,
+) -> Vec<String> {
+    const SEE: &str = "(HAT-1wire 4.6; bring-up \"watchdog\" repeats the test)";
+    let mut out = Vec::new();
+    match selftest {
+        Some(Err(SelfTestError::NeverOff)) => out.push(format!(
+            "Watchdog: the test {when} found it never switches off. If CoSTOS hangs, nothing \
+             stops the pump in hardware. Check that jumper JP1 (bench tests) is open, then \
+             restart CoSTOS to test again {SEE}."
+        )),
+        Some(Err(SelfTestError::NeverOn)) => out.push(format!(
+            "Watchdog: the test {when} never saw it switch on, so the pump gets no signal and \
+             can't run. Check the heartbeat (GPIO 24) and the WD LED, then restart CoSTOS {SEE}."
+        )),
+        Some(Err(SelfTestError::NotBackOn)) => out.push(format!(
+            "Watchdog: after the test {when} it didn't switch on again, so the pump can't run. \
+             Restart CoSTOS; if it repeats, the board needs checking {SEE}."
+        )),
+        Some(Err(SelfTestError::Readback)) => out.push(format!(
+            "Watchdog: the test {when} couldn't read its state (GPIO 20), so it isn't known \
+             whether the hardware can stop the pump. Restart CoSTOS {SEE}."
+        )),
+        Some(Ok(rep)) if !rep.in_range => out.push(format!(
+            "Watchdog: the test {when} measured a switch-off time of {:.0} s, outside 3-20 s. \
+             It still works, but a part is drifting or failing (drain resistors R49/R50, \
+             capacitor C18); have the board checked {SEE}.",
+            rep.timeout.as_secs_f64()
+        )),
+        _ => {}
+    }
+    if let Some(d) = off_for.filter(|d| *d >= WD_OFF_BANNER) {
+        out.push(format!(
+            "Watchdog off for {} while CoSTOS is running: the pump gets no signal and can't \
+             run. The heartbeat doesn't reach the board, or a control second keeps failing \
+             (see the log) {SEE}.",
+            crate::webview::human(d)
+        ));
+    }
+    if let Some(d) = untested_for.filter(|d| *d >= RETEST_BANNER) {
+        out.push(format!(
+            "Watchdog not tested for {}: the nightly test needs the pump at 0 % for 10 \
+             minutes. Nothing is wrong yet; a restart of CoSTOS tests it at once.",
+            crate::webview::human(d)
+        ));
+    }
+    out
+}
+
 /// Logs a self-test's result (`what`: "self-test" at the start,
 /// "nightly test").
 fn log_selftest(what: &str, r: &Result<SelfTestReport, SelfTestError>) {
@@ -285,6 +354,10 @@ pub struct Hat {
     /// The last test (or the start, if it was skipped); tests so far.
     last_test: Instant,
     tests: u64,
+    /// "at the start" or "last night": which test `selftest` is from.
+    selftest_when: &'static str,
+    /// Since when the readback says "off" while driving outside a test.
+    wd_off_since: Option<Instant>,
     /// Since when the pump is at 0 % (`None`: running).
     pump_off_since: Option<Instant>,
     /// Local time of day of this second, s (from `tick`).
@@ -409,6 +482,8 @@ impl Hat {
             last_test: Instant::now(),
             tests: u64::from(selftest.is_some()),
             pump_off_since: None,
+            selftest_when: "at the start",
+            wd_off_since: None,
             tod: 0,
             settle_until: None,
             pwm_last: None,
@@ -552,6 +627,17 @@ impl Backend for Hat {
         Some(self.clock.lateness())
     }
 
+    fn problems(&self) -> Vec<String> {
+        let now = Instant::now();
+        watchdog_problems(
+            self.selftest.as_ref(),
+            self.selftest_when,
+            self.wd_off_since.map(|t| now.saturating_duration_since(t)),
+            self.retest
+                .then(|| now.saturating_duration_since(self.last_test)),
+        )
+    }
+
     #[allow(clippy::cast_precision_loss)]
     fn health(&self) -> Vec<(&'static str, f64)> {
         let b = |x: bool| if x { 1.0 } else { 0.0 };
@@ -654,6 +740,14 @@ impl Hat {
             }
         }
         self.step_retest(now);
+        // The readback "off" while driving, outside a test and its settle
+        // time: the pump can't run (a banner after 20 s).
+        let settling_now = self.settle_until.is_some_and(|t| now < t);
+        if self.wd_on == Some(false) && !self.recheck.running() && !settling_now {
+            self.wd_off_since.get_or_insert(now);
+        } else {
+            self.wd_off_since = None;
+        }
         let settling = self.settle_until.is_some_and(|t| now < t);
         if !self.recheck.running() && !settling {
             self.check_pwm();
@@ -667,6 +761,7 @@ impl Hat {
         if let RecheckStep::Done(r) = self.recheck.step(&self.hb, now, self.wd_on) {
             log_selftest("nightly test", &r);
             self.selftest = Some(r);
+            self.selftest_when = "last night";
             self.last_test = now;
             self.tests = self.tests.saturating_add(1);
             return;
@@ -723,6 +818,38 @@ mod tests {
         // Without S2 the control can't run.
         assert!(load_map(&dir, Some("S3=28-aaaaaaaaaaaa")).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The watchdog banners: one per failure, the drift, "off while
+    /// running" after 20 s, "not tested" after 3 days; none when fine.
+    #[test]
+    fn watchdog_banners() {
+        let s = Duration::from_secs;
+        let ok = |t: u64, in_range| SelfTestReport {
+            came_on_after: s(2),
+            timeout: s(t),
+            in_range,
+        };
+        assert!(
+            watchdog_problems(Some(&Ok(ok(9, true))), "at the start", None, Some(s(3600)))
+                .is_empty()
+        );
+        assert!(watchdog_problems(None, "at the start", Some(s(19)), None).is_empty());
+        for (e, word) in [
+            (SelfTestError::NeverOff, "JP1"),
+            (SelfTestError::NeverOn, "can't run"),
+            (SelfTestError::NotBackOn, "can't run"),
+            (SelfTestError::Readback, "GPIO 20"),
+        ] {
+            let p = watchdog_problems(Some(&Err(e)), "last night", None, None);
+            assert_eq!(p.len(), 1);
+            assert!(p[0].contains(word) && p[0].contains("last night"), "{p:?}");
+        }
+        let p = watchdog_problems(Some(&Ok(ok(25, false))), "last night", None, None);
+        assert!(p[0].contains("25 s") && p[0].contains("R49"), "{p:?}");
+        let p = watchdog_problems(None, "at the start", Some(s(20)), Some(s(72 * 3600)));
+        assert_eq!(p.len(), 2, "{p:?}");
+        assert!(p[0].contains("Watchdog off for") && p[1].contains("not tested for"));
     }
 
     /// When the nightly re-test is due.

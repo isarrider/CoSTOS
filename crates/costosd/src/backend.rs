@@ -146,6 +146,11 @@ pub trait Backend {
     fn health(&self) -> Vec<(&'static str, f64)> {
         Vec::new()
     }
+    /// Problems for the web page's red banners: each one says what is
+    /// wrong, what it means for the pump and what to do. Empty when fine.
+    fn problems(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// A temperature as a reading. The model always has a value; a NaN (which

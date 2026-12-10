@@ -822,12 +822,18 @@ fn run(o: &Options) -> Result<(), String> {
                         store_kwh: derived::store(&out, &active.settings.store).map(|(_, k)| k),
                         upper_coil_dt: derived::upper_coil_delta_t(&backend.extra()),
                         hot_water: draws.today().map(|(n, min)| (draws.active(), n, min)),
-                        problems: webview::problems(
-                            clock_gate.held_for(),
-                            clock_gate.manual_file().map(std::path::PathBuf::as_path),
-                            in_docker,
-                            metrics.as_ref().and_then(metrics::Metrics::health).as_ref(),
-                        ),
+                        // The hardware's first (watchdog: the pump's only
+                        // hardware stop), then clock and metrics.
+                        problems: backend
+                            .problems()
+                            .into_iter()
+                            .chain(webview::problems(
+                                clock_gate.held_for(),
+                                clock_gate.manual_file().map(std::path::PathBuf::as_path),
+                                in_docker,
+                                metrics.as_ref().and_then(metrics::Metrics::health).as_ref(),
+                            ))
+                            .collect(),
                     },
                 ),
                 i64::try_from(ts).unwrap_or(i64::MAX),

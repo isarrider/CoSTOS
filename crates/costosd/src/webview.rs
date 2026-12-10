@@ -43,12 +43,14 @@ pub struct Context<'a> {
     pub problems: Vec<String>,
 }
 
-/// A duration in words a person reads at a glance: "7 min", "2 h 13 min",
-/// "3 d 4 h".
-fn human(d: Duration) -> String {
+/// A duration in words a person reads at a glance: "45 s", "7 min",
+/// "2 h 13 min", "3 d 4 h".
+pub fn human(d: Duration) -> String {
     let m = d.as_secs() / 60;
     let (days, hours, mins) = (m / 1440, (m / 60) % 24, m % 60);
-    if days > 0 {
+    if m == 0 {
+        format!("{} s", d.as_secs())
+    } else if days > 0 {
         format!("{days} d {hours} h")
     } else if hours > 0 {
         format!("{hours} h {mins} min")
@@ -368,6 +370,7 @@ mod tests {
         ));
         assert!(p[1].contains("12.0 MB of 512 MB, room for about 417 more days"));
         assert_eq!(human(Duration::from_secs(420)), "7 min");
+        assert_eq!(human(Duration::from_secs(25)), "25 s");
         let docker = problems(Some(clock::WARN_AFTER), Some(file), true, None);
         assert!(
             docker[0].contains("/data/clock-set in the container"),
