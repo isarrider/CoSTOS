@@ -52,6 +52,7 @@ mod buffer;
 mod clock;
 mod derived;
 mod draw;
+mod guard;
 mod hat;
 mod host;
 mod metrics;
@@ -734,12 +735,21 @@ fn run(o: &Options) -> Result<(), String> {
 
     // systemd (Type=notify, WatchdogSec=): a no-op elsewhere.
     let mut notify = notify::Notify::from_env();
-    if notify.active() {
+    // Outside systemd (Docker): exit on a hung loop so the restart
+    // policy brings costosd back (guard.rs). Under systemd its own
+    // watchdog does that.
+    let guard = if notify.active() {
         eprintln!("systemd: ready and watchdog notifications on");
-    }
+        None
+    } else {
+        Some(guard::Guard::start())
+    };
     let started = std::time::Instant::now();
     for i in 0..total {
         if stop.load(Ordering::Relaxed) {
+            if let Some(g) = &guard {
+                g.disarm();
+            }
             notify.stopping();
             eprintln!("stop requested: saving counters");
             break;
@@ -982,6 +992,9 @@ fn run(o: &Options) -> Result<(), String> {
             notify.ready();
         }
         notify.alive(|| status_line(tick.day, tod, &out.readings, &out));
+        if let Some(g) = &guard {
+            g.beat();
+        }
         if i % SAVE_EVERY == SAVE_EVERY - 1 {
             persist::save(&counters_path, state.counters())
                 .map_err(|e| format!("counters: {e}"))?;
