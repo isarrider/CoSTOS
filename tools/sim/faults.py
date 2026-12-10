@@ -21,9 +21,10 @@ The readback (R31/R32 to GPIO 6) is judged with the Pi's input levels
 command every second (pwm readback) and at every watchdog test, so a
 fault that changes it is found.
 
-Usage: python3 tools/sim/faults.py [--md] [--gated] [--threshold]
+Usage: python3 tools/sim/faults.py [--md] [--gated] [--threshold] [--revb]
 (needs ngspice; about 4 min on two cores). --gated adds D33's
-watchdog-switched driver supply, --threshold its threshold readback.
+watchdog-switched driver supply, --threshold its threshold readback,
+--revb runs Gemini's rev B output stage (class B) instead of H3.
 """
 
 import os
@@ -93,6 +94,58 @@ MQ20 g19 wdb 0 0 NAO3400
 R59 wd wdb 1k
 """
 
+# Gemini's rev B board as uploaded on 2 Dec 2026 (branch
+# CoSTOS_Hats_2026_12_02_v2, its spice/CoSTOS_HAT_RevB_Full_Sim.cir,
+# subsystem 05): a class-B output stage instead of H3. The driver supply
+# is an ideal 7.43 V here (its LM393 charge pump is not part of the fault
+# list). Node names as ours: pwm = GPIO 18, wd = WD_OK, term = J2 PWM,
+# rb = GPIO 6, vdrv = +V_DRV.
+PARTS_REVB = """
+Vdrv vdrvs 0 7.43
+Rdrv vdrvs vdrv 0.5
+V33 v33 0 3.3
+R33 pwm q4_b 10k
+Q4 q4_c q4_b q4_e MMBT3904
+MQ5 q4_e wd 0 0 QAO3400A
+R35 q4_c q8_b 4.7k
+R36 vdrv q8_b 4.7k
+Q8 ndrv q8_b vdrv S8550
+R37 ndrv 0 2.2k
+Q6 vdrv ndrv p_in MMBT3904
+Q7 0 ndrv p_in S8550
+D4a p_in vdrv D1N4148W
+D4b 0 p_in D1N4148W
+R9A p_in p_mid 100
+R9B p_mid term 100
+R38 term 0 4.7k
+R31 term rb 22k
+R32 rb 0 10k
+D18 rb v33 D1N4148W
+"""
+REVB_MODELS = """
+.model MMBT3904 NPN(IS=6.734f BF=220 VAF=74 IKF=0.066 CJE=4.5p CJC=3.6p TF=300p TR=200n)
+.model S8550    PNP(IS=5.0f   BF=160 VAF=25 IKF=0.500 CJE=18p  CJC=12p  TF=800p TR=300n)
+.model D1N4148W D(IS=2.52n RS=0.568 N=1.752 BV=100 IBV=100u CJO=4p TT=6n)
+.model QAO3400A NMOS(LEVEL=1 VTO=1.05 KP=18.0 RD=0.018 RS=0.015)
+.model QAO3401A PMOS(LEVEL=1 VTO=-0.95 KP=14.0 RD=0.025 RS=0.020)
+"""
+# D33 on rev B: the same watchdog-switched supply, in front of Q8, R36,
+# Q6 and D4a (QW1/QW2/RW1/RW2: placeholders, Gemini's Q19/Q20/R58/R59
+# are taken).
+GATED_REVB = """
+MQW1 vdg gw vdrv vdrv QAO3401A
+RW1 vdrv gw 100k
+MQW2 gw wdb 0 0 QAO3400A
+RW2 wd wdb 1k
+"""
+THRESHOLD_REVB = """
+RT1 term bt 22k
+RT2 bt 0 10k
+QT bt_c bt 0 MMBT3904
+RT3 v33 bt_c 10k
+Rrb bt_c rb 1
+"""
+
 # How each kind of part fails.
 OPEN, SHORT = "open", "short"
 
@@ -146,6 +199,23 @@ V33 v33 0 3.3
 
 def netlist(parts, case):
     pwm, wd = CASES[case]
+    if REVB_MODE:
+        return f"""* fault case, rev B
+{REVB_MODELS}
+Vp pwm 0 {pwm}
+Vw wd 0 {wd}
+{parts}
+Rp term pin 2.2k
+Dp pin 0 DLED
+.model DLED D(Is=1e-18 N=2 Rs=5)
+.tran 2u 8m 0 2u uic
+.measure tran th AVG v(term) from=6.2m to=6.9m
+.measure tran tl AVG v(term) from=7.2m to=7.9m
+.measure tran rh AVG v(rb) from=6.2m to=6.9m
+.measure tran rl AVG v(rb) from=7.2m to=7.9m
+.measure tran vd AVG v(vdrv) from=6m to=8m
+.end
+"""
     return f"""* fault case
 .include {HERE}/models.inc
 .model NAO3400 NMOS(Level=1 Vto=1.05 Kp=20 Lambda=0.01)
@@ -261,23 +331,35 @@ def judge(name, mode, res):
 
 
 GATED_MODE = "--gated" in sys.argv
+REVB_MODE = "--revb" in sys.argv
 THRESHOLD_MODE = "--threshold" in sys.argv
 
 
 def main():
     md = "--md" in sys.argv
     text = PARTS
-    if GATED_MODE:
+    if REVB_MODE:
+        text = PARTS_REVB
+        if GATED_MODE:
+            for pat in (r"^(R36 )vdrv", r"^(Q8 ndrv q8_b )vdrv", r"^(Q6 )vdrv", r"^(D4a p_in )vdrv"):
+                text = re.sub(pat, r"\1vdg", text, flags=re.M)
+            text += GATED_REVB
+        if THRESHOLD_MODE:
+            text = re.sub(r"^(R31|R32|D18) .*\n", "", text, flags=re.M) + THRESHOLD_REVB
+    elif GATED_MODE:
         # Q6's emitter and R36 hang on the switched supply (before the
         # faults are put in, so a shorted Q6 shorts to the switched node).
         text = re.sub(r"^(R36 )vdrv", r"\1vdg", text, flags=re.M)
         text = re.sub(r"^(Q6 c6 poff )vdrv", r"\1vdg", text, flags=re.M)
         text += GATED
-    if THRESHOLD_MODE:
+    if THRESHOLD_MODE and not REVB_MODE:
         text = re.sub(r"^R3[12] .*\n", "", text, flags=re.M) + THRESHOLD
     lines = [l for l in text.strip().splitlines() if l and not l.startswith("*")]
     # Supplies (V...) are the Pi's, not parts of the board: never failed.
-    parts_idx = [i for i, l in enumerate(lines) if not l.startswith("V")]
+    # Rdrv and Rrb are the model's own links (the supply's source
+    # resistance, a wire), not parts.
+    parts_idx = [i for i, l in enumerate(lines)
+                 if not l.startswith("V") and l.split()[0] not in ("Rdrv", "Rrb")]
     jobs = [("none", None, None)]
     for i in parts_idx:
         l = lines[i]
