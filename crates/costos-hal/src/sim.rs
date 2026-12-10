@@ -77,6 +77,21 @@ impl Default for SimParams {
     }
 }
 
+/// A fault in the simulated pump driver chain, for testing CoSTOS's
+/// reaction (HAT-development 10, simulated in ngspice there).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PwmFault {
+    /// Works.
+    #[default]
+    None,
+    /// Q4 shorted: the terminal is high whenever the watchdog is on,
+    /// whatever the PWM says (the watchdog switch Q5 still cuts it).
+    HighWhileWatchdogOn,
+    /// Q6 shorted: the terminal is high always, the watchdog can't stop it
+    /// (until D33's switched driver supply is on the board).
+    HighAlways,
+}
+
 /// A simulated 1-Wire sensor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SimSensor {
@@ -100,6 +115,7 @@ struct World {
     hb_first: Option<Instant>,
     hb_last: Option<Instant>,
     pwm: (u32, Duty),
+    pwm_fault: PwmFault,
     relay: bool,
     onewire: BTreeMap<String, SimSensor>,
     conversions: u64,
@@ -197,6 +213,7 @@ impl SimHat {
             hb_first: None,
             hb_last: None,
             pwm: (500, Duty::OFF),
+            pwm_fault: PwmFault::None,
             relay: false,
             onewire: BTreeMap::new(),
             conversions: 0,
@@ -239,6 +256,11 @@ impl SimHat {
     /// Puts another resistance in place of the S1 sensor, Ω.
     pub fn set_s1_ohms(&self, ohms: f64) {
         lock(&self.world).p.s1_ohms = ohms;
+    }
+
+    /// Breaks the pump driver chain (see [`PwmFault`]).
+    pub fn set_pwm_fault(&self, f: PwmFault) {
+        lock(&self.world).pwm_fault = f;
     }
 
     /// Sets the interrupt jitter σ, s.
@@ -379,10 +401,10 @@ impl EdgeInput for PwmReadback {
         let (cap, realtime) = {
             let mut w = lock(&self.world);
             let (f, duty) = w.pwm;
-            let hf = if w.watchdog_on() {
-                f64::from(duty.percent()) / 100.0
-            } else {
-                0.0
+            let hf = match (w.pwm_fault, w.watchdog_on()) {
+                (PwmFault::HighAlways, _) | (PwmFault::HighWhileWatchdogOn, true) => 1.0,
+                (_, true) => f64::from(duty.percent()) / 100.0,
+                (_, false) => 0.0,
             };
             let now = w.now_ns();
             let cap = pulses(

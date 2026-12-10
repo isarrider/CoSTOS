@@ -60,6 +60,27 @@
 //! after the next 10 quiet minutes. Not in HAT + shadow (nothing driven)
 //! nor with `--no-watchdog-test`.
 //!
+//! **The trip** (P1, HAT-development 10.2): when the board shows that
+//! the pump signal is not what CoSTOS commands in a way that can start or
+//! keep a pump running, CoSTOS stops the heartbeat **for good**, so the
+//! watchdog switches the outputs off (5–14 s), and says so in the log and
+//! on every web page. Only a restart lifts it; the start's self-test and
+//! the readback then check again, so a fault that is still there trips
+//! again within seconds. Trips on:
+//!
+//! | Seen | For | Typical fault | Why a trip helps |
+//! |---|---|---|---|
+//! | the terminal high while 0 % is commanded | 5 s | Q4 shorted (simulated: full speed at 0 %) | the watchdog's Q5 cuts the signal |
+//! | the readback never matches the command | 10 s | a dead driver part, the doubler | the pump would run weakly or erratically |
+//! | the watchdog test failed (start or night) | at once | never off, never on, readback unreadable | the output can't be trusted |
+//!
+//! Not a trip: a timeout outside 3–20 s (the watchdog still works: a
+//! banner), and the "night circulation" alarm (gravity circulation through
+//! a weak check valve looks the same as a running pump; the pump inhibit
+//! already handles the alarms that need it). Q6 shorted or R36 open (the
+//! terminal held high where the watchdog can't reach) need D33 on the
+//! board to be stopped and its threshold readback to be seen.
+//!
 //! **Stopping** (SIGTERM, an error): the backend is dropped, the PWM set to
 //! 0 % and the heartbeat line left low, so the watchdog switches the
 //! outputs off within 5–14 s even if the PWM write failed.
@@ -157,6 +178,14 @@ fn wait_for_first_readings(s1: Option<&S1>, w1: &OneWireReader, limit: Duration)
 
 /// Consecutive PWM readback mismatches before it is logged.
 const PWM_MISMATCH_LOG: u32 = 5;
+/// Seconds of "terminal high while 0 % is commanded" before the trip.
+const TRIP_HIGH_AT_ZERO: u32 = 5;
+/// Seconds of a readback that never matches before the trip. Longer than
+/// the 0 % case: at 4 kHz with a slow Pi, single checks may fail (pump.rs).
+const TRIP_NO_MATCH: u32 = 10;
+/// A measured duty above this at 0 % counts as "high" (a few stray edges
+/// don't).
+const HIGH_AT_ZERO: f64 = 0.05;
 
 /// The nightly re-test's window, local time of day in seconds: 02:00–05:00.
 /// Nothing runs then (no sun), and it is far from the morning start.
@@ -368,7 +397,12 @@ pub struct Hat {
     pwm_last: Option<PwmCheck>,
     steady: u32,
     pwm_mismatch_run: u32,
+    /// Consecutive checks with the terminal high at 0 %.
+    pwm_high_at_zero_run: u32,
     pwm_mismatches: u64,
+    /// Why the outputs were switched off for good (the trip, module
+    /// docs); `None`: not tripped.
+    tripped: Option<String>,
     pwm_errors: u64,
     /// Keeps the simulation's knobs (unused for now: fixed values).
     _sim: Option<SimHat>,
@@ -464,7 +498,7 @@ impl Hat {
             // holds the pump terminal at 0 V as well.
             hb.pause(true);
         }
-        Ok(Self {
+        let mut hat = Self {
             clock: RealTime::new(zone),
             s1,
             w1,
@@ -489,11 +523,45 @@ impl Hat {
             pwm_last: None,
             steady: 0,
             pwm_mismatch_run: 0,
+            pwm_high_at_zero_run: 0,
+            tripped: None,
             pwm_mismatches: 0,
             pwm_errors: 0,
             _sim: sim,
             kind: o.kind,
-        })
+        };
+        // A failed self-test at the start: the outputs can't be trusted.
+        if hat.drive
+            && let Some(Err(e)) = &hat.selftest
+        {
+            hat.trip(format!(
+                "the watchdog self-test at the start failed ({e:?})"
+            ));
+        }
+        Ok(hat)
+    }
+
+    /// Switches the outputs off for good (the trip, module docs): the
+    /// heartbeat stops and stays stopped, so the watchdog takes the pump
+    /// signal to 0 V within 5-14 s whatever the driver chain does before
+    /// it (Q5); the PWM goes to 0 % as well. Logged once, shown as a
+    /// banner; only a restart lifts it.
+    fn trip(&mut self, why: String) {
+        if self.tripped.is_some() {
+            return;
+        }
+        // A running nightly test resumes the heartbeat when given up:
+        // give it up first, then pause for good.
+        self.recheck.abort(&self.hb);
+        self.hb.pause(true);
+        if let Err(e) = self.pump.apply(Duty::OFF) {
+            log_err!("PWM: {e}");
+        }
+        log_err!(
+            "ALARM: pump output switched off for good: {why}. The watchdog holds the pump \
+             signal at 0 V until CoSTOS is restarted (HAT-development 10)"
+        );
+        self.tripped = Some(why);
     }
 
     /// The readback check, once the duty has been unchanged for a second
@@ -504,10 +572,23 @@ impl Hat {
         }
         match self.pump.check() {
             Ok(c) => {
-                if c.ok {
+                let high_at_zero =
+                    c.commanded == Duty::OFF && c.measured.is_some_and(|m| m > HIGH_AT_ZERO);
+                if high_at_zero {
+                    self.pwm_high_at_zero_run = self.pwm_high_at_zero_run.saturating_add(1);
+                } else {
+                    self.pwm_high_at_zero_run = 0;
+                }
+                // A mismatch only counts towards the trip while the
+                // watchdog says "on": before it comes on (2 s after the
+                // first heartbeat) the terminal is low by design. Being
+                // high at 0 % counts either way.
+                if !c.ok {
+                    self.pwm_mismatches = self.pwm_mismatches.saturating_add(1);
+                }
+                if c.ok || self.wd_on != Some(true) {
                     self.pwm_mismatch_run = 0;
                 } else {
-                    self.pwm_mismatches = self.pwm_mismatches.saturating_add(1);
                     self.pwm_mismatch_run = self.pwm_mismatch_run.saturating_add(1);
                     if self.pwm_mismatch_run == PWM_MISMATCH_LOG {
                         log_err!(
@@ -520,6 +601,19 @@ impl Hat {
                     }
                 }
                 self.pwm_last = Some(c);
+                if self.pwm_high_at_zero_run >= TRIP_HIGH_AT_ZERO {
+                    self.trip(format!(
+                        "the pump terminal is high although 0 % is commanded (for {TRIP_HIGH_AT_ZERO} s; \
+                         a shorted driver transistor, Q4?)"
+                    ));
+                } else if self.pwm_mismatch_run >= TRIP_NO_MATCH {
+                    self.trip(format!(
+                        "the pump terminal hasn't matched the command for {TRIP_NO_MATCH} s \
+                         (commanded {} %, measured {:?})",
+                        c.commanded.percent(),
+                        c.measured.map(|m| (m * 1000.0).round() / 10.0)
+                    ));
+                }
             }
             Err(e) => {
                 self.pwm_errors = self.pwm_errors.saturating_add(1);
@@ -629,13 +723,27 @@ impl Backend for Hat {
 
     fn problems(&self) -> Vec<String> {
         let now = Instant::now();
-        watchdog_problems(
+        let mut out = Vec::new();
+        if let Some(why) = &self.tripped {
+            out.push(format!(
+                "Pump output switched off by CoSTOS: {why}. The watchdog holds the pump \
+                 signal at 0 V, so no solar heat until it is fixed. Check the board \
+                 (HAT-development 10), then restart CoSTOS (docker restart costos): it tests \
+                 again and trips again within seconds if the fault is still there."
+            ));
+        }
+        // Tripped, the watchdog is off on purpose: no "off while running"
+        // or "not tested" banner on top.
+        let tripped = self.tripped.is_some();
+        out.extend(watchdog_problems(
             self.selftest.as_ref(),
             self.selftest_when,
-            self.wd_off_since.map(|t| now.saturating_duration_since(t)),
-            self.retest
-                .then(|| now.saturating_duration_since(self.last_test)),
-        )
+            self.wd_off_since
+                .filter(|_| !tripped)
+                .map(|t| now.saturating_duration_since(t)),
+            (self.retest && !tripped).then(|| now.saturating_duration_since(self.last_test)),
+        ));
+        out
     }
 
     #[allow(clippy::cast_precision_loss)]
@@ -661,6 +769,8 @@ impl Backend for Hat {
             self.last_test.elapsed().as_secs_f64(),
         ));
         v.push(("watchdog_retest_running", b(self.recheck.running())));
+        // 1 once the outputs are switched off for good (the trip).
+        v.push(("pwm_trip", b(self.tripped.is_some())));
         v.push(("heartbeat_beating", b(self.hb.beating())));
         // Whether the outputs are enabled now (GPIO 20). Expected: 1 while
         // driving, 0 in HAT + shadow.
@@ -712,6 +822,16 @@ impl Hat {
         if !self.drive {
             return;
         }
+        if self.tripped.is_some() {
+            // Tripped: 0 % and no heartbeat, whatever the control asks;
+            // no tests, no readback checks (the watchdog holds it off).
+            if self.pump.duty() != Duty::OFF
+                && let Err(e) = self.pump.apply(Duty::OFF)
+            {
+                log_err!("PWM: {e}");
+            }
+            return;
+        }
         // The control wants the pump during a re-test: give the test up
         // at once; the watchdog is back on about 2 s later.
         if self.recheck.running() && duty != Duty::OFF {
@@ -760,6 +880,9 @@ impl Hat {
     fn step_retest(&mut self, now: Instant) {
         if let RecheckStep::Done(r) = self.recheck.step(&self.hb, now, self.wd_on) {
             log_selftest("nightly test", &r);
+            if let Err(e) = &r {
+                self.trip(format!("the nightly watchdog test failed ({e:?})"));
+            }
             self.selftest = Some(r);
             self.selftest_when = "last night";
             self.last_test = now;
@@ -850,6 +973,91 @@ mod tests {
         let p = watchdog_problems(None, "at the start", Some(s(20)), Some(s(72 * 3600)));
         assert_eq!(p.len(), 2, "{p:?}");
         assert!(p[0].contains("Watchdog off for") && p[1].contains("not tested for"));
+    }
+
+    /// The trip: Q4 shorted (the terminal high while the watchdog is on)
+    /// is seen at 0 % within 5 s, the heartbeat stops for good, the
+    /// watchdog switches off, the banner says why; the control can't
+    /// start the pump again.
+    #[test]
+    fn trip_on_high_at_zero() {
+        let mut hat = Hat::start(
+            &HatOptions {
+                kind: HatKind::Sim,
+                onewire: BTreeMap::new(),
+                pwm_hz: 500,
+                drive: true,
+                watchdog_test: false,
+            },
+            None,
+            jiff::tz::TimeZone::UTC,
+        )
+        .unwrap();
+        // Normal at 0 % for 3 s: the watchdog comes on, no trip.
+        for _ in 0..30 {
+            hat.wd_on = hat.watchdog_on();
+            hat.apply(Duty::OFF);
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert_eq!(hat.watchdog_on(), Some(true));
+        assert!(hat.tripped.is_none());
+        // Q4 shorts.
+        hat._sim
+            .as_ref()
+            .unwrap()
+            .set_pwm_fault(costos_hal::sim::PwmFault::HighWhileWatchdogOn);
+        for _ in 0..(TRIP_HIGH_AT_ZERO + 2) {
+            hat.wd_on = hat.watchdog_on();
+            hat.apply(Duty::OFF);
+        }
+        let why = hat.tripped.clone().expect("tripped");
+        assert!(why.contains("0 %"), "{why}");
+        assert!(hat.problems()[0].contains("switched off by CoSTOS"));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!hat.hb.beating(), "heartbeat stopped for good");
+        // The control asks for the pump: nothing changes.
+        hat.apply(Duty::new(60).unwrap());
+        assert_eq!(hat.pump.duty(), Duty::OFF);
+        assert!(hat.health().contains(&("pwm_trip", 1.0)));
+    }
+
+    /// A readback that never matches trips after 10 s; a healthy board at
+    /// 40 % doesn't.
+    #[test]
+    fn trip_on_no_match() {
+        let mut hat = Hat::start(
+            &HatOptions {
+                kind: HatKind::Sim,
+                onewire: BTreeMap::new(),
+                pwm_hz: 500,
+                drive: true,
+                watchdog_test: false,
+            },
+            None,
+            jiff::tz::TimeZone::UTC,
+        )
+        .unwrap();
+        for _ in 0..30 {
+            hat.wd_on = hat.watchdog_on();
+            hat.apply(Duty::new(40).unwrap());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        for _ in 0..15 {
+            hat.wd_on = hat.watchdog_on();
+            hat.apply(Duty::new(40).unwrap());
+        }
+        assert!(hat.tripped.is_none(), "healthy: {:?}", hat.tripped);
+        // Q6 shorts: the terminal is high at 40 % (measured 100 %).
+        hat._sim
+            .as_ref()
+            .unwrap()
+            .set_pwm_fault(costos_hal::sim::PwmFault::HighAlways);
+        for _ in 0..(TRIP_NO_MATCH - 1) {
+            hat.apply(Duty::new(40).unwrap());
+        }
+        assert!(hat.tripped.is_none(), "not before 10 s");
+        hat.apply(Duty::new(40).unwrap());
+        assert!(hat.tripped.as_ref().is_some_and(|w| w.contains("matched")));
     }
 
     /// When the nightly re-test is due.
