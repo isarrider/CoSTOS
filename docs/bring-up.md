@@ -506,15 +506,17 @@ but the backlog after an outage would not.
 |---|---|---|
 | 1 | At night (collector steady): note the BX's S1 | vbus2influx / Grafana |
 | 2 | Changeover switch to **CoSTOS** (pump PWM and the S1 cable move to the HAT) | |
-| 3 | CoSTOS without `--shadow` | `docker rm -f costos`, then the command above without `--shadow http://…` |
+| 3 | CoSTOS without `--shadow` | `docker stop costos && docker rm costos`, then the command above without `--shadow http://…` |
 | 4 | Check | `docker logs costos`: watchdog self-test ok, "first readings"; no red banner; the pump starts on the next sunny morning; `costos_pwm_readback_ok` 1; the next morning "nightly test ok" (6.4) |
 | 5 | The S1 offset | compare with step 1, adjust (section 4.2) |
-| **Back to the BX** | any time | switch to BX, `docker rm -f costos`, start it again with `--shadow` |
+| **Back to the BX** | any time | switch to BX, `docker stop costos && docker rm costos`, start it again with `--shadow` |
 
-**Updating**: `docker pull ghcr.io/isarrider/costos`, then `docker rm -f
-costos` and the same `docker run` (the state directory keeps counters,
+**Updating**: `docker pull ghcr.io/isarrider/costos`, then `docker stop
+costos && docker rm costos` and the same `docker run` (the state directory keeps counters,
 alarms, settings, `hat.json`, the unsent metrics and the web page's
-history, all saved at the stop).
+history, all saved at the stop). **`docker stop` first, never `docker
+rm -f`**: `rm -f` kills at once (SIGKILL) and loses what the stop would
+have saved, like a power cut (6.5).
 
 **DietPi specifics worth knowing:**
 
