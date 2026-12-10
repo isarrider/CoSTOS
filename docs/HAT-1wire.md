@@ -553,7 +553,7 @@ dtoverlay=pwm
   capabilities, or as a user in the group `gpio` with the PWM channel and
   the 1-Wire triggers handed to it first.
 - The SoC hardware watchdog is armed by the **host's** systemd
-  (`RuntimeWatchdogSec=15` in `/etc/systemd/system.conf`, bring-up 6.3
+  (`RuntimeWatchdogSec=15` in a drop-in under `/etc/systemd/system.conf.d/`, bring-up 6.3
   step 4a), in addition to the HAT's own watchdog; Docker or not makes no
   difference.
 

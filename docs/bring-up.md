@@ -455,7 +455,7 @@ from 2, 6.1 and 6.2 (details there):
 | 2 | Time sync with chrony | `/boot/dietpi/func/dietpi-set_software ntpd-mode custom`, `apt update && apt install chrony` | `chronyc tracking` → "Leap status : Normal" | metrics at the right time (otherwise held, 6.1) |
 | 3 | Up to date | `dietpi-update`, `apt full-upgrade` | | 1-Wire bulk read (kernel ≥ 5.10) |
 | 4 | The HAT's lines in `/boot/firmware/config.txt` (section 2), then `reboot`; 1-Wire **not** via `dietpi-config` | `nano /boot/firmware/config.txt` | `ls /sys/bus/w1/devices/` → `w1_bus_master1`, `w1_bus_master2`; `ls /sys/class/pwm/` → a chip | the HAT |
-| 4a | The SoC watchdog, armed by the host's systemd (DietPi runs systemd as PID 1; Docker changes nothing here) | `/etc/systemd/system.conf`: `RuntimeWatchdogSec=15` (the Pi's watchdog allows at most about 15 s), then `reboot` | `ls /dev/watchdog*` → `/dev/watchdog0`; `systemctl show -p RuntimeWatchdogUSec` → `15s` | a hung kernel reboots the Pi (the HAT's watchdog has stopped the pump long before) |
+| 4a | The SoC watchdog, armed by the host's systemd (DietPi runs systemd as PID 1; Docker changes nothing here) | a drop-in, so system updates leave it alone: `mkdir -p /etc/systemd/system.conf.d && printf '[Manager]\nRuntimeWatchdogSec=15\n' > /etc/systemd/system.conf.d/costos-watchdog.conf` (`RuntimeWatchdogSec=15` (the Pi's watchdog allows at most about 15 s), then `reboot` | `ls /dev/watchdog*` → `/dev/watchdog0`; `systemctl show -p RuntimeWatchdogUSec` → `15s` | a hung kernel reboots the Pi (the HAT's watchdog has stopped the pump long before) |
 | 5 | Docker | `dietpi-software install 162` | `docker run --rm hello-world` | running CoSTOS |
 | 6 | The image and the state directory (a named volume) | `docker pull ghcr.io/isarrider/costos`, `docker volume create costos` | `docker volume inspect costos --format '{{.Mountpoint}}'` → `/mnt/dietpi_userdata/docker-data/volumes/costos/_data` | the counters, settings, `hat.json` |
 | 7 | Reachable from the Pi: vbus2influx (the BX's data, `--shadow`) and VictoriaMetrics **v1.114.0 or later** | `curl -s http://localhost:11110/ \| head`; `curl -s http://victoriametrics:8428/metrics \| grep vm_app_version` | an answer each | shadow mode, metrics |
@@ -545,6 +545,33 @@ Three watchdogs, each catching what the others can't:
 | **The HAT's** (capacitor, HAT-1wire 4.6) | CoSTOS hung or dead, a control second failing, the Pi hung | the pump terminal at 0 V within 5–14 s | JP1 open; the bench test; nothing after that: CoSTOS tests it at every start and every night |
 | **The stall guard** (costosd, guard.rs) | the control loop hung, the process still alive | CoSTOS exits after 30 s, Docker starts it again | `--restart unless-stopped` in the `docker run` (it is in the command above) |
 | **The SoC watchdog** (the Pi's, armed by the host's systemd) | the kernel or the whole Pi hung | the Pi reboots, Docker starts CoSTOS | `RuntimeWatchdogSec=15`, 6.3 step 4a |
+
+**In production, the whole setup** (as root on the DietPi Pi, once):
+
+```
+# 1. The HAT: jumper JP1 open (by eye, before fitting it).
+
+# 2. The Pi's watchdog, armed by the host's systemd:
+mkdir -p /etc/systemd/system.conf.d
+printf '[Manager]\nRuntimeWatchdogSec=15\n' > /etc/systemd/system.conf.d/costos-watchdog.conf
+reboot
+systemctl show -p RuntimeWatchdogUSec      # → RuntimeWatchdogUSec=15s
+
+# 3. CoSTOS with Docker's restart policy (the stall guard needs it):
+docker run -d --name costos --restart unless-stopped --network host \
+  --privileged --stop-timeout 20 -v costos:/data -e TZ=Europe/Berlin \
+  ghcr.io/isarrider/costos --hat --web 0.0.0.0:8080 \
+  --metrics http://victoriametrics:8428
+
+# 4. Check:
+docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' costos   # → unless-stopped
+docker logs costos 2>&1 | grep watchdog    # → self-test ok; next morning: nightly test ok
+```
+
+The HAT's watchdog and the stall guard need nothing more: they are on by
+default (only `--no-watchdog-test` turns the tests off, so it never goes
+into this command). After W4 the `docker run` keeps only the volume; the
+rest moves into the settings.
 
 Step by step:
 
