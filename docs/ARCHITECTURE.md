@@ -257,22 +257,41 @@ are reused as they are.
 
 #### Accuracy budget
 
-What each sensor needs, so the front end is designed for the right
+What each sensor needs (written for the all-Pt1000 build; the column
+"with the 1-Wire edition" is the build chosen, D31), so the front end is designed for the right
 numbers (HAT-development 4.1 turns this into the reference resistors,
 D27). Most of it is about **stability and the difference between two
 sensors**, not absolute accuracy: a constant error is calibrated out with
 the offset, as the 8 K of S1 already is (8.4). 🟢 easy, 🟡 needs care.
 
-| Sensor | Decides | What matters | Needed | Rating |
-|---|---|---|---|---|
-| S1 collector (roof) | ΔT on/off, emergency stop 130 °C | The difference to S2; absolute only for the emergency stop, which has a wide margin | Stable to ±0.5 K; absolute ±2 K is enough (the mounting error is 8 K anyway) | 🟢 |
-| S2 store bottom | ΔT reference, store maximum | The difference to S1 | ±0.5 K | 🟢 |
-| S3 store top | Store emergency 95 °C, display | Absolute | ±1 K | 🟢 |
-| S4 / S5 flow / return | Heat counter, flow/return switch-off, "no circulation" | **The difference between the two**: on a 15–20 K spread, 0.3 K is already 2 % of the heat | **±0.2 K against each other** | 🟡 the hardest |
-| All | Speed control (PI on ΔT) | Resolution and noise | 0.1 K, noise below ±0.1 K | 🟢 |
+| Sensor | Decides | What matters | Needed | With the 1-Wire edition (S1 Pt1000, S2–S10 DS18B20) | Rating |
+|---|---|---|---|---|---|
+| S1 collector (roof) | ΔT on/off (5 K / 2 K), emergency stop 130 °C | **Relative**: stable, and the difference to S2; absolute only for the emergency stop, which has a wide margin | Stable to ±0.5 K; absolute ±2 K is enough (the mounting error is 8 K anyway, 8.4) | Pt1000 class B through the HAT front end: noise 0.10–0.17 K (simulated); the offset takes the mounting error | 🟢 |
+| S2 store bottom | ΔT reference, store maximum | The difference to S1 | ±0.5 K | genuine DS18B20: ±0.5 K worst case (datasheet, −10…85 °C), typically ±0.2 K; a Pt1000 against a DS18B20, so check the pair once (below) | 🟢 |
+| S3 store top | Store emergency 95 °C, display | **Absolute** | ±1 K | DS18B20 ±0.5 K (above 85 °C ±2 K by the datasheet, still enough for 95 °C) | 🟢 |
+| S4 / S5 flow / return | Heat counter, switch-off at S4 − S5 ≤ 2 K, "no circulation" | **Relative: the difference between the two**: on a 15–20 K spread, 0.3 K is already 2 % of the heat, and a pair offset moves the 2 K switch-off | **±0.2 K against each other** | two DS18B20 at ±0.5 K each could be 1 K apart: **calibrate the pair** (below), then ±0.1 K; a clone (B2: −0.5 K typical) can't hold it | 🟡 the hardest |
+| S6–S10 heating, fresh water | Display, heat flows (measured only) | Pairs for the differences (S6 − S7, S10 − S9) | ±0.5 K | DS18B20, calibrated like S4/S5 where a difference is shown | 🟢 |
+| All | Speed control (PI on ΔT) | Resolution and noise | 0.1 K, noise below ±0.1 K | DS18B20 0.125 K steps at the default 11 bit (5.1), 0.0625 K at 12 bit, which still fits one conversion per second (750 ms); noise ≈ 1 step | 🟢 |
 
-The sensor itself sets the floor: a class B Pt1000 is ±(0.3 + 0.005·|t|)
-K, ±0.8 K at 100 °C. Roof and basement sensors differ mainly by the
+**Absolute or relative?** Almost everything CoSTOS decides is a
+difference (ΔT on/off, S4 − S5, the heat counter, the speed control), so
+**relative accuracy and stability** count; a constant offset is fixed in
+the settings once. Absolute accuracy only counts at the limits (collector
+130 °C, store 95 °C), and those have margins of several kelvin. **Roof
+vs basement:** the roof sensor (S1) needs stability more than precision,
+because its 8 K mounting error dwarfs any electronics error and its
+switch thresholds are 2 and 5 K; the basement pair S4/S5 is where 0.2 K
+matters.
+
+**Calibrating a pair** (W2 sensors page, per-probe offsets): before
+fitting, tape the probes together in a cup of warm water or on one pipe
+for 10 minutes, read them side by side and set offsets so they agree
+(the reference installation: on the same night pipe, as 8.1's "S4 reads
+above S5 at night" shows). Genuine probes keep their offset for years,
+so it is done once.
+
+The sensor itself sets the floor for a Pt1000: class B is ±(0.3 + 0.005·|t|)
+K, ±0.8 K at 100 °C. Roof and basement Pt1000s differ mainly by the
 cable: the roof cable adds about 0.3 K of resistance (an offset) and picks
 up interference (filtering and protection). The recording shows how much
 the S4/S5 pair matters: at night, hours after the last run, the BX reads
