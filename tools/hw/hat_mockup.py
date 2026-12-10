@@ -80,8 +80,8 @@ if pt:
     term_v(346, 3, "PUMP1", "pump", ["PWM", "GND", "FB"])
 else:
     term_v(104, 2, "PT1", "collector", ["A", "B"])
-    term_v(166, 3, "1W-A", "DS18x20", ["3V3", "DQ", "GND"])
-    term_v(256, 3, "1W-B", "DS18x20", ["3V3", "DQ", "GND"])
+    term_v(166, 3, "1W-A", "DS18x20", ["5V", "DQ", "GND"])
+    term_v(256, 3, "1W-B", "DS18x20", ["5V", "DQ", "GND"])
     term_v(346, 3, "PUMP1", "pump", ["PWM", "GND", "FB"])
 # bottom terminals
 def term_h(x0, n, name, pins, fitted=True):
@@ -100,7 +100,7 @@ def term_h(x0, n, name, pins, fitted=True):
     t(x0 + w/2, 440, name + ("" if fitted else " (n.f.)"), 12, "#ffffff" if fitted else "#E8F5E9", 500, "middle")
 term_h(216, 3, "PUMP2", ["PWM", "GND", "FB"], fitted=False)
 if pt:
-    term_h(316, 3, "1W-A", ["3V3", "DQ", "GND"])
+    term_h(316, 3, "1W-A", ["5V", "DQ", "GND"])
     term_h(410, 2, "REL2", ["+5V", "OUT"], fitted=False)
 else:
     term_h(390, 2, "REL2", ["+5V", "OUT"], fitted=False)

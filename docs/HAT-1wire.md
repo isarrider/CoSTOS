@@ -286,16 +286,29 @@ driver supply from a voltage doubler of MMBT3904/MMBT3906 transistors,
   driver: bus A on GPIO 4 (pin 7), bus B on GPIO 17 (pin 11). Up to about
   5 sensors per bus. A fault on one bus (damaged cable, short) only takes
   out the sensors on that bus.
-- Per bus: 4.7 kΩ pull-up to 3.3 V on the Pi side, a **100 Ω series
+- Per bus: 4.7 kΩ pull-up to 3.3 V on the Pi side, a **470 Ω series
   resistor** in DQ, ESD protection on DQ at the terminal, and a 3-way
-  terminal (3V3, DQ, GND). The resistor limits the current into the GPIO
-  if DQ touches a wrong voltage (the ESD diode clamps a 12 V fault to about
-  6 V first); 22–100 Ω is the usual range and leaves the 1-Wire timing
-  unchanged.
-- **Sensors run in normal powered mode** (3 wires: 3V3, DQ, GND), never in
+  terminal (**5V**, DQ, GND). The resistor limits the current into the
+  GPIO if DQ touches a wrong voltage: the likeliest is the sensors' own
+  5 V on a swapped wire, ≈ 3 mA into the GPIO's clamp through 470 Ω (the
+  ESD diode clamps a 12 V fault to about 6 V first). With the pull-up on
+  the Pi side the GPIO still sees a clear low (≈ 0.3 V) when a sensor
+  pulls DQ down, and the rise time is set by the 4.7 kΩ as before.
+- **Sensors run in normal powered mode** (3 wires: 5V, DQ, GND), never in
   parasite mode, which is unreliable at high temperatures and with several
   sensors converting at once.
-- 3.3 V sensor supply with a polyfuse, shared by both buses.
+- **5 V sensor supply** (D34) with a polyfuse (F2, 100 mA), shared by both
+  buses, straight from the Pi's 5 V pins (the USB-C supply, no regulator
+  in between); DQ stays at 3.3 V logic (the DS18B20 reads a high above
+  2.2 V at any supply). Why not 3.3 V, as until D34:
+
+  | | 3.3 V supply | **5 V supply (D34)** |
+  |---|---|---|
+  | Margin to the DS18B20's 3.0 V minimum | 🔴 0.3 V, before the polyfuse (several Ω) and a long thin cable eat into it | 🟢 2 V |
+  | Clone chips | 🟡 the clone survey measured all its families at 5 V; 3.3 V is untested there | 🟢 the conditions the survey characterised |
+  | The Pi's 3.3 V rail (from its regulator), shared with the S1 front end | 🟡 ≈ 15 mA pulses each second while the sensors convert | 🟢 untouched: S1 measures on a quiet rail |
+  | A swapped VDD/DQ wire | 🟢 3.3 V on DQ: harmless | 🟡 5 V on DQ: ≈ 3 mA into the GPIO's clamp through 470 Ω (was 100 Ω), survivable; checked at bring-up |
+  | Cost | — | 🟢 none (two resistor values) |
 - **Fallback: DS2482-100 footprint, not fitted.** An I²C-to-1-Wire bridge
   on I2C1 (pins 3/5) with active pull-up, for the case that long cables or
   the Pi 5's GPIO cause trouble. Fitting it (and moving the buses to it)
@@ -441,9 +454,9 @@ light pipes above them.
 
 | Rail | Source | Users | Estimated current |
 |---|---|---|---|
-| 5 V | Pi header pins 2/4 (from the Pi's USB-C supply) | voltage doubler, relay supply, LEDs | HAT < 200 mA with a relay coil, < 100 mA with an SSR (per extra fitted relay output up to +100 mA) |
+| 5 V | Pi header pins 2/4 (from the Pi's USB-C supply) | voltage doubler, relay supply, LEDs, the DS18B20s (through F2, D34) | HAT < 200 mA with a relay coil, < 100 mA with an SSR (per extra fitted relay output up to +100 mA) |
 | ≈ 7 V (+V_DRV) | voltage doubler on the HAT (D25) | pump driver chain, PWM output | < 15 mA (the doubler draws ≈ 10 mA more from the 5 V) |
-| 3.3 V | Pi header pins 1/17 | S1 front end (RevB; rev A: MAX31865), 1-Wire level shifting, pull-ups | < 30 mA |
+| 3.3 V | Pi header pins 1/17 | S1 front end (RevB; rev A: MAX31865), 1-Wire pull-ups | < 15 mA |
 
 **What it draws in practice** (estimates from the numbers in this
 section and the driver calculation in HAT-development 2, not measured
@@ -455,7 +468,7 @@ yet; bring-up 6.2 step 8 measures them):
 | Pump driver and the pump's PWM input | ≈ 7 V, from the doubler (about twice that from the 5 V) | ≈ 0–9 mA with the duty |
 | LEDs PWR, WD, PUMP1, R1 | 5 / 3.3 / 7 V | ≈ 1–3 mA each, PUMP1 and R1 only while on |
 | S1 front end, 1-Wire pull-ups | 3.3 V | a few mA |
-| 9 DS18B20, converting most of each second | 3.3 V | ≈ 1–1.5 mA each while converting, ≈ 10–14 mA together |
+| 9 DS18B20, converting most of each second | 5 V (D34) | ≈ 1–1.5 mA each while converting, ≈ 10–14 mA together |
 | An external relay on REL1: SSR / 5 V relay coil | 5 V | < 20 mA / up to ≈ 100 mA |
 
 | Situation | Current | Power | Rating |
@@ -603,7 +616,7 @@ All labelled on the silkscreen:
 | PUMP1 | PWM, GND, FB | pump 1 signal cable (brown, blue, black) |
 | PUMP2 | PWM, GND, FB | pump 2 signal cable (not fitted in rev A) |
 | PT1 | A, B | Pt1000 sensor 1 (collector); no polarity, wires in any order |
-| 1W-A, 1W-B | 3V3, DQ, GND | DS18x20 sensors |
+| 1W-A, 1W-B | 5V, DQ, GND | DS18x20 sensors (5 V supply, D34) |
 | REL1 | +5V, OUT | relay / SSR 1, optional: cut-off relay (option C), heating-profile pump, valve |
 | REL2 | +5V, OUT | SSR / relay 2 (not fitted in rev A) |
 
@@ -616,7 +629,7 @@ it 1.2–1.4 mm), nothing printed over pads or under terminal bodies.
 
 | Where | What is printed | Read when | Readability |
 |---|---|---|---|
-| Top, at each terminal | Pin name next to every pin (A/B, 3V3/DQ/GND, PWM/GND/FB, +5V/OUT), terminal name and what it is for (PT1 collector, 1W-A, PUMP1 pump) | while wiring, HAT on the Pi | 🟢 the most useful text |
+| Top, at each terminal | Pin name next to every pin (A/B, 5V/DQ/GND, PWM/GND/FB, +5V/OUT), terminal name and what it is for (PT1 collector, 1W-A, PUMP1 pump) | while wiring, HAT on the Pi | 🟢 the most useful text |
 | Top, signal paths | Thin lines with arrows and small text from each terminal through its circuit to the Pi: PT1 → MAX31865 → SPI, the 1-Wire buses → GPIO4/17, GPIO18 (PWM) and GPIO24 (heartbeat) → the transistor chain → PUMP1, WD_OK, ≈ 7 V from the doubler, the pump feedback → checks, the relay → REL1 (see the [mockup](#mockup)). Lines and text stay off pads and component bodies | when tracing a fault, or learning how the board works | 🟢 |
 | Top, small notes | LED names, "≈ 7 V" at the doubler, outlines of unfitted parts, edition and revision | assembly, checking the LEDs | 🟢 |
 | Bottom, cheat sheet | Table of all terminals with pins and use, pump wire colours (brown · blue · black), the three safety rules (heating-profile pump only with REL1 cutting its power, no 230 V on the board, pump signal ≈ 7 V for 4–24 V inputs), LED meanings, tick boxes for the pump driver supply on rev A (doubler or U2 12 V test), repository URL | before mounting, or with the HAT off | 🟡 hidden once on the Pi |

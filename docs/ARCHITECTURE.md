@@ -747,9 +747,14 @@ suits a PWM pump.
   pumps, so it is the normal case for these pumps.
 - **One way to stop the pump instead of two** (the accepted risk below).
 
-**Accepted risk:** if the HAT's PWM driver fails with its output stuck
-high, the pump runs at full speed and CoSTOS can only raise an alarm
-(feedback shows "running" while it should stop). The worst case is a full
+**Accepted risk (until D33):** if the HAT's PWM driver fails with its
+output stuck high, the pump runs at full speed and CoSTOS can only raise an
+alarm. **Since D33 and the trip (2026-12-10, HAT-development 10)** that is
+closed for every single fault of the driver chain: CoSTOS sees the stuck
+output through the threshold readback, stops the heartbeat, and the
+watchdog cuts both the driver's switch and its supply. What stays is a
+double fault, or a pump whose own electronics run without a signal.
+The rest of this paragraph is the earlier reasoning: The worst case is a full
 store on a hot day; in the reference installation the store margin and
 covering the collector during holidays make this acceptable. Anyone who
 wants the second stop path adds the relay of option C on REL1, which stays
@@ -2380,14 +2385,19 @@ CoSTOS (MIT). What we take from it as ideas:
   an all-in-one option is ever wanted, a separate power board is the
   pattern to follow (EMI filter, varistor, fuses, zero-cross detection).
 - **A cheap Pt1000 front-end:** a 0.1 % divider, an op-amp buffer and an
-  ADS1115 per 4 sensors is accurate enough for solar control. It has no
-  built-in fault detection or protection, which is why CoSTOS prefers the
-  LTC2983 / MAX31865.
+  ADS1115 per 4 sensors is accurate enough for solar control. CoSTOS went
+  further down the same road: rev B measures its one Pt1000 with a
+  discrete comparator ramp that calibrates itself on three 0.1 %
+  references (D28–D30), with open/short detection in software; the
+  LTC2983 / MAX31865 stay only on the PT edition and rev A.
 - **Valve outputs for tank switching:** two relays for 3-way valves
   (multi-store systems). CoSTOS's REL2 position could serve the same
   purpose later.
 - **Protection on every external line:** TVS diodes on sensor inputs,
-  ESD arrays, polyfuses on sensor supplies, as on the CoSTOS HAT.
+  ESD arrays, polyfuses on sensor supplies, as on the CoSTOS HAT. Since
+  D34 the DS18B20s are fed from their own fused 5 V branch (F2), like
+  DiSoCon2's separately fused branches, which also keeps their current
+  off the 3.3 V rail the S1 front end measures on.
 - **Firmware behaviours** (from its ESPHome configuration), reviewed in
   6.2: taken over are ΔT smoothing, a soft-start ramp as a start profile,
   the grace-time flow check, a stale-reading watchdog for the sensor

@@ -705,28 +705,31 @@ def sheet_sensors(path):
     ])
     # ---- 1-Wire ----
     s.heading(840, 30, "10 · 1-Wire buses (DS18x20, powered)")
-    s.rail(860, 90, "+3V3")
+    s.rail(860, 90, "+5V")
     s.wire((860, 90), (880, 90))
     s.part("PTC", 880, 90, "r", "F2", "polyfuse 100 mA", lab="b")
-    s.wire((940, 90), (980, 90)); s.flag(980, 90, "+3V3_SENS", "R")
+    s.wire((940, 90), (980, 90)); s.flag(980, 90, "+5V_SENS", "R")
     for i, (bus, gpio, pin) in enumerate((("A", 4, 7), ("B", 17, 11))):
         y = 250 + 180 * i
         s.flag(890, y, f"1W_{bus}", "L"); s.text(890, y + 26, f"GPIO{gpio} (pin {pin})", "n", "end")
         s.wire((890, y), (945, y)); s.dot(920, y)
         s.part("R", 920, y, "u", f"R{27 + i}", "4.7 kΩ", lab="l"); s.rail(920, y - 60, "+3V3")
         # series resistor between the GPIO side (pull-up) and the terminal side (ESD)
-        s.part("R", 945, y, "r", f"R{29 + i}", "100 Ω", lab="b")
+        s.part("R", 945, y, "r", f"R{29 + i}", "470 Ω", lab="b")
         s.wire((1005, y), (1110, y)); s.dot(1035, y)
         s.part("TVS2", 1035, y, "d", f"D{15 + i}", "PESD5V0", lab="r"); s.gnd(1035, y + 40)
-        t = s.term(1110, y, f"J{8 + i}", f"1W-{bus}", [(-40, "3V3"), (0, "DQ"), (40, "GND")])
-        s.wire(t["3V3"], (1100, y - 40)); s.flag(1100, y - 40, "+3V3_SENS", "L")
+        t = s.term(1110, y, f"J{8 + i}", f"1W-{bus}", [(-40, "5V"), (0, "DQ"), (40, "GND")])
+        s.wire(t["5V"], (1100, y - 40)); s.flag(1100, y - 40, "+5V_SENS", "L")
         s.wire(t["GND"], (1095, y + 40), (1095, y + 45)); s.gnd(1095, y + 45)
     s.note(840, 560, [
-        "F2 feeds both buses' sensors: a shorted sensor",
-        "cable cannot pull down the Pi's 3.3 V rail.",
-        "R29/R30 (100 Ω) limit the current into the GPIO",
-        "if DQ touches a wrong voltage; the pull-up sits",
-        "on the Pi side, so 1-Wire timing is unchanged.",
+        "F2 feeds both buses' sensors from the Pi's 5 V (D34):",
+        "a shorted sensor cable can't pull the 5 V down, and",
+        "the 3.3 V rail of the S1 front end stays quiet.",
+        "DQ stays 3.3 V logic (pull-ups R27/R28 to +3V3).",
+        "R29/R30 (470 Ω) limit the current into the GPIO if",
+        "DQ touches a wrong voltage (5 V on a swapped wire:",
+        "≈ 3 mA); the pull-up sits on the Pi side, so the",
+        "1-Wire timing is unchanged.",
         "DS2482-100 footprint (U10, n.f.) on SDA/SCL",
         "(pins 3/5) can take over the buses later.",
     ])
