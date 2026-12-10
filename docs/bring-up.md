@@ -538,25 +538,26 @@ The **SoC watchdog** is the host's and works the same with Docker (step
 
 ### 6.4 The watchdogs: what you do at setup
 
-**Required: nothing.** A Pi running CoSTOS is expected to run for months;
+**Required: only `--restart unless-stopped`** in the `docker run`
+(below), which every command in this guide carries. Nothing else: a Pi
+running CoSTOS is expected to run for months;
 a dead CoSTOS is like a broken solar controller, and with a solar-profile
 pump (Wilo PWM2, Grundfos profile C: no signal = stop) it fails safe:
 
 | CoSTOS … | Pump | Worst case | Rating |
 |---|---|---|---|
-| dead, crashed, Pi off, power cut | no signal (the PWM line at 0 V) → **stops** | no solar heat; on a sunny day the collector goes into stagnation, as in every summer power cut, which the system is built for (expansion vessel, glycol); when CoSTOS is back, the collector emergency stop (130 °C) keeps the pump off until it has cooled, so no steam is pumped | 🟢 safe, only lost yield |
+| dead, crashed, Pi off, power cut | no signal (the PWM line at 0 V) → **stops** | **lost yield.** On a long sunny outage the collector could go into stagnation, as in a summer power cut, which the system is built for (expansion vessel, glycol); the reference installation has never stagnated (owner, 2026-12). When CoSTOS is back, the collector emergency stop (130 °C) keeps the pump off until it has cooled, so no steam is pumped | 🟢 safe, only lost yield |
 | hung **while the pump runs**, HAT watchdog working | stopped by the HAT within 5–14 s | as above | 🟢 |
 | hung while the pump runs, **without** the HAT watchdog (JP1 closed, or a heating-profile pump, PWM1: no signal = full speed) | runs on at its last speed | the store overheats towards collector temperature (scalding water at the taps without a mixing valve), at night the pump carries the store's heat out to the roof | 🔴 why the HAT watchdog stays and is tested every night |
 
 So the HAT watchdog is part of the board and needs only JP1 open (its
-default). Everything else here is optional and only shortens the time
-without solar heat:
+default). What brings CoSTOS back, and so ends the lost yield:
 
-| Optional | Brings back CoSTOS after | Without it | Rating |
+| Part | Brings back CoSTOS after | Without it | Status |
 |---|---|---|---|
-| the stall guard (always on in costosd) | a hung control loop: 30 s | CoSTOS stays hung until you restart it | 🟢 nothing to do |
-| `--restart unless-stopped` | the stall guard's exit, a crash, **a reboot or a power cut** | CoSTOS stays off after any of these | 🟢 recommended: it is what starts CoSTOS after a power cut at all |
-| the SoC watchdog (`RuntimeWatchdogSec=15`) | a hung kernel or Pi: the Pi reboots | the Pi stays hung until you power-cycle it | 🟡 nice to have, rare |
+| `--restart unless-stopped` | the stall guard's exit, a crash, **a reboot or a power cut** | CoSTOS stays off after any of these, and the pump with it, until someone notices | 🟢 **required**, in every `docker run` here |
+| the stall guard (always on in costosd) | a hung control loop: 30 s (needs the restart policy) | CoSTOS stays hung until you restart it | 🟢 built in, nothing to do |
+| the SoC watchdog (`RuntimeWatchdogSec=15`) | a hung kernel or Pi: the Pi reboots | the Pi stays hung until you power-cycle it | 🟡 optional, rare |
 
 The three watchdogs, each catching what the others can't:
 
@@ -566,8 +567,8 @@ The three watchdogs, each catching what the others can't:
 | **The stall guard** (costosd, guard.rs) | the control loop hung, the process still alive | CoSTOS exits after 30 s, Docker starts it again | `--restart unless-stopped` in the `docker run` (it is in the command above) |
 | **The SoC watchdog** (the Pi's, armed by the host's systemd) | the kernel or the whole Pi hung | the Pi reboots, Docker starts CoSTOS | `RuntimeWatchdogSec=15`, 6.3 step 4a |
 
-**In production, the whole setup** (as root on the DietPi Pi, once; step
-2 is optional):
+**In production, the whole setup** (as root on the DietPi Pi, once;
+step 2 is optional, the restart policy in step 3 is not):
 
 ```
 # 1. The HAT: jumper JP1 open (by eye, before fitting it).
@@ -578,7 +579,8 @@ printf '[Manager]\nRuntimeWatchdogSec=15\n' > /etc/systemd/system.conf.d/costos-
 reboot
 systemctl show -p RuntimeWatchdogUSec      # → RuntimeWatchdogUSec=15s
 
-# 3. CoSTOS with Docker's restart policy (the stall guard needs it):
+# 3. CoSTOS with Docker's restart policy (required: it starts CoSTOS
+#    after a reboot or power cut, and the stall guard needs it):
 docker run -d --name costos --restart unless-stopped --network host \
   --privileged --stop-timeout 20 -v costos:/data -e TZ=Europe/Berlin \
   ghcr.io/isarrider/costos --hat --web 0.0.0.0:8080 \

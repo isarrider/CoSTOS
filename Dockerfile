@@ -19,6 +19,9 @@
 # buses: /dev/gpiochip*, and /sys (PWM export, /sys/bus/w1). Simplest
 # (the Pi 5 from scratch and a tighter way without --privileged:
 # docs/bring-up.md sections 6 and 7):
+# --restart unless-stopped is required: it starts CoSTOS after a reboot
+# or power cut, and again after the stall guard ends a hung daemon
+# (docs/bring-up.md 6.4).
 #   docker run -d --name costos --restart unless-stopped --network host --privileged \
 #     -v costos:/data -e TZ=Europe/Berlin \
 #     ghcr.io/isarrider/costos --hat --shadow http://localhost:11110/
