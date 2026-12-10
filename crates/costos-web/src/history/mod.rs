@@ -9,9 +9,13 @@
 //! **What.** One [`Sample`] per control second, the values a chart needs:
 //! S1–S10, the pump speed (commanded and requested), ΔT, the heat output,
 //! a few state numbers and, in shadow mode, the BX's speed. Unpacked, a
-//! sample is 64 bytes (5.5 MB a day). Nothing is written to disk: after a
-//! restart the history starts empty (VictoriaMetrics keeps the long view;
-//! the SD card is spared).
+//! sample is 64 bytes (5.5 MB a day). It lives in memory and is written
+//! to disk only at a **clean stop** ([`History::to_bytes`], `costosd`
+//! saves it as `history.bin` beside the counters, like the unsent
+//! metrics) and read back at the next start ([`History::from_bytes`]),
+//! so an update or a reboot keeps it. A crash or a power cut loses it
+//! (no writes while running: the SD card is spared; VictoriaMetrics keeps
+//! the long view).
 //!
 //! **Packed.** The newest ten minutes stay as they are (a push costs
 //! nothing); every full ten minutes are packed into a block ([`codec`]:
@@ -263,7 +267,125 @@ impl Mean {
     }
 }
 
+/// The first bytes of a saved history ([`History::to_bytes`]).
+const FILE_MAGIC: &[u8; 8] = b"COSTOSH1";
+
+/// Reads `n` bytes from the front of `b`, or says the file ends early.
+fn take<'a>(b: &mut &'a [u8], n: usize) -> Result<&'a [u8], String> {
+    if b.len() < n {
+        return Err("ends early".into());
+    }
+    let (head, rest) = b.split_at(n);
+    *b = rest;
+    Ok(head)
+}
+
+/// Reads a little-endian `i64`.
+fn take_i64(b: &mut &[u8]) -> Result<i64, String> {
+    let mut a = [0_u8; 8];
+    a.copy_from_slice(take(b, 8)?);
+    Ok(i64::from_le_bytes(a))
+}
+
+/// Reads a little-endian `u32` as a `usize`.
+fn take_u32(b: &mut &[u8]) -> Result<usize, String> {
+    let mut a = [0_u8; 4];
+    a.copy_from_slice(take(b, 4)?);
+    usize::try_from(u32::from_le_bytes(a)).map_err(|e| e.to_string())
+}
+
 impl History {
+    /// The history as a file, for a clean stop.
+    ///
+    /// | Part | Bytes |
+    /// |---|---|
+    /// | magic `COSTOSH1` | 8 |
+    /// | per packed block, oldest first: first and last time (Unix ms, `i64` LE), sample count (`u32` LE), data length (`u32` LE), the block as packed in memory | 24 + data |
+    /// | the open block (the newest seconds, under ten minutes), packed the same way at saving | the same, once, if there is one |
+    ///
+    /// The packed blocks are written as they are, so a full 31 days
+    /// (about 11 MB with the HAT's noise) costs one write, not a repack.
+    /// No format version: nothing has been released (CONTRIBUTING), and
+    /// a file that doesn't read is dropped with a warning.
+    #[must_use]
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let open = (!self.open.is_empty()).then(|| Block {
+            first_ms: self.open.first().map_or(0, codec::Fixed::t_ms),
+            last_ms: self.open.last().map_or(0, codec::Fixed::t_ms),
+            len: self.open.len(),
+            data: codec::encode(&self.open).into_boxed_slice(),
+        });
+        let mut out = Vec::with_capacity(self.packed_bytes.saturating_add(64));
+        out.extend_from_slice(FILE_MAGIC);
+        for b in self.blocks.iter().map(|b| &**b).chain(open.as_ref()) {
+            out.extend_from_slice(&b.first_ms.to_le_bytes());
+            out.extend_from_slice(&b.last_ms.to_le_bytes());
+            for n in [b.len, b.data.len()] {
+                out.extend_from_slice(&u32::try_from(n).unwrap_or(u32::MAX).to_le_bytes());
+            }
+            out.extend_from_slice(&b.data);
+        }
+        out
+    }
+
+    /// A history of `seconds` read back from [`History::to_bytes`].
+    ///
+    /// Every block is unpacked once to check it (its count and its times
+    /// must match what the header says, and the times must rise from
+    /// block to block): a damaged file is refused as a whole, never shown
+    /// half. A full block (ten minutes) stays packed as it was; a shorter
+    /// one (the open block at saving) becomes the open block again, so
+    /// the next pushes continue it. If `seconds` is smaller than what was
+    /// saved (`--history` lowered), the oldest blocks go.
+    ///
+    /// # Errors
+    ///
+    /// The file is not a saved history, or damaged.
+    pub fn from_bytes(seconds: u64, bytes: &[u8]) -> Result<Self, String> {
+        let mut h = Self::new(seconds);
+        let mut b = bytes;
+        if take(&mut b, FILE_MAGIC.len())? != FILE_MAGIC {
+            return Err("not a saved history".into());
+        }
+        let mut last = i64::MIN;
+        while !b.is_empty() {
+            let first_ms = take_i64(&mut b)?;
+            let last_ms = take_i64(&mut b)?;
+            let len = take_u32(&mut b)?;
+            let data_len = take_u32(&mut b)?;
+            let data = take(&mut b, data_len)?;
+            let samples = codec::decode(data);
+            let ok = samples.len() == len
+                && len > 0
+                && len <= BLOCK
+                && samples.first().map(codec::Fixed::t_ms) == Some(first_ms)
+                && samples.last().map(codec::Fixed::t_ms) == Some(last_ms)
+                && first_ms > last;
+            if !ok {
+                return Err(format!("damaged block at {first_ms}"));
+            }
+            if !h.open.is_empty() {
+                return Err("a short block before the end".into());
+            }
+            last = last_ms;
+            if len == BLOCK {
+                h.packed = h.packed.saturating_add(len);
+                h.packed_bytes = h.packed_bytes.saturating_add(data.len());
+                h.blocks.push_back(Arc::new(Block {
+                    first_ms,
+                    last_ms,
+                    len,
+                    data: data.into(),
+                }));
+            } else {
+                h.open = samples;
+                h.open.reserve(BLOCK.saturating_sub(h.open.len()));
+            }
+        }
+        h.trim();
+        Ok(h)
+    }
+
     /// A history of `seconds` samples (capped at [`MAX_SECONDS`]); 0 keeps
     /// nothing. Memory is taken as it fills, not up front.
     #[must_use]
@@ -350,8 +472,12 @@ impl History {
             self.blocks.push_back(Arc::new(block));
             self.open = Vec::with_capacity(BLOCK);
         }
-        // Drop whole old blocks while the rest still holds `capacity`;
-        // below one block (tiny histories, the tests) trim the open one.
+        self.trim();
+    }
+
+    /// Drops whole old blocks while the rest still holds `capacity`;
+    /// below one block (tiny histories, the tests) trims the open one.
+    fn trim(&mut self) {
         while self.len() > self.capacity {
             match self.blocks.front() {
                 Some(b) if self.len().saturating_sub(b.len) >= self.capacity => {
@@ -748,6 +874,53 @@ mod tests {
             points: 1,
         });
         assert_eq!(d.heat_w, vec![500.0]);
+    }
+
+    /// Saved and read back: the same samples, the open block continues,
+    /// a lowered capacity drops the oldest, damage is refused.
+    #[test]
+    fn save_and_restore() {
+        let mut h = History::new(3 * BLOCK as u64);
+        let n = 2 * BLOCK + 123;
+        for k in 0..n {
+            #[allow(clippy::cast_possible_wrap, clippy::cast_precision_loss)]
+            h.push(at(1_000 + k as i64, 40.0 + (k % 7) as f32, (k % 100) as u8));
+        }
+        let bytes = h.to_bytes();
+        let back = History::from_bytes(3 * BLOCK as u64, &bytes).unwrap();
+        assert_eq!(back.len(), n);
+        assert_eq!(back.newest_ms(), h.newest_ms());
+        let w = Window {
+            from_ms: None,
+            to_ms: None,
+            points: MAX_POINTS,
+        };
+        assert_eq!(back.query(w).temps, h.query(w).temps);
+        assert_eq!(back.query(w).speed, h.query(w).speed);
+        // The open block continues: 477 more fill it, packed then.
+        let mut back = back;
+        for k in 0..(BLOCK - 123) {
+            #[allow(clippy::cast_possible_wrap)]
+            back.push(at(1_000 + (n + k) as i64, 41.0, 5));
+        }
+        assert_eq!(back.blocks.len(), 3);
+        assert!(back.open.is_empty());
+        // `--history` lowered to one block: the oldest go.
+        let small = History::from_bytes(BLOCK as u64, &bytes).unwrap();
+        assert!(small.len() <= 2 * BLOCK && small.newest_ms() == h.newest_ms());
+        // Damage: refused whole.
+        assert!(History::from_bytes(100, b"nonsense").is_err());
+        let mut cut = bytes.clone();
+        cut.truncate(bytes.len() - 5);
+        assert!(History::from_bytes(100, &cut).is_err());
+        let mut flipped = bytes;
+        if let Some(x) = flipped.get_mut(40) {
+            *x ^= 0xff;
+        }
+        assert!(History::from_bytes(100, &flipped).is_err());
+        // Empty history: only the magic, read back empty.
+        let e = History::new(10).to_bytes();
+        assert!(History::from_bytes(10, &e).unwrap().is_empty());
     }
 
     #[test]

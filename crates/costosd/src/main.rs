@@ -595,6 +595,12 @@ fn run(o: &Options) -> Result<(), String> {
     let mut comparison = o.vbus.is_some().then(shadow::Comparison::default);
     // Unsent metric samples across a restart (metrics.rs).
     let queue_path = o.state_dir.join("metrics-queue.txt");
+    // The web page's history across a clean restart (costos-web history),
+    // and the newest restored second: a first sample older than it (the
+    // clock behind the saved history, or the accelerated simulator's own
+    // time line) clears the history, which is said once.
+    let history_path = o.state_dir.join("history.bin");
+    let mut restored_newest: Option<i64> = None;
     // Held samples (clock.rs) count from this boot; saved ones are valid
     // again only within it.
     let boot_id = clock::boot_id();
@@ -721,6 +727,33 @@ fn run(o: &Options) -> Result<(), String> {
                     f64::from(o.history_days) * 0.35
                 );
             }
+            // The history saved at the last clean stop. The file is removed
+            // once read: after a crash or a power cut (nothing saved) the
+            // history must start empty, not with an older one again.
+            if o.history_days > 0 {
+                match std::fs::read(&history_path) {
+                    Ok(bytes) => {
+                        match w.restore_history(&bytes) {
+                            Ok((n, newest)) => {
+                                eprintln!(
+                                    "history: {} from the last run restored",
+                                    webview::human(Duration::from_secs(n as u64))
+                                );
+                                restored_newest = newest;
+                            }
+                            Err(e) => log_warn!(
+                                "history: {} not used ({e}); starting empty",
+                                history_path.display()
+                            ),
+                        }
+                        if let Err(e) = std::fs::remove_file(&history_path) {
+                            log_warn!("history: {}: {e}", history_path.display());
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => log_warn!("history: {}: {e}", history_path.display()),
+                }
+            }
             eprintln!("web: http://{}/", w.addr());
             Some(w)
         }
@@ -808,6 +841,15 @@ fn run(o: &Options) -> Result<(), String> {
                 (None, Some(url)) => costos_web::snapshot::Mode::Shadow { url: url.clone() },
                 (None, None) => costos_web::snapshot::Mode::Simulator { day: tick.day },
             };
+            if let Some(newest) = restored_newest.take()
+                && i64::try_from(ts).unwrap_or(i64::MAX) < newest
+            {
+                log_warn!(
+                    "history: the restored history is newer than this second's time stamp \
+                     (the clock is behind it, or the simulator's own time line); it starts \
+                     empty"
+                );
+            }
             w.publish(
                 webview::snapshot(
                     &out,
@@ -1009,6 +1051,23 @@ fn run(o: &Options) -> Result<(), String> {
         }
     }
     persist::save(&counters_path, state.counters()).map_err(|e| format!("counters: {e}"))?;
+    // The web page's history for the next start (a clean stop only: a
+    // crash or a power cut starts empty). At most about 11 MB for 31 days
+    // of HAT data, one write.
+    if let Some(w) = &web {
+        let (n, _) = w.history_len();
+        if n > 0 {
+            let bytes = w.history_bytes();
+            match persist::write_atomic_bytes(&history_path, &bytes) {
+                Ok(()) => eprintln!(
+                    "history: {} saved for the next start ({:.1} MB)",
+                    webview::human(Duration::from_secs(n as u64)),
+                    f64::from(u32::try_from(bytes.len()).unwrap_or(u32::MAX)) / 1_048_576.0
+                ),
+                Err(e) => log_warn!("history: not saved: {e}"),
+            }
+        }
+    }
     if let Some(cmp) = &comparison {
         println!("shadow, whole run: {}", cmp.total.summary());
     }

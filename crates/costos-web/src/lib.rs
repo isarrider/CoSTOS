@@ -195,6 +195,32 @@ impl Web {
         let h = self.history.read().unwrap_or_else(PoisonError::into_inner);
         (h.len(), h.capacity())
     }
+
+    /// The history as a file ([`History::to_bytes`]), for a clean stop.
+    #[must_use]
+    pub fn history_bytes(&self) -> Vec<u8> {
+        self.history
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .to_bytes()
+    }
+
+    /// Puts back a history saved at the last clean stop, before the first
+    /// control second. Returns the samples restored and the newest one's
+    /// time (Unix ms): a first sample older than that clears the history
+    /// (it must stay sorted), which the caller may want to say.
+    ///
+    /// # Errors
+    ///
+    /// The bytes are not a saved history or damaged
+    /// ([`History::from_bytes`]); the history stays empty then.
+    pub fn restore_history(&self, bytes: &[u8]) -> Result<(usize, Option<i64>), String> {
+        let mut h = self.history.write().unwrap_or_else(PoisonError::into_inner);
+        let back = History::from_bytes(u64::try_from(h.capacity()).unwrap_or(u64::MAX), bytes)?;
+        let n = (back.len(), back.newest_ms());
+        *h = back;
+        Ok(n)
+    }
 }
 
 /// The routes (public for the tests).
