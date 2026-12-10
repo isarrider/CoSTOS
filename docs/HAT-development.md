@@ -1205,7 +1205,12 @@ plus the seven new parts. Only what differs from 10.1:
 | Q19, Q20 open; R58 short | — | stop / stop / stop | found | — | 🟡 pump can't run |
 | Q19, Q20 short; R58, R59 open or short; Q21, R60 | — | follows / stop / stop | — | — | 🟢 |
 
-**No 🔴 left.** The readback keeps its timing: at 4 kHz it measured
+**No 🔴 left.** Two follow-ups from the review (2026-12-10, built): a
+terminal stuck high from the start is caught by one readback right after
+the self-test, about 2 s after the watchdog comes on, instead of after
+the whole self-test plus 5 s; and while tripped the control is held at
+0 % (`CycleState::with_output_off`), so the page, the metrics and the
+counters show the pump as it really is. The readback keeps its timing: at 4 kHz it measured
 40.4 % for 40.3 % at the terminal (Q21's storage time is a few hundred
 ns). What D33 costs on the board: seven basic parts, ≈ €0.05, room
 beside the driver chain; the KiCad project still needs them (rev B).
