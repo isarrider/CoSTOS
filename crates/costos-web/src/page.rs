@@ -172,8 +172,8 @@ const SCROLL_JS: &str = r"
 enum Page {
     Overview,
     History,
-    Users,
-    Account,
+    /// The settings and everything under them (users …): login needed.
+    Settings,
 }
 
 /// The logged-in user, as the pages need it: the name to show and the
@@ -191,8 +191,10 @@ fn csrf_field(who: Who<'_>) -> Markup {
     html! { input type="hidden" name="csrf" value=(who.csrf); }
 }
 
-/// The page links in the header; the current one is marked. On the right:
-/// "Log in", or the user with "Users" and "Log out".
+/// The page links in the header; the current one is marked. Overview and
+/// History are open to everyone; Settings needs a login (ARCHITECTURE
+/// section 1: only looking is open), so without one it leads to the login
+/// page first. Logged in: the user and "Log out".
 fn nav(current: Page, who: Option<Who<'_>>) -> Markup {
     let link = |page: Page, href: &str, text: &str| {
         html! {
@@ -204,15 +206,13 @@ fn nav(current: Page, who: Option<Who<'_>>) -> Markup {
         nav class="pages" {
             (link(Page::Overview, "/", "Overview"))
             (link(Page::History, "/history", "History"))
+            (link(Page::Settings, "/settings", "Settings"))
             @if let Some(w) = who {
-                (link(Page::Users, "/users", "Users"))
                 form class="logout" method="post" action="/logout" {
                     (csrf_field(w))
                     span class="who" { (w.user) }
                     button type="submit" class="link" { "Log out" }
                 }
-            } @else {
-                (link(Page::Account, "/login", "Log in"))
             }
         }
     }
@@ -255,12 +255,12 @@ fn message(m: Option<(bool, &str)>) -> Markup {
 pub fn login(error: Option<&str>, next: &str) -> Markup {
     frame(
         "log in",
-        Page::Account,
+        Page::Settings,
         None,
         &html! {
             section class="card form" {
                 h2 { "Log in" }
-                p class="hint" { "Watching needs no login; changing anything does." }
+                p class="hint" { "The settings need a login. Overview and history don't." }
                 (message(error.map(|e| (false, e))))
                 form method="post" action="/login" {
                     input type="hidden" name="next" value=(next);
@@ -278,7 +278,7 @@ pub fn login(error: Option<&str>, next: &str) -> Markup {
 pub fn setup(error: Option<&str>) -> Markup {
     frame(
         "first user",
-        Page::Account,
+        Page::Settings,
         None,
         &html! {
             section class="card form" {
@@ -303,14 +303,34 @@ pub fn setup(error: Option<&str>) -> Markup {
     )
 }
 
-/// The users page: the list (remove), a new user, the own password.
+/// The settings home: one link per section.
+#[must_use]
+pub fn settings(who: Who<'_>) -> Markup {
+    frame(
+        "settings",
+        Page::Settings,
+        Some(who),
+        &html! {
+            section class="card form" {
+                h2 { "Settings" }
+                ul class="sections" {
+                    li { a href="/settings/users" { "Users" } span class="hint" { " who may change settings, passwords" } }
+                }
+            }
+        },
+    )
+}
+
+/// The users page (under Settings): the list (remove), a new user, the
+/// own password.
 #[must_use]
 pub fn users(who: Who<'_>, names: &[String], msg: Option<(bool, &str)>) -> Markup {
     frame(
-        "users",
-        Page::Users,
+        "settings · users",
+        Page::Settings,
         Some(who),
         &html! {
+            p class="crumbs" { a href="/settings" { "Settings" } " › Users" }
             (message(msg))
             section class="card form" {
                 h2 { "Users" }
@@ -322,7 +342,7 @@ pub fn users(who: Who<'_>, names: &[String], msg: Option<(bool, &str)>) -> Marku
                             @if n.as_str() == who.user {
                                 span class="hint" { " (you)" }
                             } @else {
-                                form method="post" action="/users/remove" {
+                                form method="post" action="/settings/users/remove" {
                                     (csrf_field(who))
                                     input type="hidden" name="name" value=(n);
                                     button type="submit" class="link danger" { "remove" }
@@ -334,7 +354,7 @@ pub fn users(who: Who<'_>, names: &[String], msg: Option<(bool, &str)>) -> Marku
             }
             section class="card form" {
                 h2 { "New user" }
-                form method="post" action="/users/add" {
+                form method="post" action="/settings/users/add" {
                     (csrf_field(who))
                     label { "Name" input name="name" autocomplete="off" required; }
                     label { "Password (at least 8 characters)"
@@ -344,7 +364,7 @@ pub fn users(who: Who<'_>, names: &[String], msg: Option<(bool, &str)>) -> Marku
             }
             section class="card form" {
                 h2 { "Your password" }
-                form method="post" action="/users/password" {
+                form method="post" action="/settings/users/password" {
                     (csrf_field(who))
                     label { "Current password"
                         input type="password" name="current" autocomplete="current-password" required; }

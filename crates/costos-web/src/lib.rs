@@ -210,10 +210,11 @@ pub fn router(state: AppState) -> Router {
         .route("/login", get(login_page).post(login_post))
         .route("/logout", post(logout_post))
         .route("/setup", get(setup_page).post(setup_post))
-        .route("/users", get(users_page))
-        .route("/users/add", post(users_add))
-        .route("/users/remove", post(users_remove))
-        .route("/users/password", post(users_password))
+        .route("/settings", get(settings_page))
+        .route("/settings/users", get(users_page))
+        .route("/settings/users/add", post(users_add))
+        .route("/settings/users/remove", post(users_remove))
+        .route("/settings/users/password", post(users_password))
         .with_state(state)
 }
 
@@ -418,7 +419,7 @@ async fn setup_post(
     match blocking(move || a.setup(&f.code, &name, &f.password)).await {
         Some(Ok(token)) => {
             eprintln!("web: first user {} made from {ip}", f.name);
-            redirect_with_cookie("/users", Some(&token))
+            redirect_with_cookie("/settings", Some(&token))
         }
         Some(Err(e)) => fail(&e.to_string()),
         None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
@@ -434,10 +435,28 @@ fn users_view(auth: &Auth, s: &Session, msg: Option<(bool, &str)>) -> Response {
     Html(page::users(who, &auth.user_names(), msg).into_string()).into_response()
 }
 
+/// Not logged in: to the login, and back here afterwards.
+fn to_login(next: &str) -> Response {
+    Redirect::to(&format!("/login?next={next}")).into_response()
+}
+
+async fn settings_page(State(auth): State<Arc<Auth>>, headers: HeaderMap) -> Response {
+    match current(&auth, &headers) {
+        Some((_, s)) => {
+            let who = page::Who {
+                user: &s.user,
+                csrf: &s.csrf,
+            };
+            Html(page::settings(who).into_string()).into_response()
+        }
+        None => to_login("/settings"),
+    }
+}
+
 async fn users_page(State(auth): State<Arc<Auth>>, headers: HeaderMap) -> Response {
     match current(&auth, &headers) {
         Some((_, s)) => users_view(&auth, &s, None),
-        None => Redirect::to("/login?next=/users").into_response(),
+        None => to_login("/settings/users"),
     }
 }
 
@@ -835,14 +854,14 @@ mod tests {
 
         // Not logged in: the users page sends to the login, the login (no
         // users yet) to the setup; the overview is public and offers it.
-        let r = send(app.clone(), "GET", "/users", None, None).await;
+        let r = send(app.clone(), "GET", "/settings", None, None).await;
         assert_eq!(
             (r.0, r.1.as_str()),
-            (StatusCode::SEE_OTHER, "/login?next=/users")
+            (StatusCode::SEE_OTHER, "/login?next=/settings")
         );
         let r = send(app.clone(), "GET", "/login", None, None).await;
         assert_eq!(r.1, "/setup");
-        assert!(get_text(app.clone(), "/").await.1.contains(">Log in<"));
+        assert!(get_text(app.clone(), "/").await.1.contains(">Settings<"));
 
         // Setup: wrong code, differing passwords, then right.
         let r = send(
@@ -876,7 +895,7 @@ mod tests {
             )),
         )
         .await;
-        assert_eq!((r.0, r.1.as_str()), (StatusCode::SEE_OTHER, "/users"));
+        assert_eq!((r.0, r.1.as_str()), (StatusCode::SEE_OTHER, "/settings"));
         assert!(
             r.2.contains("HttpOnly") && r.2.contains("SameSite=Strict"),
             "{}",
@@ -892,7 +911,7 @@ mod tests {
                 .to_owned();
 
         // Logged in: the page, with the user and the form token.
-        let r = send(app.clone(), "GET", "/users", Some(&token), None).await;
+        let r = send(app.clone(), "GET", "/settings/users", Some(&token), None).await;
         assert_eq!(r.0, StatusCode::OK);
         assert!(r.3.contains("alex") && r.3.contains("Log out"));
         let csrf = st.auth.session(&token).unwrap().csrf;
@@ -902,7 +921,7 @@ mod tests {
         let r = send(
             app.clone(),
             "POST",
-            "/users/add",
+            "/settings/users/add",
             Some(&token),
             Some("name=sam&password=password2"),
         )
@@ -911,7 +930,7 @@ mod tests {
         let r = send(
             app.clone(),
             "POST",
-            "/users/add",
+            "/settings/users/add",
             Some(&token),
             Some(&format!("csrf={csrf}&name=sam&password=password2")),
         )
@@ -925,7 +944,7 @@ mod tests {
             "POST",
             "/login",
             None,
-            Some("name=sam&password=wrongwrong&next=/users"),
+            Some("name=sam&password=wrongwrong&next=/settings"),
         )
         .await;
         assert_eq!(r.0, StatusCode::UNAUTHORIZED);

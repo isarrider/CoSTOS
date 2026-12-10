@@ -198,6 +198,10 @@ main.narrow { max-width: 32rem; margin: 1rem auto; display: grid; gap: 1rem; }
 ul.users { list-style: none; padding: 0; margin: 0.5rem 0; }
 ul.users li { display: flex; gap: 0.6rem; align-items: baseline; padding: 0.3rem 0; border-bottom: 1px solid #8883; }
 ul.users li form { margin-left: auto; }
+ul.sections { list-style: none; padding: 0; margin: 0.5rem 0; }
+ul.sections li { padding: 0.4rem 0; }
+ul.sections a { color: var(--ink); font-weight: 600; }
+.crumbs { margin: 0; color: var(--muted); font-size: 0.9rem; }
 
 /* ---- History charts (history.js) ---------------------------------------- */
 
