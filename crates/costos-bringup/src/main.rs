@@ -6,7 +6,7 @@
 //! | Subcommand | Tests | Needs on the bench | 🟢 | 🟡 | 🔴 |
 //! |---|---|---|---|---|---|
 //! | `s1 --ohms R` | the Pt1000 front end: mean, noise, error against a known resistor | a 0.1 % resistor (e.g. 1100 Ω ≈ 25.7 °C) on the S1 terminal | σ ≤ 0.15 K, error ≤ 0.5 K, no faulted second | σ ≤ 0.5 K, error ≤ 1 K | worse, > 15 % failed windows or > 1 % faulted seconds |
-//! | `onewire` | both buses: which sensors answer, their values; prints the map skeleton | the DS18B20s on their terminals | all answer | some read the 85 °C power-on value | none found |
+//! | `onewire` | both buses: which sensors answer, their values; **genuine or clone** (`costos_hal::ds18b20`, ROM and scratchpad only); prints the map skeleton | the DS18B20s on their terminals | all answer, no clone recognised | some read the 85 °C power-on value, or a clone | none found |
 //! | `watchdog` | the heartbeat switches the outputs on; stopping it switches them off in 3–20 s, the pump terminal with them | nothing (PWM readback is on the board) | all within limits | terminal and readback disagree > 0.5 s | never on / never off / timeout out of range |
 //! | `pwm --duty P` | the PWM chain: duty at the terminal (readback) every second | nothing; optionally a scope or the pump | every check matches | some don't | none |
 //! | `relay` | relay 1 switches (by ear or meter) | nothing | — (manual) | — | — |
@@ -354,6 +354,7 @@ fn run_onewire(mut bus: Box<dyn OneWire>, rounds: u32) -> Result<Verdict, String
             thread::sleep(Duration::from_millis(200));
         }
     }
+    verdict = verdict.max(genuine_or_clone(bus.as_mut(), &roms));
     println!(
         "\n{} {} sensor(s). Map skeleton (assign S2…S10, S2 = store bottom is required), \
          for --onewire or hat.json:",
@@ -370,6 +371,44 @@ fn run_onewire(mut bus: Box<dyn OneWire>, rounds: u32) -> Result<Verdict, String
             .join(", ")
     );
     Ok(verdict)
+}
+
+/// Genuine DS18B20 or clone? (`costos_hal::ds18b20`: the ROM code and the
+/// scratchpad only, never an undocumented function code.) Reading a
+/// scratchpad converts on its own, so this takes about 750 ms a sensor.
+/// A clone is 🟡: usable, but its offset and noise can be far beyond the
+/// datasheet's, which matters most for S2–S5 (the control's sensors);
+/// calibrate it against a known thermometer or replace it.
+fn genuine_or_clone(bus: &mut dyn OneWire, roms: &[String]) -> Verdict {
+    use costos_hal::ds18b20::{Verdict as Kind, check};
+    println!(
+        "\nGenuine or clone? (ROM and scratchpad only, see \
+         https://github.com/cpetrich/counterfeit_DS18B20)"
+    );
+    println!("| ROM ID | Verdict | Why |");
+    println!("|---|---|---|");
+    let mut verdict = Verdict::Green;
+    for rom in roms {
+        let sp = bus.scratchpad(rom).ok();
+        let c = check(rom, sp.as_ref());
+        let mark = match c.verdict {
+            Kind::LikelyGenuine | Kind::Suspect | Kind::NotDs18b20 => Verdict::Green,
+            Kind::Clone => Verdict::Yellow,
+        };
+        verdict = verdict.max(mark);
+        println!(
+            "| {rom} | {} {} | {} |",
+            mark.mark(),
+            c.verdict,
+            c.notes.join("; ")
+        );
+    }
+    println!(
+        "Harmless reads can't prove a sensor genuine (one clone copies the ROM pattern); \
+         probes from an authorised distributor (DigiKey, Mouser, TME) are. A clone works, \
+         but calibrate it (ice water, near boiling) or keep it away from S2–S5."
+    );
+    verdict
 }
 
 /// Feeds the heartbeat until the readback says "on" (or `limit`).
@@ -597,9 +636,11 @@ fn run(cmd: &Cmd, sim: bool) -> Result<Verdict, String> {
     if let Some(h) = &hat {
         println!("(simulated HAT)");
         // Three sensors, one of them still at its power-on value.
-        h.set_onewire("28-0000000000a1", SimSensor::Value(45_250));
-        h.set_onewire("28-0000000000a2", SimSensor::Value(12_125));
-        h.set_onewire("28-0000000000a3", SimSensor::PowerOnThen(48_000));
+        // Three sensors: one with a genuine-looking ROM, one with a clone's
+        // (7Q-Tek, family B2), one still at its power-on value.
+        h.set_onewire("28-0000072a9c2b", SimSensor::Value(45_250));
+        h.set_onewire("28-3c01d6070cff", SimSensor::Value(12_125));
+        h.set_onewire("28-00000a1b2c3d", SimSensor::PowerOnThen(48_000));
     }
     match cmd {
         Cmd::S1 { ohms, seconds } => run_s1(lines.s1, *ohms, *seconds),
@@ -705,6 +746,12 @@ mod tests {
             .unwrap()
             .set_onewire("28-0000000000a1", SimSensor::Value(45_250));
         assert_eq!(run_onewire(lines.onewire, 1).unwrap(), Verdict::Green);
+        // A clone's ROM (family B2): usable, but 🟡.
+        let (h, lines) = open(Some(fast())).unwrap();
+        h.as_ref()
+            .unwrap()
+            .set_onewire("28-3c01d6070cff", SimSensor::Value(45_250));
+        assert_eq!(run_onewire(lines.onewire, 1).unwrap(), Verdict::Yellow);
         let (_h, lines) = open(Some(fast())).unwrap();
         assert_eq!(
             run_onewire(lines.onewire, 1).unwrap(),
