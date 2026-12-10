@@ -48,7 +48,9 @@ CoSTOS without risking the system.
   into the web interface (10.2, W2–W4) and are then removed.
 - **Only looking needs no login** (decided 2026-12-08): the pages and
   endpoints that only show something (overview, history, events, the
-  live updates, `/api/status`, `/api/history`, `/healthz`) are open to
+  live updates, `/api/status`, `/api/history`, and `/healthz` for
+  monitors: Docker's `HEALTHCHECK` asks it through `costos-bringup
+  health`, 503 when no control second came for 10 s) are open to
   everyone who can reach the device; everything that changes something,
   and every settings page (they hold credentials), needs a logged-in
   user (7.5). The only other open pages are the ones that lead to a
@@ -1365,7 +1367,7 @@ docs have the full table):
 | Sessions | random 256-bit token in a cookie (`HttpOnly`, `SameSite=Strict`), in memory, 30 days without use; logout, removing the user and a password change end them; a restart logs everyone out | 🟢 |
 | CSRF | a form token per session in every form, checked on every POST (403 otherwise) | 🟢 |
 | Guessing | per client address: from the 5th wrong password in a row 1 min locked, doubling up to 1 h; unknown names take as long as wrong passwords | 🟢 |
-| Pages | `/login`, `/setup`, `/users` (add, remove others, own password); the header shows "Log in" or the user with "Log out"; the status pages stay public | 🟢 |
+| Pages | The header always shows Overview · History · **Settings**; Settings without a login leads to `/login` and back to the settings afterwards (decided 2026-12-10: the login is met where it is needed, no separate "Log in" link); logged in, the user and "Log out". `/settings` (the sections), `/settings/users` (add, remove others, own password), `/setup`; overview and history stay public | 🟢 |
 | Not yet | API tokens; TLS; the event log of who changed what (slice 2) | 🟡 |
 
 ---
