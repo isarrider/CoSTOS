@@ -368,6 +368,18 @@ impl OneWire for SysfsOneWire {
             Err(e) => Err(OneWireError::Io(e.to_string())),
         }
     }
+
+    fn scratchpad(&mut self, rom: &str) -> Result<[u8; 9], OneWireError> {
+        // w1_therm's `w1_slave`: the scratchpad as hex with the kernel's CRC
+        // verdict, then the temperature. Reading it converts (≈ 750 ms).
+        match fs::read_to_string(self.base.join(rom).join("w1_slave")) {
+            Ok(s) => crate::ds18b20::parse_w1_slave(&s).ok_or_else(|| {
+                OneWireError::Io(format!("scratchpad unreadable or CRC wrong: {s:?}"))
+            }),
+            Err(e) if e.kind() == ErrorKind::NotFound => Err(OneWireError::Missing),
+            Err(e) => Err(OneWireError::Io(e.to_string())),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -402,6 +414,22 @@ mod tests {
             "trigger\n"
         );
         assert_eq!(w1.read_millicelsius("28-0123456789ab"), Ok(45_250));
+        // The scratchpad from w1_slave, CRC checked; a wrong CRC is an error.
+        let sp = [0xd4, 0x02, 0x4b, 0x46, 0x7f, 0xff, 0x0c, 0x10];
+        let crc = crate::ds18b20::crc8(&sp);
+        let line = format!("d4 02 4b 46 7f ff 0c 10 {crc:02x}");
+        fs::write(
+            base.join("28-0123456789ab/w1_slave"),
+            format!("{line} : crc={crc:02x} YES\n{line} t=45250\n"),
+        )
+        .unwrap();
+        assert_eq!(w1.scratchpad("28-0123456789ab").unwrap()[..8], sp);
+        fs::write(base.join("28-0123456789ab/w1_slave"), "d4 02 : crc=00 NO\n").unwrap();
+        assert!(matches!(
+            w1.scratchpad("28-0123456789ab"),
+            Err(OneWireError::Io(_))
+        ));
+        assert_eq!(w1.scratchpad("28-aaaaaaaaaaaa"), Err(OneWireError::Missing));
         assert_eq!(
             w1.read_millicelsius("28-aaaaaaaaaaaa"),
             Err(OneWireError::Missing)

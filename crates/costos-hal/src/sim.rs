@@ -446,6 +446,31 @@ impl OneWire for SimOneWire {
             }
         }
     }
+
+    /// A genuine part's scratchpad for the sensor's value (`crate::ds18b20`
+    /// module docs): the clone check then judges the simulated sensors by
+    /// their ROM IDs alone.
+    fn scratchpad(&mut self, rom: &str) -> Result<[u8; 9], OneWireError> {
+        let mc = match lock(&self.world).onewire.get(rom).copied() {
+            None | Some(SimSensor::Missing) => return Err(OneWireError::Missing),
+            Some(SimSensor::IoError) => return Err(OneWireError::Io("CRC".into())),
+            Some(SimSensor::Value(v) | SimSensor::PowerOnThen(v)) => v,
+        };
+        // 1/16 K steps, two's complement, little endian.
+        let raw = i16::try_from(mc.saturating_mul(16) / 1000).unwrap_or(0);
+        let [lsb, msb] = raw.to_le_bytes();
+        // Genuine family A1: byte 6 = 0x10 minus the low nibble of byte 0.
+        let r6 = 0x10_u8.wrapping_sub(lsb & 0x0F);
+        let data = [lsb, msb, 0x4b, 0x46, 0x7f, 0xff, r6, 0x10];
+        let mut out = [0_u8; 9];
+        for (o, d) in out.iter_mut().zip(data) {
+            *o = d;
+        }
+        if let Some(c) = out.last_mut() {
+            *c = crate::ds18b20::crc8(&data);
+        }
+        Ok(out)
+    }
 }
 
 #[cfg(test)]
@@ -549,5 +574,28 @@ mod tests {
             Err(OneWireError::Missing)
         );
         assert_eq!(hat.conversions(), 1);
+    }
+
+    /// The simulated sensors' scratchpad is a genuine part's: the clone
+    /// check judges them by their ROM IDs alone.
+    #[test]
+    fn scratchpad_like_a_genuine_part() {
+        let (hat, mut lines) = SimHat::new(fast());
+        hat.set_onewire("28-0000072a9c2b", SimSensor::Value(23_125));
+        hat.set_onewire("28-3c01d6070cff", SimSensor::Value(-10_500));
+        let sp = lines.onewire.scratchpad("28-0000072a9c2b").unwrap();
+        assert_eq!(&sp[..2], &[0x72, 0x01], "23.125 °C");
+        let c = crate::ds18b20::check("28-0000072a9c2b", Some(&sp));
+        assert_eq!(c.verdict, crate::ds18b20::Verdict::LikelyGenuine, "{c:?}");
+        let sp = lines.onewire.scratchpad("28-3c01d6070cff").unwrap();
+        assert_eq!(
+            crate::ds18b20::check("28-3c01d6070cff", Some(&sp)).verdict,
+            crate::ds18b20::Verdict::Clone,
+            "by its ROM"
+        );
+        assert_eq!(
+            lines.onewire.scratchpad("28-aaaaaaaaaaaa"),
+            Err(OneWireError::Missing)
+        );
     }
 }

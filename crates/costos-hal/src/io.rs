@@ -70,6 +70,15 @@ pub trait OneWire: Send {
     fn start_conversion(&mut self) -> io::Result<bool>;
     /// The temperature of one sensor, in m°C, as the kernel reports it.
     fn read_millicelsius(&mut self, rom: &str) -> Result<i32, OneWireError>;
+    /// The sensor's 9-byte scratchpad (CRC checked), for the clone check
+    /// (`crate::ds18b20`). On Linux it comes from the kernel's `w1_slave`
+    /// file, which starts a conversion of its own: about 750 ms per
+    /// sensor, so for bring-up and occasional checks, never inside the
+    /// control second. Not every implementation has it.
+    fn scratchpad(&mut self, rom: &str) -> Result<[u8; 9], OneWireError> {
+        let _ = rom;
+        Err(OneWireError::Io("scratchpad not available here".into()))
+    }
 }
 
 /// All of the HAT's lines, each owned by the part of the software that

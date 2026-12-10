@@ -34,6 +34,7 @@
 //! front end (`costos-pt1000`), S2–S10 are DS18B20 on two 1-Wire buses.
 //! The pin map is in [`pins`].
 
+pub mod ds18b20;
 pub mod io;
 pub mod linux;
 pub mod onewire;
