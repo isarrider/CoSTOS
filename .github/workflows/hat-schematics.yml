@@ -8,6 +8,11 @@
 #
 # By hand (Actions → HAT schematics → Run workflow) with the upload branch
 # in "ref", or by itself on a push that touches a bundle.
+#
+# A run by hand also commits the files to the branch "hat-schematics"
+# (folder = the upload branch's name), one normal commit on top, never a
+# force push: artifacts can't be fetched from every environment, a branch
+# can. Gemini's upload branches are never written to.
 
 name: HAT schematics
 
@@ -25,6 +30,9 @@ on:
         description: "Branch with the bundles (empty = the branch the run starts on)"
         required: false
         default: ""
+
+permissions:
+  contents: write
 
 jobs:
   export:
@@ -61,3 +69,24 @@ jobs:
           path: schematics-out/
           if-no-files-found: ignore
           retention-days: 30
+      - name: Commit the files to the branch hat-schematics
+        if: github.event_name == 'workflow_dispatch' && inputs.ref != ''
+        env:
+          REF: ${{ inputs.ref }}
+        run: |
+          set -eu
+          [ -d schematics-out ] || exit 0
+          cp -r schematics-out /tmp/schematics-out
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git fetch --depth 1 origin hat-schematics; then
+            git checkout --detach FETCH_HEAD
+          else
+            git checkout --orphan hat-schematics-new
+            git rm -rf -q . || true
+          fi
+          dir=$(printf '%s' "$REF" | tr -c 'A-Za-z0-9._-' '_')
+          rm -rf "$dir" && mkdir -p "$dir" && cp -r /tmp/schematics-out/. "$dir/"
+          git add "$dir"
+          git commit -q -m "Schematics of $REF ($(git rev-parse --short FETCH_HEAD 2>/dev/null || echo new))" || exit 0
+          git push origin HEAD:refs/heads/hat-schematics
