@@ -60,7 +60,7 @@ Section numbers in the decisions (4.1, 11.1, …) refer to
 | D30 | Third self-test reference on the comparator-ramp board (Gemini, 4.2)? | **Yes: 1.50 kΩ** (R112A 1 kΩ in series with R112B ∥ R112C, all three C110774 from the 0.1 % reel already used for R102/R103), switched to AGND by one more AO3400A like Q2/Q3, gate from a free GPIO (onewire edition) or a free 74HC138 output (all_pt1000), strictly one-hot with the sensor and the other references. Reason: the LM393's output low voltage moves the reading by several K and can only be fitted with three references; two give up to about 2.6 K over the 1 % ramp-network tolerances, three give 0.03 K against Gemini's ngspice netlist and 0.00 K over all corners (`costos-pt1000`). About €0.20 per board, no new part number, no fee. Section 4.2 |
 | D31 | Keep the 8-channel (all_pt1000) edition for the reference installation? | **No: the onewire edition only** (2 Dec 2026, owner). S1 stays Pt1000 on the existing roof cable (DS18B20 stops at 125 °C, the collector stagnates far above). **S2–S10 become DS18B20** on the two 1-Wire buses, mounted next to the BX's Pt1000s, which stay connected: during shadow mode CoSTOS reads its own sensors beside the BX, and at the switch the BX remains the fallback with only the pump PWM and the S1 cable on the changeover switch (ARCHITECTURE 9). **S4/S5 need silicone-cable probes** (PVC is good to about 100 °C, S4 reached 102 °C in the recording); **genuine chips** (Analog Devices) at least for S2–S5, which the control uses (the cheap packs are often clones), always 3-wire (never parasite power), each sensor calibrated once (ARCHITECTURE 10.2, SW4/SW11). Sensor cost ≈ €35–50. Gains: one board to order, check and bring up; the analog front end only has to work for S1; DS18B20 noise far below the ramp circuit's. Losses: 7 new sensors to fit; ±2 K above 85 °C uncalibrated; the all_pt1000 design (kept on its branch, documented, not ordered) for others who want to reuse their Pt1000 sensors. **Supersedes D26's "the reference installation keeps its eight Pt1000 sensors"**; D26's discrete front end stays, for S1. Bus plan: section 4.3 |
 | D32 | RoHS and CE? | **Both boards RoHS-compliant (lead-free)**, a requirement of every order (10 Dec 2026, owner): lead-free HASL or ENIG (at JLCPCB not the default "HASL", which is tin-lead), lead-free solder only, the RoHS variant of every part (`+` for Maxim, `#PBF` for Analog Devices/Linear), checked in a BOM column before ordering. No mains voltage on the boards, so the Low Voltage Directive doesn't apply. CE marking only when boards are passed on, not for one's own installation ([HAT-1wire.md 8.3](HAT-1wire.md#83-rohs-reach-and-ce-d32-both-boards)) |
-| D33 | Close the three single faults that start or run the pump against CoSTOS (10)? | **Yes** (10 Dec 2026, owner): **the driver supply switched by the watchdog** (Q19 AO3401A between +V_DRV and Q6/R36 = +V_DRV_WD, gate pulled up by R58 100 kΩ, pulled down by Q20 AO3400A on WD_OK through R59 1 kΩ) and **a readback with a threshold** (Q21 MMBT3904, base from the terminal through R31 22 kΩ with R32 10 kΩ to GND, ≈ 2.1 V; collector pulls GPIO 6 low against R60 10 kΩ; read active low). With the software trip (P1, built) every single fault of the pump path ends in "stop" or "can't run" (simulated, 10). ≈ €0.05, 7 basic parts. **On Gemini's rev B** (class-B stage, 10.4): the switched supply in front of Q8/R36/Q6/D4a and R31 22 kΩ → 10 kΩ instead of the transistor readback; also R49/R50 1 MΩ → 470 kΩ for a ≈ 9 s watchdog | 10, 4.1 |
+| D33 | Close the three single faults that start or run the pump against CoSTOS (10)? | **Yes** (10 Dec 2026, owner): **the driver supply switched by the watchdog** (Q19 AO3401A between +V_DRV and Q6/R36 = +V_DRV_WD, gate pulled up by R58 100 kΩ, pulled down by Q20 AO3400A on WD_OK through R59 1 kΩ) and **a readback with a threshold** (Q21 MMBT3904, base from the terminal through R31 22 kΩ with R32 10 kΩ to GND, ≈ 2.1 V; collector pulls GPIO 6 low against R60 10 kΩ; read active low). With the software trip (P1, built) every single fault of the pump path ends in "stop" or "can't run" (simulated, 10). ≈ €0.05, 7 basic parts. **On Gemini's rev B** (class-B stage, 10.4): the switched supply in front of Q8/R36/Q6/D4a and R31 22 kΩ → 10 kΩ instead of the transistor readback; also R49/R50 1 MΩ → 470 kΩ for a ≈ 9 s watchdog. **In both editions since the upload of 11 Dec** (Q25, Q26, R62, R63; WD_OK off after 7.27 s; 4.2) | 10, 4.1 |
 | D34 | DS18B20 supply: 3.3 V or 5 V? | **5 V** (Gemini's rev B already runs the whole bus at 5 V with level shifters; nothing to change there) (10 Dec 2026, owner's question "better 5 V?"): VDD from the Pi's 5 V through F2, DQ pulled up to 3.3 V as before, series resistors R29/R30 100 Ω → 470 Ω. 2 V margin to the sensors' 3.0 V minimum instead of 0.3 V, the clone survey's test voltage, and the sensors' conversion pulses off the 3.3 V rail the S1 front end measures on. No extra parts | HAT-1wire 4.4 |
 
 ## 2. Pump driver chain: alternatives (D22)
@@ -577,6 +577,29 @@ are the order. Only the onewire edition is ordered (D31).
 files from that run's `hat-fab` download (kept 30 days) or from
 `python3 tools/fab/fab.py` on the branch. After the order, the branch is
 merged as planned (below).
+
+**Check of the upload of 11 Dec 2026 — D32, D33, watchdog timeout, both
+editions** (branch `CoSTOS_Hats_2026_12_11`; HAT check run 48746041527,
+green for both). Gemini applied the four points of 10.4 to the onewire
+and the all-Pt1000 board alike; checked here against the 2 Dec netlist,
+by running its own simulation decks, and with `faults.py --revb`:
+
+| Point | Found | Rating |
+|---|---|---|
+| Netlist against 2 Dec evening | Only the intended changes, the same on both boards: Q25, Q26, R62, R63 new; R31 22 → 10 kΩ; R49/R50 1 MΩ → 470 kΩ; a new net +V_DRV_WD; nothing else moved | 🟢 |
+| D33 switched supply | Q25 AO3401A (C15127): pin 1 gate on VDRV_WD_G, pin 2 source on +V_DRV, pin 3 drain on +V_DRV_WD; R62 100 kΩ +V_DRV → gate; Q26 AO3400A (C20917): drain on the gate net, source GND, gate through R63 1 kΩ from WD_OK. On +V_DRV_WD: Q8's emitter, R36, Q6's collector, D4 (the clamp to the supply); on +V_DRV: C23, D22, R61/D33, TP2 | 🟢 |
+| D33 readback | R31 10 kΩ (C17414), R32 10 kΩ, D18 clamp: 3.70 V at GPIO 6 with the pump high, 0.05 mA into D18 (its deck) | 🟢 |
+| D33 simulated | Its deck, test 1b: PWM 50 % with WD_OK = 0 → J2 at 0.6 mV, +V_DRV_WD falls; ours (`faults.py --revb --gated`, R31 10 kΩ): no single fault left that runs the pump against CoSTOS | 🟢 |
+| +V_DRV | 9.17 V running (it was 7.43 V in the 2 Dec deck: the charge pump's own numbers), 9.73 V with the output stage switched off; the pump terminal 7.58 V high. Q25's gate sees −9.7 V (AO3401A: ±12 V) | 🟢 |
+| Watchdog timeout | Its real-time deck re-run here: WD_OK off **7.27 s**, +5V_REL 6.20 s after the last heartbeat; a 1 kHz runaway stays tripped (0.70 V on the capacitor). Inside CoSTOS's 3–20 s with room either way | 🟢 |
+| D32 RoHS | "RoHS" column in both BOMs, "yes" on every line; README: lead-free HASL ("HASL(with lead-free)") or ENIG, lead-free assembly | 🟢 |
+| BOM | 173 parts in 38 lines (onewire), 183 in 37 (all-Pt1000), every one with an LCSC number; the new resistors share existing reels (100 kΩ C149504, 1 kΩ C17513, 10 kΩ C17414), 470 kΩ C17709 new, all Basic | 🟢 |
+| Still at the order | JLCPCB's placement preview (rotations), as before | 🟡 one look |
+
+**Order:** 2 × the onewire edition from this branch (`CoSTOS_HAT_RevB`,
+D31), with the files from run 48746041527's `hat-fab` download or
+`python3 tools/fab/fab.py` on the branch; choose lead-free HASL or ENIG
+and lead-free assembly (D32).
 
 **HAT check and order files (`tools/fab/fab.py`, CI job "HAT check").**
 Every upload is checked the same way with real KiCad 7, and the files
@@ -1247,7 +1270,8 @@ supply as an ideal 7.43 V):
 | `--gated --threshold` (D33's transistor readback) | none | 🟢 |
 
 **So D33 on rev B is: the switched driver supply (4 parts) and R31 =
-10 kΩ.** The transistor readback isn't needed there, because rev B's
+10 kΩ** — in both editions since Gemini's upload of 11 Dec (Q25, Q26,
+R62, R63; checked in 4.2). The transistor readback isn't needed there, because rev B's
 faults all go to a full high, never to a middle level; one resistor
 value is simpler. The software reads GPIO 6 as before (not inverted).
 
