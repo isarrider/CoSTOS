@@ -1,0 +1,63 @@
+# HAT schematics (tools/hw/export_schematics.sh, HAT-1wire "Schematics").
+#
+# Exports every sheet of the HAT bundles as SVG and each board as one PDF
+# with KiCad 9 (Gemini's files are KiCad 9; Ubuntu 24.04 has only KiCad
+# 7, so it comes from the KiCad PPA). The result is the artifact
+# "hat-schematics" (30 days); the images in docs/img/revb/ are copied from
+# it, so the docs show the board as it is ordered.
+#
+# By hand (Actions → HAT schematics → Run workflow) with the upload branch
+# in "ref", or by itself on a push that touches a bundle.
+
+name: HAT schematics
+
+on:
+  push:
+    branches: [main, "CoSTOS_Hats*"]
+    paths:
+      - "CoSTOS_HAT_*/**"
+      - "hardware/**"
+      - "tools/hw/export_schematics.sh"
+      - ".github/workflows/hat-schematics.yml"
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch with the bundles (empty = the branch the run starts on)"
+        required: false
+        default: ""
+
+jobs:
+  export:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check out the branch with the bundles
+        if: github.event_name == 'workflow_dispatch' && inputs.ref != ''
+        # Passed through the environment, never pasted into the script.
+        env:
+          REF: ${{ inputs.ref }}
+        run: |
+          cp tools/hw/export_schematics.sh /tmp/export_schematics.sh
+          git fetch --depth 1 origin "$REF"
+          git checkout --detach FETCH_HEAD
+          mkdir -p tools/hw && cp /tmp/export_schematics.sh tools/hw/export_schematics.sh
+      - name: Install KiCad 9
+        run: |
+          sudo add-apt-repository -y ppa:kicad/kicad-9.0-releases
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends kicad
+          kicad-cli version
+      - name: Export the schematics
+        run: |
+          if find . -name '*.kicad_pro' | grep -q .; then
+            sh tools/hw/export_schematics.sh schematics-out
+          else
+            echo "no bundle on this branch (main before the merge)"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hat-schematics
+          path: schematics-out/
+          if-no-files-found: ignore
+          retention-days: 30
