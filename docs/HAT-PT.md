@@ -7,7 +7,14 @@ sensors already sit in their sleeves with their cables in place. One
 
 Status: **documented as an alternative, not pursued for now** (D31,
 2 Dec 2026): the reference installation uses the 1-Wire edition (S1 as
-Pt1000, S2–S10 as DS18B20).
+Pt1000, S2–S10 as DS18B20). This page describes the LTC2983 plan. Gemini's
+discrete all-Pt1000 board (rev B blocks with the ramp-and-comparator
+front end per channel, upload of 11 Dec 2026) is checked in
+[HAT-development 4.2](HAT-development.md#42-review-of-geminis-discrete-front-end-branch-costos_hats-d28-d29);
+its schematic: [CoSTOS_HAT_AllPt1000-schematic.pdf](hardware/CoSTOS_HAT_AllPt1000-schematic.pdf).
+The blocks it shares with the 1-Wire edition (power, pump output,
+watchdog, relay, LEDs) are described in [HAT-1wire.md](HAT-1wire.md) as
+rev B.
 
 This page describes only what differs from the 1-Wire edition; everything
 else (power, pump output, watchdog, relay, LEDs, terminals for PUMP1 and
@@ -110,7 +117,7 @@ gpio=27=ip,pu   # LTC2983 INTERRUPT (conversion done)
 
   The LTC2983 is three quarters of it; everything apart from the
   converter chip costs about €1 more than on the 1-Wire edition
-  ([HAT-1wire.md 8.1](HAT-1wire.md#81-parts-list-with-prices-rev-a-as-fitted-per-board)), for the bigger terminal block and the protection of the
+  ([HAT-1wire.md 8.1](HAT-1wire.md#81-parts-rev-b-as-ordered)), for the bigger terminal block and the protection of the
   16 sensor wires.
 - **Current draw:** the LTC2983 takes 15 mA typical (20 mA at most) from
   the 3.3 V while it converts, in place of the 1-Wire edition's S1 front

@@ -193,7 +193,7 @@ stopped, 5–75 % when running) before CoSTOS relies on them.
 - CoSTOS preset **"Wilo PWM2"**: stop = 0 %, start at ≥ 20 %, regulate
   between 15 % (minimum) and 100 % (maximum). The 7–15 % band, where
   start/stop depends on the previous state, is never used.
-- Output stage: the CoSTOS HAT (≈ 7 V at the pump, D25), or the driver
+- Output stage: the CoSTOS HAT (≈ 7.6 V at the pump, rev B), or the driver
   board or optocoupler module from
   [Hardware needed](HARDWARE.md#pwm-pump-output) (12 V). Both are inside
   the input range (4–15 V).

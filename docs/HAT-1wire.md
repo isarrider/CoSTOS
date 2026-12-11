@@ -1,45 +1,34 @@
 # CoSTOS HAT: 1-Wire edition
 
-Status: **design for rev A, not yet built or tested**. The board to be
-ordered is Gemini's **RevB** (`CoSTOS_HAT_RevB`, D31): the same blocks,
-except that S1 is measured by a discrete ramp-and-comparator front end
-instead of the MAX31865 (D28–D30) and there is no second pump chain or ID
-EEPROM. Sections 4.3, 5 and 6 describe RevB; the software for it is
-`costos-hal` and the bring-up tool ([bring-up.md](bring-up.md)). This page describes
-the 1-Wire edition as it will be built: 1 Pt1000 input (collector) plus
-two 1-Wire buses for DS18x20 sensors, in one build (D25). Which HAT to choose:
-[HAT.md](HAT.md). The PT edition, which shares everything except the
+Status: **rev B, ready to order** (Gemini's KiCad project, upload of
+11 Dec 2026, `CoSTOS_HAT_RevB`; checked in
+[HAT-development 4.2](HAT-development.md#42-review-of-geminis-discrete-front-end-branch-costos_hats-d28-d29)).
+Not built or tested yet: the [bring-up guide](bring-up.md) tests every
+block before the pump is connected. This page describes the 1-Wire
+edition **as it will be built**: one Pt1000 input (the collector) and two
+1-Wire buses for DS18B20 sensors, one pump output, a relay output (not
+fitted on the reference order) and a hardware watchdog. The software for
+it is `costos-hal` and the bring-up tool. Which HAT to choose:
+[HAT.md](HAT.md); the PT edition, which shares everything except the
 sensor inputs: [HAT-PT.md](HAT-PT.md). Why it is built this way, the
-dropped alternatives and the prototype tests:
-[HAT-development.md](HAT-development.md); "Dn" (for example D22) refers to
-a decision there. Once rev A has passed its tests, this line will say
-"released".
-
-The HAT combines the circuits from [Hardware needed](HARDWARE.md) on one
-board that plugs onto the 40-pin header. No stripboard version is built
-for the reference installation, so HAT rev A is the first hardware on the
-real system: the [bring-up plan](HAT-development.md#6-bring-up-plan-rev-a) tests every block on its own,
-and the pump only gets connected once its output and the watchdog have
-been checked on the bench.
-
-> **Note (10 Dec 2026):** Gemini's KiCad rev B, the board to be ordered,
-> realises several blocks differently from this page (class-B output
-> stage, LM393 watchdog and charge pump, a 5 V 1-Wire bus with level
-> shifters): [HAT-development 10.4](HAT-development.md#104-geminis-rev-b-board-simulated-2026-12-10)
-> compares them and says what D33 means there.
+dropped alternatives, the single-fault simulations and the earlier
+design these docs described until 11 Dec 2026:
+[HAT-development.md](HAT-development.md); "Dn" (for example D22) refers
+to a decision there.
 
 ## 1. Scope
 
-**On the HAT** (low voltage only, 3.3 V / 5 V / ≈ 7 V):
+**On the HAT** (low voltage only, 3.3 V / 5 V / ≈ 9.2 V):
 
-- PWM pump outputs with feedback inputs
-- Pt1000 temperature inputs
-- 1-Wire bus for DS18x20 sensors
-- Control outputs for external relays / SSRs
+- One PWM pump output with its feedback input
+- One Pt1000 input (the collector)
+- Two 1-Wire buses for DS18x20 sensors
+- One control output for an external relay / SSR (not fitted on the
+  reference order)
 - **No power input** (D18): the Pi is powered by its own USB-C supply and
-  the HAT takes its few hundred mA from header pins 2/4, like any HAT
-- Hardware watchdog that switches all relay outputs off when the software
-  stops
+  the HAT takes about 45 mA from header pins 2/4 (4.9)
+- Hardware watchdog that switches the pump output and the relay supply
+  off when the software stops
 - Protection on every connection that leaves the board, status LEDs
 
 **Not on the HAT, deliberately:**
@@ -54,10 +43,10 @@ been checked on the bench.
 |---|---|
 | Boards | Raspberry Pi 4, Raspberry Pi 5; Raspberry Pi 3 B / B+ should work (untested, see below) |
 | Size | Raspberry Pi HAT: 65 × 56.5 mm, 4 × M2.5 mounting holes matching the Pi |
-| Header | 40-pin female stacking header with tall spacers (≈ 16–17 mm) for every board (D16): clears the Pi 5 active cooler and most passive heatsinks, and works on a Pi 4 too |
+| Header | 40-pin female header, 8.5 mm body (C2977589) on 11 mm standoffs: about 11 mm between the boards. Enough for the reference installation's **passive** cooler (decided 1 Dec 2026); a Pi 5 Active Cooler needs the height checked, or the tall stacking header of D16 |
 | Connectors | Field connections on the left and bottom edges, fixed 3.5 mm screw terminals (see 7) |
 | Component height | Low enough for a standard enclosure; the screw terminals are the tallest parts |
-| ID EEPROM | Footprint for the Raspberry Pi HAT ID EEPROM on pins 27/28, not fitted in rev A (D6) |
+| ID EEPROM | None on rev B; pins 27/28 stay free (D6) |
 
 ### Mockup
 
@@ -104,387 +93,333 @@ not considered.
 
 ## 3. Block diagram
 
+Rev B as built (Gemini's KiCad project, upload of 11 Dec 2026; the
+sheet numbers are its schematic sheets):
+
 ```
-                40-pin header
- ┌──────────────────┼──────────────────────────────────────────────────────┐
- │                  │                                                      │
- │  5 V from the Pi (pins 2/4) ─► bulk capacitor, power LED ─► HAT         │
- │  5 V ──► doubler ──► ≈ 7 V ─────┐                                       │
- │                                 ▼                                       │
- │  PWM1 ─► switches Q4·Q5 (AND WD_OK) ─► Q6 / Q7 ─► R ─► TVS ──► Pump 1   │ PWM / GND / FB
- │  PWM2 ─► same chain, not fitted ─► R ─► TVS ─────────────────► Pump 2   │ PWM / GND / FB
- │          ▲                                                              │
- │  FB1, FB2 ◄── R/C filter ◄── pull-up 3.3 V ◄─────────────────── Pumps   │
- │          │                                                              │
- │  HEARTBEAT ─► capacitor watchdog (charge pump) ────► WD_OK ─┐           │
- │                                                            ▼           │
- │  REL1..2 ─────────────────────────────► low-side MOSFETs ◄─ relay supply ├──► external SSR / relay
- │                                                                         │
- │  GPIO 27/12/16/13 select ─► ramp + comparator ─► GPIO 22 ◄──── S1 Pt1000 │
- │  GPIO 4, 17 ─► pull-ups ─► 1-Wire bus A, B ◄────────────────── DS18x20  │
- │                                                                         │
- │  LEDs: power, watchdog OK, pump 1, relay 1, relay 2                     │
- └─────────────────────────────────────────────────────────────────────────┘
+                40-pin header (J1)
+ ┌──────────────────┼──────────────────────────────────────────────────────────┐
+ │  5 V (pins 2/4) ─► +5V_HAT: bulk 44 µF, PWR LED                    sheet 06 │
+ │  3.3 V (pins 1/17) ─► +3V3; RC filter ─► +3V3_ANA (S1, watchdog thresholds) │
+ │                                                                             │
+ │  +5V_HAT ─► LM393 oscillator + charge pump ─► +V_DRV ≈ 9.2 V       sheet 02 │
+ │                 └─► Q25 (on only with WD_OK, D33) ─► +V_DRV_WD              │
+ │                                                                             │
+ │  GPIO 18 ─► Q4 · Q5 (AND WD_OK) ─► Q8 ─► Q6 / Q7 ─► 200 Ω ─► J2 PWM  sheet 05│
+ │  GPIO 6  ◄─ 10 k / 10 k + clamp ◄───────────────────────────┘  (readback)   │
+ │  GPIO 23 ◄─ 2.35 k, 22 k pull-up, 10 nF, clamps ◄──────────── J2 FB         │
+ │                                                                             │
+ │  GPIO 24 heartbeat ─► diode pump ─► C18 ─► U4A ─► Q12: +5V_REL      sheet 03 │
+ │                                      └──► U4B ─► GPIO 20 (low = on),        │
+ │                                                  Q15 ─► WD_OK, LEDs WD/FAULT│
+ │  GPIO 25 ─► Q10 (limit 130 mA, Q11) ─► J4 REL1 (not fitted here)  sheet 05 │
+ │                                                                             │
+ │  GPIO 27/12/16/13 select ─► ramp + comparator U1 ─► GPIO 22 ◄─ J6 PT1 sh. 01│
+ │  GPIO 4, 17 ─► 2N7002 level shifters ─► 5 V buses ─► J6 1W-A, 1W-B  sh. 04  │
+ └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
-### Circuit diagrams (rev A)
+### Schematics (rev B, as ordered)
 
-Drawn from this specification as a reference for the KiCad project; the
-KiCad schematic will be the reference for the board itself. Faded parts
-are footprints that are not fitted in rev A. Regenerate with
-`python3 tools/hw/hat_schematic.py docs/img`.
+**[CoSTOS_HAT_RevB-schematic.pdf](hardware/CoSTOS_HAT_RevB-schematic.pdf)**
+is exported from Gemini's KiCad project by the CI job "HAT schematics"
+(KiCad 9, `tools/hw/export_schematics.sh`; every sheet also as SVG on the
+branch `hat-schematics`). It is the reference for every part and net.
+Gemini draws each part on its own with net labels rather than wired
+together, so the sections below sketch how each block is connected. The
+Gemini also drew an all-Pt1000 variant on the same blocks, not ordered (D31):
+[CoSTOS_HAT_AllPt1000-schematic.pdf](hardware/CoSTOS_HAT_AllPt1000-schematic.pdf).
 
-![5 V from the Pi, pump driver supply and header](img/hat-sch-power.svg)
-
-![Watchdog, PWM pump outputs and feedback inputs](img/hat-sch-pwm.svg)
-
-![Relay supply and relay outputs](img/hat-sch-relay.svg)
-
-![Pt1000 and 1-Wire inputs](img/hat-sch-sensors.svg)
-
-Part choices the drawings add to the text below (all to be confirmed
-when the BOM is made): relay supply switch AO3401A P-MOSFET turned on by an AO3400A from `WD_OK` (D23); capacitor watchdog from 1N4148W
-diodes, capacitors and AO3400A (D24); pump driver from MMBT3904/MMBT3906
-transistors and an AO3400A as watchdog switch (D22, D24); relay
-MOSFETs AO3400A with 1N4148W flyback diodes; ESD diodes PESD5V0 on the
-sensor inputs; 100 mA polyfuse for the 1-Wire sensor supply; the pump
-driver supply from a voltage doubler of MMBT3904/MMBT3906 transistors,
-1N4148W diodes and ceramic capacitors (D25).
+The drawn diagrams of the earlier design (H3 driver, transistor doubler,
+capacitor watchdog: `img/hat-sch-*.svg`) describe what these docs planned
+until 11 Dec 2026; they are kept with that design in
+[HAT-development 11](HAT-development.md#11-the-documented-design-until-11-dec-2026).
 
 ## 4. Functions
 
-### 4.1 PWM pump outputs
+### 4.1 PWM pump output
 
-- **Two output positions. Rev A fits only PUMP1** (solar pump). PUMP2
-  (its transistors, resistors, TVS, feedback parts and terminal) stays
-  unfitted, as a spare for a later store-loading or heating pump (D2).
-- **The driver is a transistor chain (H3, D22)**, from basic parts only:
+Schematic sheet 05.
+
+- **One output, PUMP1** (solar pump), terminal J2 **PWM, GND, FB** in
+  the pump cable's order (brown, blue, black). A second pump position
+  exists only as unfitted footprints (D2).
+- **The driver: a watchdog AND, a pre-driver and a push-pull pair**
+  (Gemini's class-B stage; D22, D24, D33):
 
   ```
-              +V_DRV_WD (≈ 7 V from the voltage doubler, D25, switched by the watchdog, D33)
-                │
-              ┌─┴── R36 2.2 kΩ
-              ├──┤ Q6 MMBT3906 PNP "to the supply" ──► R9 ──┬───────► J2 PWM
-     PWM_OFF  │                                            ├── D4 TVS
-              │                                            ├──┤ Q7 MMBT3904 "pull-down"
-             R35 2.7 kΩ                                    │     base from Q4's collector via R37 47 kΩ
-              │                                            ├── R38 10 kΩ to GND
- PWM1 ─R33 10 kΩ─► Q4 MMBT3904  "PWM switch"               └── R31/R32 → Q21 readback → GPIO 6
- WD_OK ──────────► Q5 AO3400A   "watchdog switch"
-              │
-             GND
+                         +V_DRV_WD (≈ 9.2 V, only while WD_OK is up: Q25, 4.7)
+                           │
+                  R36 4.7k ┤
+                           ├── Q8 S8550 (PNP pre-driver) ──┬── R37 2.2k ── GND
+                  R35 4.7k │      emitter on +V_DRV_WD     │ PWM_NODE_DRV
+   PWM1 (GPIO 18)           │                               ├─► Q6 MMBT3904 (to +V_DRV_WD) ─┐
+     │ R7 100k to GND       │                               └─► Q7 S8550   (to GND)        ─┤
+     └ R33 10k ─► Q4 MMBT3904 (PWM switch)                                  PWM_PUSH_OUT ───┤
+                    │                                  D4 to +V_DRV_WD, D5 to GND (1N4148W) ┤
+   WD_OK ─────────► Q5 AO3400A (watchdog switch) ── GND                                     │
+                                                    R9A 100 Ω ── R9B 100 Ω ────────► J2 PWM │
+                                                    R38 4.7k to GND; D12 LED + R22 2.2k      │
+                                                    R31 10k / R32 10k + D18 to 3.3 V ─► GPIO 6
   ```
 
-  **Two switches in a row, one switch to the supply, one to ground.** Q4
-  (the PWM) and Q5 (the watchdog) in series are the watchdog AND: only
-  when both are on does current flow through R35: Q6 gets base current
-  and switches the output to +V_DRV, and Q4's collector sits near 0 V, so
-  Q7 is off. If either is off, R36 pulls PWM_OFF up to +V_DRV (Q6 off) and
-  Q4's collector rises with it, so Q7 gets base current through R37 and
-  pulls the terminal actively to 0 V = stop. Q7's base is taken from Q4's
-  collector, not from PWM_OFF: PWM_OFF never goes lower than about 0.7 V
-  below +V_DRV (Q6's base-emitter junction holds it there), so Q7 would
-  never switch off. R37 is 47 kΩ so that Q7's base current, which flows
-  through R36, stays too small to turn Q6 on (simulated, HAT-development.md 2). R7 (100 kΩ) holds
-  PWM1 low while the Pi boots. Q7 sits behind R9, so the brief moment when
-  Q6 and Q7 overlap while switching is limited by R9 like a shorted cable.
-  Why this chain, what it replaced and how it is tested:
-  [HAT-development.md 2](HAT-development.md#2-pump-driver-chain-alternatives-d22)
-  (on the rev A prototype the original AND gate + TC4427 chain sits next
-  to it as a jumper-selected fallback).
-- **Driver supply +V_DRV ≈ 7 V** from a voltage doubler on the Pi's 5 V
-  (D25, 4.7): the pump's input needs a high level of 4–24 V and draws a
-  few mA (at most 10 mA).
-- **R9 100 Ω** (at least ½ W) between the chain and the terminal, **D4
-  SMBJ13A** (600 W TVS) at the terminal, R7 at the input. Simulated
-  (ngspice, [HAT-development.md 9](HAT-development.md#9-one-1-wire-build-a-voltage-doubler-instead-of-the-dcdc-d25)):
+  **How it works:** only while PWM1 is high **and** WD_OK is up do Q4
+  and Q5 conduct; the current through R35 turns the PNP Q8 on, which
+  lifts PWM_NODE_DRV to +V_DRV_WD; Q6 follows it as an emitter follower
+  and drives the terminal high. Otherwise R36 holds Q8 off, R37 pulls
+  PWM_NODE_DRV to ground, and Q7 pulls the terminal low. Q6 and Q7 share
+  one base node, so they can't both conduct (no shoot-through). R7 holds
+  GPIO 18 low while the Pi boots.
+- **Two watchdog layers** (D24, D33): Q5 breaks the AND, and Q25
+  switches the whole stage's supply (+V_DRV_WD, 4.7). With the watchdog
+  off the terminal is at 0 V even with any one transistor shorted
+  (simulated part by part, [HAT-development 10](HAT-development.md#10-single-faults-on-the-board-simulated-2026-12-10)).
+- **Levels** (Gemini's ngspice deck, a normal pump input of 2.2 kΩ):
+  high **7.6 V** at J2 (+V_DRV 9.2 V), low below 1 V; the pump needs at
+  least 4 V high and accepts up to 24 V. Edges about 0.3 µs, below the
+  T/500 rule up to 4 kHz (0.5 µs).
+- **Protection:** R9A + R9B (200 Ω, two 1206 resistors) limit a shorted
+  cable to about 46 mA (≈ 0.2 W in each), D4/D5 clamp what comes back on
+  the cable into the supply and ground, R38 defines the terminal with no
+  pump connected.
+- **Readback on GPIO 6** (pin 31): R31 10 kΩ / R32 10 kΩ from the
+  terminal, D18 clamps to 3.3 V: about 3.7 V when high (a clear high for
+  the Pi), ≈ 0.05 mA into D18. CoSTOS compares it with the command every
+  second; a terminal high at 0 % for 5 s or one that never matches for
+  10 s trips the outputs off for good (ARCHITECTURE 6.2, "the trip").
+  R31 was 22 kΩ until D33: its 2.3 V high was too close to the Pi's
+  2.0 V threshold to see a stuck output for sure.
+- **LED D12** (PUMP1) with R22 2.2 kΩ sits on the terminal: what really
+  leaves the board, brighter = faster.
+- **Frequency** settable in software, default 500 Hz, range 100–4000 Hz
+  ([ARCHITECTURE 5.3](ARCHITECTURE.md#pwm-frequency-settable-per-output)).
+- **With a heating-profile pump** (PWM1: no signal = full speed) the
+  output alone can't stop it; such a pump needs REL1 cutting its mains
+  (4.5), which the reference installation doesn't use.
 
-  | At the pump terminal, PWM high | Pi's 5 V 5.0 V | Pi flags under-voltage (4.63 V) |
-  |---|---|---|
-  | Normal pump (≈ 2–3 mA) | 🟢 6.66 V | 🟢 6.00 V |
-  | Stress case (≈ 10 mA) | 🟢 5.79 V | 🟢 5.23 V |
-  | Shorted cable | ≈ 50 mA, R9 0.24 W | — |
+### 4.2 Pump feedback input
 
-  D4 only conducts far above the ≈ 7 V supply. Its capacitance (≈ 1 nF)
-  together with R9 sets the edge speed (frequency, below).
-- **Output readback with a threshold** (D33): the PWM terminal (behind
-  R9) drives the base of Q21 (MMBT3904) through R31 22 kΩ, with R32
-  10 kΩ to GND; above about 2.1 V (0.65 V × 32/10) Q21 pulls the GPIO
-  low against R60 10 kΩ to 3.3 V. CoSTOS reads the line **active low**,
-  so it sees the terminal itself. PUMP1 on GPIO 6 (pin 31), PUMP2 on
-  GPIO 26 (pin 37, unfitted with PUMP2). Load on the terminal ≈ 0.3 mA.
-  Why a threshold instead of the earlier divider (12 kΩ / 8.2 kΩ): a
-  shorted Q6 leaves the terminal at 4.3 V and an open R36 at 2.2 V while
-  0 % is commanded, which the divider turned into 1.7 / 0.9 V at the
-  GPIO, levels the Pi may read either way; now both read as a sure high
-  and trip CoSTOS (HAT-development 10). A dead doubler (≈ 3.6 V at the
-  terminal) now reads as high: the "no circulation" alarm finds it.
+Schematic sheet 05.
 
-  CoSTOS uses it twice (ARCHITECTURE 6.2, "PWM output check"):
-  continuously, the line must be low when 0 % is commanded and its duty
-  (measured from edge timestamps, like the feedback input) must match the
-  command; and at every start, a **watchdog self-test**: PWM set high,
-  heartbeat stopped, the line must drop to 0 V within about 15 s, and the
-  watchdog readback (4.6) gives the exact timeout. That catches a
-  shorted transistor in the chain (or, on the prototype's fallback chain,
-  a stuck driver or AND gate) directly, and a silently lost watchdog
-  layer before it matters. The pump runs for at most those 15 s.
-- **R9 package: at least 0.5 W** (e.g. 1210 or 2010). With a shorted pump
-  cable it dissipates ≈ 0.25 W for as long as
-  the short lasts, more than an 0805 resistor takes.
+- J2's FB pin → **R12A ∥ R12B (2.35 kΩ)** → GPIO 23 (pin 16), with
+  **R11 22 kΩ** pull-up to 3.3 V (the pump's open collector pulls it
+  down), **C9 10 nF** to GND (≈ 720 Hz with the pull-up, enough for the
+  pump's 75 Hz) and **D17 / D30** (1N4148W) clamping to 3.3 V and GND.
+- A swapped PWM wire (≈ 7.6 V) or even 24 V on FB only pushes a few mA
+  through 2.35 kΩ into D17; nothing reaches the GPIO above 3.3 V + a
+  diode.
+- Optional in software; an unconnected input reads constant high and is
+  ignored. CoSTOS reads it but doesn't check it yet (ARCHITECTURE 6.2).
 
-- **Watchdog gating, twice** (D24, D33): the watchdog switch Q5 sits in
-  series with the PWM switch Q4, and **Q19 switches the driver's supply**
-  (+V_DRV → +V_DRV_WD, gate pulled up by R58 100 kΩ, pulled down by Q20
-  AO3400A on WD_OK through R59 1 kΩ). A stopped watchdog forces the
-  output to 0 %, even with a shorted Q4 or Q6. With a solar (PWM2)
-  pump that means "stop", in addition to the relay cutting its mains.
-  (For heating-profile pumps 0 % means full speed; there the relay is
-  what stops them. The documentation for the outputs must say so.)
-- Per output a 3-way terminal: **PWM, GND, FB**, in the cable's order
-  (brown, blue, black).
-- **Frequency settable** per output in software, default 500 Hz, checked
-  range 100–4000 Hz (the pumps' limit; the edges through R9 into D4's
-  capacitance allow about 6.9 kHz)
-  ([ARCHITECTURE](ARCHITECTURE.md#pwm-frequency-settable-per-output)).
+### 4.3 Pt1000 input
 
-### 4.2 Pump feedback inputs
+Schematic sheet 01.
 
-- One per PWM output (FB2 unfitted in rev A, with PUMP2). Same circuit as on the stripboard: 4.7 kΩ
-  pull-up to 3.3 V at the terminal, 10 kΩ series resistor, 1 nF to GND at
-  the GPIO.
-- **ESD diode (PESD5V0, D17) as the first part at the terminal's FB pin**,
-  like on every other input: it catches static discharges from the cable
-  before they reach the GPIO. In normal operation (0–3.3 V) it does
-  nothing. If the PWM and FB wires are swapped, it clamps the ≈ 7 V to
-  about 6 V, so only about 0.3 mA reaches the GPIO through the 10 kΩ.
-- Optional per output in software; an unconnected input reads as
-  constant high and is ignored.
+- **A discrete front end for PT1, the collector** (D28–D30), the same
+  on both editions (the PT edition has four of the selected paths):
 
-### 4.3 Pt1000 inputs
+  ```
+   +3V3_ANA ─ R101A..D (4 × 1.00 kΩ) ─┬─ J6 PT1+ ── Pt1000 + cable ── J6 PT1− ─ R105A ∥ B (50 Ω) ─ Q1 ─ AGND
+                     (PT1_V_DIV)      ├─ R102 1.00 kΩ                        ─ Q2  ─ AGND
+                                      ├─ R116A + (R116B ∥ C) = 1.50 kΩ        ─ Q24 ─ AGND
+                                      ├─ R103A + R103B       = 2.00 kΩ        ─ Q3  ─ AGND
+                                      └─ R104 10 kΩ ─ C103 100 nF, D8/D8B clamps ─► U1B (LM393)
+                                                  72 Hz ramp (U1A, C101/C102; TP3) ─┘ └─► GPIO 22
+  ```
 
-- **RevB: a discrete front end for PT1, the collector** (D28–D30): a
-  72 Hz ramp, a divider of 4 × 1.00 kΩ and the selected path (sensor
-  + 50 Ω, or one of three 0.1 % references 1.0 / 1.5 / 2.0 kΩ, each
-  switched by an N-MOSFET to AGND on GPIO 27 / 12 / 16 / 13, exactly one
-  at a time) into a comparator whose duty cycle reaches the Pi on
-  GPIO 22. `costos-hal` measures the duty from kernel edge timestamps,
-  calibrates on the references every few seconds and converts with
-  `costos-pt1000` (ARCHITECTURE 5.1). Rev A's design, below, had a
-  MAX31865 on SPI instead.
-- *(Rev A)* **One MAX31865** (SSOP-20) for PT1, the collector, with its 4.3 kΩ
-  0.1 % reference resistor, the input filter from the datasheet and ESD
-  protection on the terminal. There is no second Pt1000 position (D3):
-  whoever needs more Pt1000 inputs, for example for a flow line that can
-  pass 125 °C after a stagnation day, takes the PT edition.
+  GPIO 27 / 12 / 16 / 13 switch exactly one path at a time (Q1 the
+  sensor, Q2 / Q24 / Q3 the references; N-MOSFETs to AGND). The
+  comparator turns the divider voltage into a duty cycle on GPIO 22.
+  `costos-hal` measures it from kernel edge timestamps, calibrates on the
+  three 0.1 % references every few seconds (so the ramp's shape and the
+  comparator's offset cancel) and converts with `costos-pt1000`. The 50 Ω
+  in the sensor's return path (a current limit if PT1− is shorted to a
+  supply) is known and subtracted in software (ARCHITECTURE 5.1).
+- **Accuracy:** noise 0.10–0.17 K (simulated), stable after the
+  reference calibration; the collector needs stability to ±0.5 K and
+  ±2 K absolute, and its 8 K mounting error is taken by the offset anyway
+  ([ARCHITECTURE 5.1, accuracy budget](ARCHITECTURE.md#accuracy-budget)).
+- **Protection:** C106 / C105 (100 nF) at both terminal pins, 10 kΩ and
+  clamps to +3V3_ANA and AGND in front of the comparator; TVS footprints
+  D101A/B (PESD24VL1BA) are not fitted (D29).
 - **The collector needs a Pt1000:** the cable to the roof usually has only
   two wires, which is exactly what a Pt1000 needs. A DS18x20 would need
   three (normal powered mode) and only goes up to 125 °C. The cable's
   resistance shows up as a small fixed offset (about 0.25 K for 20 m of
   0.75 mm²), corrected by the per-sensor calibration value.
-- *(Rev A)* 2-wire connection by default; solder jumpers for 3-wire
-  sensors. On SPI0, chip select CE0 (pin 24). The `DRDY` outputs are not
-  connected; CoSTOS polls once per second.
+- One Pt1000 input only (D3): whoever needs more, for example a flow
+  line that can pass 125 °C after a stagnation day, takes the PT edition.
 
-### 4.4 1-Wire bus
+### 4.4 1-Wire buses
 
-- **Two independent 1-Wire buses**, driven by the kernel's `w1-gpio`
-  driver: bus A on GPIO 4 (pin 7), bus B on GPIO 17 (pin 11). Up to about
-  5 sensors per bus. A fault on one bus (damaged cable, short) only takes
-  out the sensors on that bus.
-- Per bus: 4.7 kΩ pull-up to 3.3 V on the Pi side, a **470 Ω series
-  resistor** in DQ, ESD protection on DQ at the terminal, and a 3-way
-  terminal (**5V**, DQ, GND). The resistor limits the current into the
-  GPIO if DQ touches a wrong voltage: the likeliest is the sensors' own
-  5 V on a swapped wire, ≈ 3 mA into the GPIO's clamp through 470 Ω (the
-  ESD diode clamps a 12 V fault to about 6 V first). With the pull-up on
-  the Pi side the GPIO still sees a clear low (≈ 0.3 V) when a sensor
-  pulls DQ down, and the rise time is set by the 4.7 kΩ as before.
-- **Sensors run in normal powered mode** (3 wires: 5V, DQ, GND), never in
-  parasite mode, which is unreliable at high temperatures and with several
-  sensors converting at once.
-- **5 V sensor supply** (D34) with a polyfuse (F2, 100 mA), shared by both
-  buses, straight from the Pi's 5 V pins (the USB-C supply, no regulator
-  in between); DQ stays at 3.3 V logic (the DS18B20 reads a high above
-  2.2 V at any supply). Why not 3.3 V, as until D34:
+Schematic sheet 04.
 
-  | | 3.3 V supply | **5 V supply (D34)** |
-  |---|---|---|
-  | Margin to the DS18B20's 3.0 V minimum | 🔴 0.3 V, before the polyfuse (several Ω) and a long thin cable eat into it | 🟢 2 V |
-  | Clone chips | 🟡 the clone survey measured all its families at 5 V; 3.3 V is untested there | 🟢 the conditions the survey characterised |
-  | The Pi's 3.3 V rail (from its regulator), shared with the S1 front end | 🟡 ≈ 15 mA pulses each second while the sensors convert | 🟢 untouched: S1 measures on a quiet rail |
-  | A swapped VDD/DQ wire | 🟢 3.3 V on DQ: harmless | 🟡 5 V on DQ: ≈ 3 mA into the GPIO's clamp through 470 Ω (was 100 Ω), survivable; checked at bring-up |
-  | Cost | — | 🟢 none (two resistor values) |
-- **Fallback: DS2482-100 footprint, not fitted.** An I²C-to-1-Wire bridge
-  on I2C1 (pins 3/5) with active pull-up, for the case that long cables or
-  the Pi 5's GPIO cause trouble. Fitting it (and moving the buses to it)
-  needs no new board.
+- **Two independent buses** on the kernel's `w1-gpio` driver: bus A on
+  GPIO 4 (pin 7, S2–S5, the control), bus B on GPIO 17 (pin 11, S6–S10,
+  measured only). A short on one bus takes out only that bus.
+- **A 5 V bus with level shifters** (Gemini's design; D34 asked for the
+  5 V supply, rev B runs the data line at 5 V too). Per bus (A; B the
+  same with Q20, D29, D32, R404, R407, R409, R403, C26, D27/D28, D35):
 
-### 4.5 Relay / SSR control outputs
+  ```
+   GPIO 4 ──┬── R408 10k to 3.3 V
+            └── Q19 2N7002 (source; gate V_G_1W ≈ 3.9 V) ── DQ_INT ── R401 100 Ω ─► J6 DQ
+                                                              │
+                                        R406 2.2k to the bus's 5 V; D24 / D25 clamps
+   +5V_HAT ─► D26 SS14 ─► bus 5 V, held ≤ 5.36 V by D31 (TL431) ─► R402 100 Ω ─► J6 5V
+                                                       C25 100 nF, LED D34 (R410 4.7k)
+  ```
 
-- **Two output positions, rev A fits only REL1** (solar pump mains).
-  REL2 (MOSFET, flyback diode, LED, terminal) stays unfitted; its gate
-  pull-down is fitted so the GPIO line is defined.
-- Each is a low-side N-MOSFET switching the negative side
-  of an external SSR input or relay coil; the positive side comes from
-  the HAT's **relay supply** (5 V).
-- The relay supply is switched by the watchdog (4.6): without a heartbeat,
-  every relay output is off, whatever the GPIOs do.
-- Flyback diode per output (for relay coils), gate pull-down so outputs
-  are off while the Pi boots, LED per output.
-- Intended load: a DIN-rail SSR with a 4–32 V DC control input (e.g. Finder 77.01.9.024.8050)
-  (typically under 20 mA), or a 5 V relay coil up to about 100 mA.
-- 2-way terminal per output: **+5 V (switched)** and **OUT**.
+  The 2N7002 passes a low both ways and isolates the Pi's 3.3 V from the
+  bus's 5 V; R405 1.5 kΩ, D23 and C24 make its gate voltage (3.3 V + one
+  diode). D26 blocks a reverse voltage, the TL431 clamps anything pushed
+  in from the field to 5.36 V, and R402/R401 (100 Ω) limit a shorted
+  sensor cable to about 50 mA.
+- **Sensors run in normal powered mode** (5V, DQ, GND), never parasite.
+- **Cable reach** (Gemini's simulation, 75 pF/m boiler cable): the Pi
+  sees a clean high at the read slot up to about 90 m; the reference
+  installation needs well under 30 m per bus. The 2.2 kΩ pull-up to 5 V
+  is what makes long cables work, compared with 4.7 kΩ to 3.3 V.
+- **Protection tested in simulation:** a shorted VDD (≈ 48 mA through
+  R402), 12 V on DQ or on VDD (clamped, the Pi side stays at 3.3 V).
+- **Fallback: DS2482-100 footprint (U10), not fitted**, for very long
+  buses (I²C on pins 3/5).
+
+### 4.5 Relay output REL1 (not fitted on the reference order)
+
+Schematic sheet 05.
+
+- **Q12** (AO3401A) switches +5V_HAT to **+5V_REL** while the watchdog's
+  first stage (U4A, 4.6) says "on": without a heartbeat the relay supply
+  is off within about 6 s, whatever the GPIO does.
+- GPIO 25 (pin 22) → **R15 10 kΩ** → **Q10** (AO3400A, low side), **R16
+  100 kΩ** holds the gate low while the Pi boots.
+- **Current limit ≈ 130 mA:** Q10's source returns through R501A ∥
+  R501B (5 Ω); at 0.65 V across them **Q11** (MMBT3904) pulls Q10's gate
+  down, so a shorted relay wire can't overload the Pi's 5 V (123 mA in
+  Gemini's simulation).
+- **D6** (SS14) catches a relay coil's flyback, **D7** with R17 2.2 kΩ
+  shows the output on. Terminal **J4: +5V (switched), OUT**.
+- Load: a DIN-rail SSR with a 4–32 V DC input (e.g. Finder
+  77.01.9.024.8050) or a 5 V relay coil up to about 100 mA.
+- **Not fitted on the reference order** (11 Dec 2026): the pump is
+  permanently powered and stopped over PWM only (D15), so `fab.py` leaves
+  Q12, R15, Q10, Q11, R501A/B, D6, D7, R17 and J4 off; the footprints
+  stay, R16 keeps GPIO 25 low. REL2 exists only as R19 (GPIO 5 held low).
 
 ### 4.6 Hardware watchdog
 
-**A capacitor that the software must keep charged** (D24; the full
-reasoning, simulation and failure analysis are in
-[HAT-development.md 8.2](HAT-development.md#82-watchdog-a-capacitor-that-the-software-must-keep-charged-d24)):
+Schematic sheet 03.
 
-- CoSTOS toggles the **heartbeat GPIO 24** about 20 times a second, from
-  a small task that only runs while the last control cycle (sensors read,
-  decision made, outputs written) succeeded less than about 1 s ago.
-- Each edge pumps a little charge through two small capacitors (C17,
-  C19) and a diode (D19) into C18; two resistors (R49 ∥ R50) drain it
-  all the time. The voltage on C18 **is** `WD_OK`. It holds the gates of
-  three AO3400A: Q5 gates the pump signal (4.1), Q13 switches the relay
-  supply (4.5, D23), Q14 drives the WD LED and the readback.
-- Heartbeat stopped, stuck high or low, slower than about 0.5 Hz, or
-  faster than about 1 kHz (filter R48/C16, a program stuck in a loop):
-  C18 empties and the MOSFETs switch off within about 5–14 s. That is
-  long on purpose: the watchdog only ever switches off, and nothing in a
-  solar system turns dangerous within seconds, while the long time
-  constant rides through Linux stalls of several seconds.
-- After power-up C18 is empty until the software starts the heartbeat,
-  so nothing runs while the Pi boots.
-- No single failed part keeps it on: the drain resistors are two in
-  parallel, the coupling capacitors two in series.
-- **Readback on GPIO 20** (pin 38, through Q14, low = watchdog on): at
-  every start the self-test stops the heartbeat and measures the real
-  timeout (alarm outside about 3–20 s), and **again every night**
-  (02:00–05:00, the pump at 0 % for 10 minutes, given up at once when the
-  pump is needed; after 48 h without one at the next quiet 10 minutes).
-  With the pump permanently powered this circuit is the only hardware
-  stop path, so a broken part must not wait for the next restart to show.
-  A failed test, a timeout outside the limits, the readback "off" while
-  running, or no test for 3 days put a red banner on every web page
-  (what each means and what to do: bring-up 6.4).
-- **Timeout 5–14 s, kept** (2026-12-10): the software stops the heartbeat
-  1 s after a failed control second, so a longer timeout would catch no
-  extra fault; it would only let the pump run longer after a hang and
-  make every test slower:
+**A capacitor that only the heartbeat keeps charged, read by two
+Schmitt triggers** (Gemini's design; D24's idea, the timing from D33):
 
-  | Timeout | Rides through Linux stalls up to | Pump runs on after a hang | A test takes | Rating |
-  |---|---|---|---|---|
-  | **5–14 s** (chosen) | ≈ 5 s | ≤ 14 s | 10–20 s | 🟢 |
-  | 30–60 s | ≈ 30 s | up to 1 min | 35–65 s | 🟡 no gain |
-- LED "WD", and jumper JP1 to force `WD_OK` for bench tests (clearly
-  marked, open by default).
-- Built only from JLCPCB basic parts for a few cents; the 74LVC1G123 it
-  replaces cost about €4 for one controller (part and loading fee).
-- **Why it is worth having:** the Pi's own hardware watchdog and systemd
-  catch a hung kernel or a crashed CoSTOS, but not a fault in the
-  switching hardware. Where a cut-off relay or SSR is used (option C), an
-  SSR that fails short-circuited would leave the pump powered; the
-  watchdog-gated PWM is then a second, independent way to stop it (0 % =
-  stop with a PWM2 pump), and the feedback input shows that it happened
-  (D8).
-- **With a permanently powered pump (D15, option A) the gated PWM is the
-  only stop path**, which makes this circuit the main hardware safety
-  layer rather than a backup.
-- This is the "external heartbeat" layer from
-  [Safety](ARCHITECTURE.md#41-hardware-layer-independent-of-software); the
-  SoC watchdog and the systemd watchdog remain in addition.
+```
+ GPIO 24 ─ R301 4.7k ─┬─ C16 100 nF to GND (passes 20 Hz, not a 1 kHz loop)
+                      └─ C17 1 µF ── C19 1 µF ─┬─ D20 from GND
+                                               └─ D19 ─► WD_VCAP: C18A ∥ C18B (2 × 22 µF, ≈ 38 µF under DC bias), R49 ∥ R50 (235 kΩ) to GND
+ WD_VCAP ─► U4A (LM393, threshold from +3V3_ANA, hysteresis) ─► WD_REL_N ─► Q12 gate (relay supply, 4.5)
+         └► U4B (LM393, the same)  ─► WD_RB (R311 10k to 3.3 V) ─► GPIO 20, low = on
+                                       ├─ D3 green "WD" (R305 1.5k from 3.3 V), lit when on
+                                       ├─ Q23 ─► D36 red "FAULT" (R314 2.2k from 5 V), lit when off
+                                       └─ R312 ─► Q15 S8550 ─► WD_OK (R313 100k to GND) ─► Q5, Q26
+```
+
+- CoSTOS toggles **GPIO 24 at 20 Hz** from a task that runs only while
+  the last control second succeeded less than 1 s ago. Each edge pumps a
+  little charge through the two series capacitors and D19 into C18; the
+  drain resistors empty it all the time.
+- **Times** (Gemini's real-time simulation, exact parts, re-run here):
+  **on 4.4 s** after the heartbeat starts; after it stops the **relay
+  supply goes off after 6.2 s, WD_OK after 7.3 s**. A program stuck in a
+  1 kHz loop can't hold it on (C18 stays at 0.7 V, far below the 1.54 V
+  threshold). CoSTOS accepts on within 10 s and off within 3–20 s.
+- **No single part keeps it on:** two coupling capacitors in series, two
+  drain resistors in parallel, two comparators; the relay stage switches
+  off first.
+- **Readback GPIO 20** (pin 38, low = on). CoSTOS tests the whole chain
+  at every start and **every night** (02:00–05:00, the pump at 0 % for
+  10 minutes; given up at once when the pump is needed): heartbeat
+  stopped, the timeout measured, heartbeat on again. A failed test trips
+  the outputs off for good and shows a red banner (bring-up 6.4).
+  The daemon's test runs with the PWM at 0 %, so it can't see a shorted
+  Q5; the bring-up test (`costos-bringup watchdog`, PWM 100 %) can.
+- **LEDs:** D3 green "WD" (outputs enabled), **D36 red "FAULT"**
+  (watchdog off: CoSTOS stopped or hung, or the board not yet armed).
+  Both are driven by the watchdog itself, not by software (11 Dec 2026:
+  kept).
+- **Bench:** pads JP1 (not fitted) connect WD_VCAP to 3.3 V to force the
+  outputs on for bench tests only; TP4 is WD_VCAP for a scope.
+- **Why it matters:** the pump is permanently powered (D15), so this
+  circuit is the only hardware path that stops it; the Pi's own watchdog
+  and the stall guard bring CoSTOS back, this one stops the pump
+  meanwhile.
 
 ### 4.7 Power: from the Pi (D18)
 
-The HAT has **no power input**. The Pi runs from its own USB-C supply
-(D15), and the HAT takes its 5 V from header pins 2/4 and its 3.3 V from
-pins 1/17, like any HAT. Its 5 V therefore sits behind the Pi's own input
-protection, so the HAT needs no fuse, TVS or ideal diode of its own; it
-only has a bulk capacitor and a power LED on its 5 V rail.
+Schematic sheets 02 and 06.
 
-**Pump driver supply (D25):** a voltage doubler from basic parts lifts
-the 5 V to about 7 V (+V_DRV) for the pump driver chain: a
-two-transistor oscillator (Q15/Q16, ≈ 15 kHz), a push-pull pair
-(Q17/Q18) that switches C22, and two diodes (D21/D22) into C23. It runs
-all the time, independently of the software, and draws about 10 mA. The
-pump then sees about 6.7 V, against the 4 V it needs. If the oscillator
-stops, +V_DRV falls to about 3.8 V and the readback reports it (4.1).
-Simulated in [HAT-development.md 9](HAT-development.md#9-one-1-wire-build-a-voltage-doubler-instead-of-the-dcdc-d25).
-Rev A also carries the former 12 V DC/DC (U2, not fitted) to compare.
+The HAT has **no power input**: it takes 5 V from header pins 2/4 and
+3.3 V from pins 1/17, behind the Pi's own input protection.
 
+| Rail | Made by | Feeds |
+|---|---|---|
+| **+5V_HAT** | J1 pins 2/4, C2A ∥ C2B (44 µF) + C601, LED D2 "PWR" (R1 2.2k); TP1 | charge pump, 1-Wire buses, watchdog comparators U4, relay supply Q12 |
+| **+3V3** | J1 pins 1/17; D9 (TL431, R605/R606) clamps it at 3.67 V | 1-Wire Pi-side pull-ups, readback/feedback clamps, WD readback |
+| **+3V3_ANA** | +3V3 through R602 10 Ω, C604 10 µF + C603 100 nF (−36 dB at 100 kHz) | S1 front end (U1, divider, ramp), watchdog thresholds |
+| **+V_DRV** | charge pump: U3A (LM393) oscillator ≈ 57 kHz (R58 15 kΩ, C20 1 nF), CMOS pair Q17/Q18 switching C22 4.7 µF, D21/D22 (SS14) into C23 10 µF; R60A ∥ B (50 Ω) damps Q17's supply; LED D33 (R61 10k); TP2 | Q25 only |
+| **+V_DRV_WD** | **Q25** (AO3401A) from +V_DRV, gate pulled up by R62 100 kΩ, pulled down by **Q26** (AO3400A) from WD_OK through R63 1 kΩ (D33) | the pump output stage (4.1) |
+
+- **+V_DRV ≈ 9.2 V** with the output stage running, 9.7 V with it
+  switched off (Gemini's deck). The pump sees ≈ 7.6 V, against the 4 V it
+  needs; the charge pump runs all the time, independent of the software.
+- **If the charge pump stops**, +V_DRV falls to about 4.4 V (5 V through
+  the two diodes): the pump runs weakly or not, and the "no circulation"
+  alarm sees it.
+- **AGND** (the S1 front end's ground) meets GND at one point, NT1, near
+  J1's ground pins.
 - **Supply:** the official Raspberry Pi USB-C supply (27 W for the Pi 5,
-  15 W for the Pi 4) or an equivalent; for a Pi 3 its micro-USB supply
-  (5.1 V, 2.5 A). **No phone chargers or long, thin USB cables**: the
-  pump signal is made from this 5 V (doubled, see below and 11.1). The Pi 5 negotiates 5 A over USB
-  power delivery, so no `PSU_MAX_CURRENT` setting is needed.
-- **DIN-rail builds** (ARCHITECTURE 5.6 options B/C): a 5 V DIN-rail
-  supply feeds the Pi through a short USB-C lead (5.1 V, 3 A for a Pi 4,
-  5 A for a Pi 5; a Pi 5 on a plain USB-C lead without power delivery
-  needs `PSU_MAX_CURRENT=5000` in its bootloader configuration).
+  15 W for the Pi 4) or an equivalent; no phone chargers or long, thin
+  USB cables. DIN-rail builds: a 5 V DIN-rail supply through a short
+  USB-C lead (a Pi 5 on a lead without power delivery needs
+  `PSU_MAX_CURRENT=5000`).
 
 ### 4.8 Status LEDs
 
-The LEDs are CoSTOS's only local display (no screen, general rule). All
-of them are driven by hardware and show the real state even if the
-software is wrong; none needs an overlay or any software.
+The LEDs are CoSTOS's only local display. All of them are driven by the
+hardware and show the real state even if the software is wrong.
 
-| LED | Colour | Driven by | Shows |
-|---|---|---|---|
-| PWR | green | 5 V rail | the HAT has power |
-| WD | green | Q14, from the watchdog capacitor (`WD_OK`) | heartbeat seen, outputs enabled (4.6) |
-| **PUMP1** | green | driver output (Q6) via 2.2 kΩ | what really reaches the pump: off = stop, brighter = faster |
-| R1 | yellow | relay output 1 | relay or SSR switched on |
-| PUMP2, R2 | | | only with the unfitted second channels |
+| LED | Colour | Driven by | Shows | Current |
+|---|---|---|---|---|
+| D2 PWR | green | +5V_HAT, R1 2.2 kΩ | the HAT has power | ≈ 1.3 mA |
+| D33 V_DRV | green | +V_DRV, R61 10 kΩ | the charge pump runs | ≈ 0.7 mA |
+| D3 WD | green | U4B, R305 1.5 kΩ from 3.3 V | heartbeat seen, outputs enabled | ≈ 0.65 mA |
+| **D36 FAULT** | **red** | Q23 from U4B, R314 2.2 kΩ from 5 V | watchdog off: CoSTOS stopped, hung, or not started yet | ≈ 1.4 mA |
+| D12 PUMP1 | green | the J2 terminal, R22 2.2 kΩ | what reaches the pump: off = stop, brighter = faster | up to ≈ 2.5 mA × duty |
+| D34 / D35 1W-A / 1W-B | green | each bus's 5 V, R410/R411 4.7 kΩ | the sensor supply is there (off: shorted or clamped bus) | ≈ 0.6 mA |
+| D7 REL1 | green | relay output | not fitted on the reference order | |
 
-**LED type: forward voltage ≈ 2 V** (red, yellow, orange, or the classic
-yellow-green "green"), not the bright pure green with ≈ 3 V. The WD LED
-runs from 3.3 V: with a 2 V LED it gets ≈ 1.3 mA, with a 3 V LED only
-≈ 0.3 mA, which is barely visible. The PUMP1 LED sits on the ≈ 7 V driver
-output:
-
-| LED | Supply | Resistor | Current (Vf ≈ 2 V) |
-|---|---|---|---|
-| PWR | 5 V | 1 kΩ | ≈ 3 mA |
-| WD | 3.3 V | 1 kΩ | ≈ 1.3 mA |
-| PUMP1 | ≈ 7 V (driver output) | 2.2 kΩ | ≈ 2 mA at 100 %, times the duty cycle |
-| R1 | 5 V | 1 kΩ | ≈ 3 mA |
-
-Alarms are shown on the web page, as metrics and (optionally) over MQTT,
-not on an LED. The LEDs face up; a closed enclosure needs a window or
-light pipes above them.
+Alarms otherwise go to the web page, the metrics and (optionally) MQTT.
+The LEDs face up; a closed enclosure needs a window above them.
 
 ### 4.9 Power budget
 
-| Rail | Source | Users | Estimated current |
-|---|---|---|---|
-| 5 V | Pi header pins 2/4 (from the Pi's USB-C supply) | voltage doubler, relay supply, LEDs, the DS18B20s (through F2, D34) | HAT < 200 mA with a relay coil, < 100 mA with an SSR (per extra fitted relay output up to +100 mA) |
-| ≈ 7 V (+V_DRV) | voltage doubler on the HAT (D25) | pump driver chain, PWM output | < 15 mA (the doubler draws ≈ 10 mA more from the 5 V) |
-| 3.3 V | Pi header pins 1/17 | S1 front end (RevB; rev A: MAX31865), 1-Wire pull-ups | < 15 mA |
-
-**What it draws in practice** (estimates from the numbers in this
-section and the driver calculation in HAT-development 2, not measured
-yet; bring-up 6.2 step 8 measures them):
+Gemini's estimate for rev B (sheet 06 report), at 5.05 V:
 
 | Consumer | Rail | Current |
 |---|---|---|
-| Voltage doubler (runs all the time) | 5 V | ≈ 10 mA |
-| Pump driver and the pump's PWM input | ≈ 7 V, from the doubler (about twice that from the 5 V) | ≈ 0–9 mA with the duty |
-| LEDs PWR, WD, PUMP1, R1 | 5 / 3.3 / 7 V | ≈ 1–3 mA each, PUMP1 and R1 only while on |
-| S1 front end, 1-Wire pull-ups | 3.3 V | a few mA |
-| 9 DS18B20, converting most of each second | 5 V (D34) | ≈ 1–1.5 mA each while converting, ≈ 10–14 mA together |
-| An external relay on REL1: SSR / 5 V relay coil | 5 V | < 20 mA / up to ≈ 100 mA |
+| Charge pump and output stage | 5 V | ≈ 22 mA |
+| 1-Wire buses, 10 DS18B20 converting | 5 V | ≈ 15 mA |
+| REL1 with a 5 V relay coil (not fitted on the reference order) | 5 V | ≈ 67 mA |
+| S1 front end, watchdog, pull-ups, LEDs | 3.3 V | ≈ 7 mA |
 
-| Situation | Current | Power | Rating |
+| Situation | Current from the Pi's 5 V | Power | Rating |
 |---|---|---|---|
-| Pump off | ≈ 30–40 mA | ≈ 0.15 W | 🟢 |
-| Pump running, SSR on | ≈ 60–80 mA | ≈ 0.3 W | 🟢 |
-| Worst case: mechanical relay coil, pump at 100 % | ≈ 150 mA | ≈ 0.75 W | 🟢 within the budget above |
+| Reference order (no REL1) | ≈ 45 mA | ≈ 0.25 W | 🟢 |
+| With REL1 and a relay coil | ≈ 110 mA | ≈ 0.55 W | 🟢 |
 
 Next to the Pi 5 itself (roughly 2.5–3 W idle) the HAT is a small part
-of the controller's consumption.
+of the controller's consumption. Bring-up measures it (6.2 step 8).
 
 ## 5. Pin assignment
 
@@ -585,18 +520,21 @@ dtoverlay=pwm
 
 ## 7. Field connectors
 
-22 terminal positions don't fit along one 65 mm edge: at 5.08 mm pitch
-they would need about 112 mm. So the connectors use **fixed 3.5 mm screw
-terminals** on **two edges**, as in the [mockup](#mockup):
+Rev B has **13 terminal positions on three fixed 3.5 mm screw terminal
+blocks** (8 + 3 + 2), on two edges (Gemini's placement, 11 Dec 2026):
 
-- **Left edge** (everything that is normally wired, D17): PT1, 1W-A,
-  1W-B, PUMP1. The PT edition: the S1–S8 block and PUMP1.
-- **Front (bottom) edge** (rarely used or not fitted), from the left:
-  PUMP2, REL2, REL1 (PUMP2 and REL2 not fitted in rev A; REL1
-  sits right below its relay circuit). The PT edition: PUMP2, 1W-A, REL2,
-  REL1. There is no power terminal (D18).
-- The top edge holds the 40-pin header. The right edge stays free: on the
-  Pi, the USB and Ethernet sockets sit right next to it.
+- **Left edge: J6**, 8 positions: PT1+ PT1− · 1W-A 5V DQ GND · 1W-B 5V
+  DQ GND (DORABO DB125, C5184954).
+- **Front (bottom) edge, from the left: J2 PUMP1** (PWM GND FB, KF350
+  3-pole) and **J4 REL1** (+5V REL, KF350 2-pole; not fitted on the
+  reference order, 4.5). There is no power terminal (D18), and no PUMP2 or
+  REL2 position on rev B.
+- The top edge holds the 40-pin header. The right edge carries the LED
+  column (4.8); on the Pi, the USB and Ethernet sockets sit next to it.
+
+The planning below (option B, D17) put PUMP1 on the left edge too; rev B
+keeps it on the front edge next to REL1, which is still clear of the
+USB-C plug.
 
 **Where the field terminals go (decided: B, D17).** With the Pi powered
 over USB-C (D15) the USB-C cable leaves at the front edge. Moving PUMP1 to
@@ -619,12 +557,10 @@ All labelled on the silkscreen:
 
 | Connector | Pins | Function |
 |---|---|---|
-| PUMP1 | PWM, GND, FB | pump 1 signal cable (brown, blue, black) |
-| PUMP2 | PWM, GND, FB | pump 2 signal cable (not fitted in rev A) |
-| PT1 | A, B | Pt1000 sensor 1 (collector); no polarity, wires in any order |
-| 1W-A, 1W-B | 5V, DQ, GND | DS18x20 sensors (5 V supply, D34) |
-| REL1 | +5V, OUT | relay / SSR 1, optional: cut-off relay (option C), heating-profile pump, valve |
-| REL2 | +5V, OUT | SSR / relay 2 (not fitted in rev A) |
+| J2 PUMP1 | PWM, GND, FB | pump 1 signal cable (brown, blue, black) |
+| J6 PT1 | PT1+, PT1− | Pt1000 sensor 1 (collector); no polarity, wires in any order |
+| J6 1W-A, 1W-B | 5V, DQ, GND | DS18x20 sensors (5 V supply, D34) |
+| J4 REL1 | +5V, REL | relay / SSR 1, optional (not fitted on the reference order): cut-off relay (option C), heating-profile pump, valve |
 
 ### 7.1 Silkscreen: wiring instructions on the board (D21)
 
@@ -633,12 +569,27 @@ without the docs open. Silkscreen is free on both sides at JLCPCB, so this
 costs nothing. Rules: text at least 1 mm high with a 0.15 mm line (most of
 it 1.2–1.4 mm), nothing printed over pads or under terminal bodies.
 
+**What rev B prints** (Gemini, 11 Dec 2026, checked against the board
+file):
+
 | Where | What is printed | Read when | Readability |
 |---|---|---|---|
-| Top, at each terminal | Pin name next to every pin (A/B, 5V/DQ/GND, PWM/GND/FB, +5V/OUT), terminal name and what it is for (PT1 collector, 1W-A, PUMP1 pump) | while wiring, HAT on the Pi | 🟢 the most useful text |
-| Top, signal paths | Thin lines with arrows and small text from each terminal through its circuit to the Pi: PT1 → MAX31865 → SPI, the 1-Wire buses → GPIO4/17, GPIO18 (PWM) and GPIO24 (heartbeat) → the transistor chain → PUMP1, WD_OK, ≈ 7 V from the doubler, the pump feedback → checks, the relay → REL1 (see the [mockup](#mockup)). Lines and text stay off pads and component bodies | when tracing a fault, or learning how the board works | 🟢 |
-| Top, small notes | LED names, "≈ 7 V" at the doubler, outlines of unfitted parts, edition and revision | assembly, checking the LEDs | 🟢 |
-| Bottom, cheat sheet | Table of all terminals with pins and use, pump wire colours (brown · blue · black), the three safety rules (heating-profile pump only with REL1 cutting its power, no 230 V on the board, pump signal ≈ 7 V for 4–24 V inputs), LED meanings, tick boxes for the pump driver supply on rev A (doubler or U2 12 V test), repository URL | before mounting, or with the HAT off | 🟡 hidden once on the Pi |
+| Top, at each terminal | Pin names at every pin (PT1+ PT1−, 5V DQ GND twice, PWM GND FB, +5V REL) and the block names PT1, 1W-A, 1W-B | while wiring, HAT on the Pi | 🟢 the most useful text |
+| Top, edge notes | J1, J6 and J2 with their pin meaning, board name and revision | assembly, checking | 🟢 |
+| Bottom, reference | Every terminal pin with its net and level (PWM 7.6 V, FB to GPIO 23), every GPIO with its use, the test pads TP1–TP5 with their expected values (+5V_HAT 5.05 V, +V_DRV 9.17 V, PT_RAMP 72 Hz, WD_VCAP, AGND), the LED meanings, the repository URL | before mounting, or with the HAT off | 🟡 hidden once on the Pi |
+| Not on rev B | the signal paths drawn on the top, the safety rules and the QR code of the plan below | | 🟡 the docs and this table cover them |
+
+Two small mismatches on rev B's silkscreen (cosmetic, not a reason to
+hold the order): J1 is printed as "11mm Header" (the part is the 8.5 mm
+socket, which gives 11 mm spacing), J6 as "DG350" (the part is a DORABO
+DB125, same pitch and pinout).
+
+The plan these docs made before rev B (D21) printed more:
+
+| Where | What is printed | Read when | Readability |
+|---|---|---|---|
+| Top, signal paths | Thin lines with arrows and small text from each terminal through its circuit to the Pi: PT1 → front end → GPIO 22, the 1-Wire buses → GPIO4/17, GPIO18 (PWM) and GPIO24 (heartbeat) → the output stage → PUMP1, the pump feedback → checks, the relay → REL1 (see the [mockup](#mockup)) | when tracing a fault, or learning how the board works | 🟢 |
+| Bottom, cheat sheet | pump wire colours (brown · blue · black), the safety rules (heating-profile pump only with REL1 cutting its power, no 230 V on the board) | before mounting | 🟡 |
 | Bottom, QR code (10 × 10 mm) | link to the repository | any time, with a phone | 🟢 |
 
 Not printed: **DS18B20 wire colours**. They differ between makers (red /
@@ -658,111 +609,73 @@ The PT edition gets the same layout with its own terminal table (S1–S8 as
 
 ## 8. Manufacturing
 
-- **Design tool:** KiCad. Project in `hardware/hat/` in this repository,
-  with schematic, layout, and Gerber/BOM exports for each released
-  revision.
-- **Manufacturer:** AISLER (Germany). 2-layer, 1.6 mm, lead-free HASL
-  (AISLER's only HASL), Budget service; lead-free throughout, see 8.3. Their price is a job fee plus a price per cm² and board; for a
-  65 × 56.5 mm board (about 37 cm²) a set of 3 bare boards is about
-  €19 net at the time of writing (check their current pricing).
-- **Design rules:** AISLER's KiCad design rules, imported before routing.
-- **Assembly: delivered fully soldered (D7).** All SMD parts on the top
-  side only (one-sided assembly is the cheap option at every assembler),
-  through-hole only for the terminals and the 40-pin header.
-  Parts are chosen from what the assembler stocks: for JLCPCB that means
-  LCSC part numbers in the BOM, "basic" parts where possible, since every
-  other part type adds a feeder fee. Packages stay hand-solderable (0805,
-  SOIC, SSOP), so a board can still be repaired or built by hand.
-- **Assembler:** decided on real quotes once the KiCad BOM exists: AISLER
-  (boards and assembly from Germany) against JLCPCB (cheapest for small
-  runs, ships from China).
-- **Checks before ordering:** KiCad ERC and DRC clean, every net compared
-  against the stripboard circuits, footprints of the MAX31865 and DS2482
-  checked against their datasheets, a 1:1 paper print to check
-  connector and mounting-hole positions on the real Pi, and the RoHS
-  checks of 8.3 (finish, solder, every BOM line).
-- **Parts rule (D20):** every ordinary part is a JLCPCB basic or preferred
-  extended part, so only the MAX31865 pays a loading fee. Other
-  assembly services compared:
-  [HAT-development.md 5](HAT-development.md#5-assembly-services-compared-d7-d20).
+- **Design:** Gemini's KiCad project (KiCad 9 files), in the upload
+  branches `CoSTOS_Hats_…`; after the order it moves to
+  `hardware/hat/onewire/` (HAT-development 4.2).
+- **Every upload is checked by CI** ("HAT check", `tools/fab/fab.py`,
+  KiCad 7): zone refill and DRC, the S1 ground rules, the BOM against the
+  board; it also writes the JLCPCB order files (Gerbers, BOM, placement),
+  leaving off what this order doesn't fit (REL1, 4.5). "HAT schematics"
+  exports the schematics (3).
+- **Maker and assembly: JLCPCB**, 2-layer, 65 × 56 mm, SMD on the top,
+  the terminals and the header soldered through-hole by JLCPCB too.
+  **Lead-free HASL or ENIG and lead-free assembly** (D32, 8.3).
+- **Parts rule (D20):** every part a JLCPCB basic part except one reel:
+  the six 0.1 % reference resistors of the S1 front end (one €2.80
+  loading fee per order).
+- **Before ordering:** the HAT check green, JLCPCB's placement preview
+  looked at once (rotations), lead-free options chosen.
 
-### 8.1 Parts list with prices (rev A as fitted, per board)
+### 8.1 Parts (rev B as ordered)
 
-Single-quantity prices without VAT at **LCSC**, the parts store behind
-JLCPCB, November 2026, at $1 ≈ €0.87. "Checked" prices were looked up;
-the others are typical LCSC prices for basic parts and get checked when
-the BOM exists. Unfitted positions are not counted, nor are the Pi, its
-USB-C supply, an optional relay and the sensors. (Earlier versions used
-single prices from EU distributors such as DigiKey, which are two to
-eight times higher for these parts.)
+From Gemini's master BOM (LCSC prices, Dec 2026, per board):
 
-| Part | Qty | LCSC | ≈ € | Source |
-|---|---|---|---|---|
-| MAX31865AAP+ (Pt1000 converter) | 1 | $4.45 ($3.94 when JLCPCB fits it) | 3.87 | checked |
-| PCB, ⅓ of an AISLER set of 3 (≈ €19), for building it yourself | — | — | 6.50 | AISLER |
-| 40-pin tall female header and 4 M2.5 spacers (D16) | 1 | ≈ $1.40 | 1.25 | estimate |
-| Voltage doubler (D25): MMBT3904 × 3, MMBT3906, 1N4148W × 2, 4 resistors, 4 capacitors | 12 | ≈ $0.12 | 0.10 | estimate |
-| Resistors and capacitors, about 30 (incl. the 4.3 kΩ 0.1 % reference) | — | ≈ $0.60 | 0.50 | estimate |
-| 3.5 mm fixed screw terminals (PT1, 1W-A, 1W-B, PUMP1, REL1), e.g. Kefa KF350 | 5 | $0.06 (2-pole) – $0.08 (3-pole) | 0.30 | checked (2-pole) |
-| PESD5V0 ESD diodes (PT1 × 2, 1W-A, 1W-B, FB1) | 5 | ≈ $0.03 | 0.13 | estimate |
-| LEDs (PWR, WD, PUMP1, R1) | 4 | ≈ $0.01 | 0.04 | estimate |
-| SMBJ13A | 1 | ≈ $0.05 | 0.04 | estimate |
-| Pump driver transistors: MMBT3904 × 2, MMBT3906, AO3400A (D22, D24) | 4 | ≈ $0.01 | 0.04 | estimate |
-| Capacitor watchdog: AO3400A (Q14), 1N4148W × 2, 6 resistors and capacitors (D24) | 9 | ≈ $0.06 | 0.05 | estimate |
-| 100 mA polyfuse | 1 | ≈ $0.03 | 0.03 | estimate |
-| AO3400A, 1N4148W | 2 | ≈ $0.02 | 0.03 | estimate |
-| Relay supply switch: AO3401A, AO3400A (D23) | 2 | ≈ $0.02 | 0.03 | estimate |
-| Driver supply switch and threshold readback: AO3401A, AO3400A, MMBT3904, 3 resistors (D33; R31/R32 change values) | 6 | ≈ $0.05 | 0.05 | estimate |
-| **Total, with ⅓ of an AISLER PCB set** | | | **≈ 13.00** | |
-| Total without PCB (the parts JLCPCB fits) | | | ≈ 6.55 | |
-
-The MAX31865 is by far the most expensive part. The
-terminal brand is a choice still to make: Kefa KF350 is the cheap common
-one; brand-name blocks (Phoenix, Dinkle) cost several times more. The PT
-edition's list is in [HAT-PT.md 5](HAT-PT.md#5-space-and-cost).
+| Group | Parts | ≈ € |
+|---|---|---|
+| Comparators LM393 (U1 S1, U3 charge pump, U4 watchdog) | 3 | 0.24 |
+| MOSFETs AO3400A / AO3401A / 2N7002 | 14 | 0.47 |
+| Transistors MMBT3904 / S8550 | 6 | 0.09 |
+| TL431 (3.3 V clamp, two 1-Wire clamps) | 3 | 0.08 |
+| Diodes 1N4148W, SS14; LEDs (7 green, 1 red) | 27 | 0.36 |
+| 0.1 % reference resistors (the one extended reel) | 6 | 0.36 |
+| Other resistors (0805 / 1206) | 84 | 0.45 |
+| Capacitors | 26 | 0.45 |
+| Pi header (8.5 mm), J2, J4, J6 (8-pole), spacers | 8 | 1.39 |
+| **Parts per board** | | **≈ 3.88** |
+| REL1 left off (Q10–Q12, D6, D7, J4, resistors) | | − 0.29 |
 
 ### 8.2 What one controller costs
 
 Factory assembly has fixed costs per order, so the price depends mostly
-on how many boards are ordered. **Most people want one controller**, but
-JLCPCB's smallest economic assembly order is 2 boards, so "price for one"
-below means the total of that smallest order; the second board is a spare
-(or for a friend).
+on how many boards are ordered. JLCPCB's smallest economic assembly order
+is 2 boards, so "price for one" means the total of that order; the second
+board is a spare.
 
 **The model** (JLCPCB, incl. shipping and 19 % import VAT; estimates until
 a real quote exists):
 
-- **Fixed part per order:** setup and stencil, a loading fee of about
-  €2.80 for each part type that is not a JLCPCB basic part, the
-  through-hole soldering setup and shipping: ≈ €45.60 for the 1-Wire
-  edition (one such part type: the MAX31865) and ≈ €46.00 for the PT
-  edition (LTC2983 handling). The relay supply switch, the watchdog and
-  the pump driver supply are built from basic parts (D23–D25).
+- **Fixed part per order ≈ €45.60:** setup and stencil, one loading fee
+  of about €2.80 (the 0.1 % reference reel, the only non-basic part), the
+  through-hole soldering setup (J1, J2, J6) and shipping.
 - **Variable part per board:**
 
-  | | 1-Wire edition | PT edition |
-  |---|---|---|
-  | Parts at JLCPCB/LCSC prices (8.1, without PCB) | €6.00 | €42.70 (LTC2983 ≈ €39, bought at DigiKey and consigned) |
-  | PCB share (JLCPCB makes 5 bare boards) | €0.40 | €0.40 |
-  | Soldering per joint (SMD and through-hole) | €1.00 | €1.20 |
-  | **Per board, incl. 19 % VAT** | **≈ €8.80** | **≈ €52.70** |
+  | | Rev B, REL1 not fitted |
+  |---|---|
+  | Parts at LCSC prices (8.1, without PCB) | €3.60 |
+  | PCB share (JLCPCB makes 5 bare boards) | €0.40 |
+  | Soldering per joint (SMD and through-hole) | €1.10 |
+  | **Per board, incl. 19 % VAT** | **≈ €6.10** |
 
-**What one controller costs**, by how you get the board (all incl. 19 %
-VAT; 🟢 cheapest way, 🟡 middle, 🔴 most expensive):
+| How you get it | What you pay for | **1-Wire edition, rev B** |
+|---|---|---|
+| **Order it ready-made, just for you** | the smallest order: 2 assembled boards, shipping included | 🔴 **≈ €58** (the fixed costs are €45.60 of it) |
+| **Order it ready-made with others** | a group order of 5 assembled boards, your share | 🟢 **≈ €15** |
+| **Build it yourself** | parts for one board from LCSC plus 3 bare PCBs (AISLER, ≈ €19 + VAT); fine-pitch SMD soldering (SOIC-8, SOT-23, 0805); LCSC shipping (≈ €10–20) not included | 🟡 **≈ €27** |
 
-| How you get it | What you pay for | **1-Wire edition** | **PT edition** |
-|---|---|---|---|
-| **Order it ready-made, just for you** | JLCPCB's smallest order: 2 assembled boards (the second is a spare), shipping included | 🔴 **≈ €63** | 🔴 **≈ €151.50** |
-| **Order it ready-made with others** | a group order of 5 assembled boards, your share | 🟢 **≈ €18** | 🟢 **≈ €62** |
-| **Build it yourself** | parts for one board from LCSC plus a set of 3 bare PCBs (AISLER, ≈ €19 + VAT); needs SMD soldering (fine-pitch MAX31865 / LTC2983); LCSC shipping (≈ €10–20) not included | 🟡 **≈ €30.50** | 🟡 **≈ €73.50** |
-
-For one controller, the fixed costs dominate: €45.60 of the €63 is
-setup, the one loading fee and shipping. Since D25 the 1-Wire edition
-costs about as much as the former 1-Wire Lite, with the relay output and
-a pump signal of ≈ 7 V instead of ≈ 4.8 V.
-AISLER's assembly price is not estimated here; it gets quoted with the
-BOM. Earlier estimates (with EU distributor prices, before D18 and D22)
-are in the decisions.
+Fitting REL1 adds about €0.35 per board (incl. VAT). The PT edition's costs (the
+LTC2983 plan): [HAT-PT.md 5](HAT-PT.md#5-space-and-cost). Earlier
+estimates (rev A with the MAX31865: ≈ €63 / €18 / €30.50) are in
+[HAT-development 11](HAT-development.md#11-the-documented-design-until-11-dec-2026).
 
 ### 8.3 RoHS, REACH and CE (D32, both boards)
 
@@ -774,10 +687,10 @@ edition ([HAT-PT.md 5](HAT-PT.md#5-space-and-cost)):
 |---|---|---|---|
 | Board surface | **lead-free HASL** (or ENIG) | AISLER uses lead-free HASL only. At JLCPCB the cheapest option, "HASL", is tin-lead (up to 37 % lead, not RoHS): choose "Lead-free HASL" | 🟢 AISLER / 🟡 JLCPCB: one order option |
 | Solder (assembly) | **lead-free only** | JLCPCB solders leaded on a leaded board and decides by the parts on a lead-free one: lead-free board **and** "lead-free solder only" in the order remark. At AISLER ask for it in the quote | 🟡 one line in the order |
-| Every part | the RoHS variant | a "RoHS" column in the KiCad BOM, checked against the distributor (LCSC/DigiKey show it per part) before ordering. The special chips carry it in the part number: Maxim's `+` (MAX31865AAP**+**, DS2482-100**+**), Analog Devices'/Linear's `#PBF` (LTC2983…**#PBF**, PT edition); a number without it can be the old tin-lead version | 🟡 once per BOM revision |
+| Every part | the RoHS variant | a "RoHS" column in the KiCad BOM, checked against the distributor (LCSC/DigiKey show it per part) before ordering. Gemini's master BOM of rev B has this column filled for every part (11 Dec 2026). Special chips carry it in the part number (Maxim's `+`, e.g. DS2482-100**+** for the unfitted U10) | 🟡 once per BOM revision |
 | Terminals, header, spacers | RoHS versions (the usual ones are) | same BOM column | 🟢 |
 | REACH | no declarable substances expected in these parts | the distributors' REACH statements per part, kept with the BOM | 🟢 |
-| Mains voltage | none on the board (section 1: 3.3 / 5 / ≈ 7 V; 230 V and its relay stay off) | the Low Voltage Directive doesn't apply to the HAT | 🟢 |
+| Mains voltage | none on the board (section 1: 3.3 / 5 / ≈ 9.2 V; 230 V and its relay stay off) | the Low Voltage Directive doesn't apply to the HAT | 🟢 |
 
 **CE** (a summary, not legal advice). A board built for one's own
 installation is not "placed on the market"; the usual reading is that it
@@ -791,14 +704,15 @@ design; it does not sell boards.
 
 ## 9. Bring-up and testing
 
-Every rev A board is brought up block by block before the pump is
-connected, and the prototype tests the transistor driver chain against
-its fallback: [HAT-development.md 6](HAT-development.md#6-bring-up-plan-rev-a)
-and [2](HAT-development.md#2-pump-driver-chain-alternatives-d22).
+Every board is brought up block by block before the pump is connected,
+with the test pads TP1–TP5, a multimeter and `costos-bringup`:
+[bring-up.md](bring-up.md) (the expected values there are rev B's:
++V_DRV ≈ 9.2 V, J2 high ≈ 7.6 V, readback ≈ 3.7 V, watchdog on after
+≈ 4.4 s and off ≈ 7.3 s after the heartbeat stops).
 
 ## 10. Decisions
 
-All design decisions D1–D25, each with its reasoning, are in
+All design decisions D1–D35, each with its reasoning, are in
 [HAT-development.md 1](HAT-development.md#1-decisions). This page states
 the result; the decision number in brackets leads to the reason.
 
@@ -808,79 +722,44 @@ the result; the decision number in brackets leads to the reason.
 
 ### 11.1 Rule: it may fail, but it may not break anything
 
-The HAT may stop working; it must never leave the pump running against
-the controller's will or damage the Pi:
-
-1. **Every fault ends in "pump stopped"** (simulated part by part in
-   [HAT-development 10](HAT-development.md#10-single-faults-on-the-board-simulated-2026-12-10)):
-   with D33 on the board and CoSTOS's trip, every single fault in the
-   pump path ends in "stop" or "can't run"; without D33 three don't
-   (Q4 short, Q6 short, R36 open). The PWM line keeps its
-   pull-down and the watchdog switch in the driver chain (4.1, 4.6). For
-   **solar-profile pumps** (Wilo PWM2, Grundfos profile C) no signal or a
-   low signal means stop. **Heating-profile pumps** run at full speed
-   without a signal, so CoSTOS only accepts them with REL1 wired to cut
-   their power (4.5); the setup wizard asks for it.
-2. **Field wiring can't reach the Pi.** Every terminal keeps its
-   series resistors, ESD diodes, TVS diode and polyfuse. A short or a
-   swapped wire damages nothing. (230 V on a low-voltage terminal is beyond
-   any HAT.)
+1. **Every single fault ends in "pump stopped" or "can't run"**
+   (simulated part by part on rev B's output stage, with D33 and
+   CoSTOS's trip: [HAT-development 10.4](HAT-development.md#104-geminis-rev-b-board-simulated-2026-12-10)).
+   For **solar-profile pumps** (Wilo PWM2, Grundfos profile C) no signal
+   means stop. **Heating-profile pumps** run at full speed without a
+   signal: CoSTOS only accepts them with REL1 cutting their power.
+2. **Field wiring can't reach the Pi.** The pump output has 200 Ω and
+   clamps, the readback and feedback series resistors and clamps to
+   3.3 V, the 1-Wire buses level shifters, 100 Ω and 5.36 V clamps, the
+   Pt1000 input 100 nF and clamps behind 10 kΩ (and TVS footprints, D29).
+   A short or a swapped wire damages nothing. (230 V on a low-voltage
+   terminal is beyond any HAT.)
 3. **No power path of its own** (D18): powered by the Pi.
-4. **The weakest part fails safe.** If the voltage doubler stops, the
-   driver supply falls to about 3.8 V: a solar pump stops or runs weakly,
-   the output readback (4.1) and the pump feedback both report it.
-5. **The pump signal follows the Pi's 5 V, doubled.** The doubler lifts
-   the Pi's 5 V rail, so a sagging supply costs about twice its sag, but
-   from much higher up (simulated, normal pump):
-
-   | Point | Pi's 5 V | At the pump | Margin to the 4 V the pump needs |
-   |---|---|---|---|
-   | Official Raspberry Pi supply | 5.0 V | 6.66 V | 🟢 2.7 V |
-   | Same, Pi under heavy load (CPU, USB devices) | 4.8 V | 6.30 V | 🟢 2.3 V |
-   | Pi flags "under-voltage" itself | 4.63 V | 6.00 V | 🟢 2.0 V |
-   | Weak supply | 4.5 V | 5.76 V | 🟢 1.8 V |
-   | Very weak supply (the Pi itself is about to fail) | 4.2 V | 5.22 V | 🟢 1.2 V |
-
-   The pump signal therefore outlasts the Pi. Still: **official Raspberry
-   Pi supply, or one that holds 5.1 V under load; no phone chargers, no
-   long USB cables.** CoSTOS watches it through the Pi's own under-voltage
-   flag ("supply under-voltage" alarm,
-   [ARCHITECTURE 6.2](ARCHITECTURE.md#function-checks-and-alarms)), and
-   bring-up measures it ([step 3](HAT-development.md#6-bring-up-plan-rev-a)).
-
-The cheaper 1-Wire Lite build that existed until D25 (5 V pump signal,
-no relay output) is no longer needed: the doubler and REL1 cost less
-than its saving. Its history: [HAT-development.md 3](HAT-development.md#3-1-wire-lite-why-no-dedicated-board-d19)
-and [9](HAT-development.md#9-one-1-wire-build-a-voltage-doubler-instead-of-the-dcdc-d25).
+4. **The weakest part fails safe.** If the charge pump stops, the pump
+   runs weakly or not; if the watchdog fails, the outputs go off.
+5. **The pump signal comes from the Pi's 5 V, pumped up to ≈ 9.2 V**:
+   the pump sees ≈ 7.6 V and needs 4 V, so a sagging supply has a wide
+   margin; the Pi's own under-voltage flag raises an alarm long before.
+   Still: the official Raspberry Pi supply or one that holds 5.1 V under
+   load.
 
 ### 11.2 The pump signal, step by step
 
-From the Pi pin to the pump terminal, with the voltage at each step.
-Regenerate with `python3 tools/hw/pwm_chain_svg.py > docs/img/hat-pwm-chain.svg`.
+From the Pi pin to the pump terminal (4.1, sheet 05):
 
-![PWM signal path of the 1-Wire edition](img/hat-pwm-chain.svg)
+1. **GPIO 18** makes the PWM in hardware: 0 V or 3.3 V, 500 Hz by
+   default. **R7** (100 kΩ) holds it low while the Pi boots.
+2. **Q4 and Q5 in series:** the PWM switch and the watchdog switch (WD_OK,
+   4.6). Only when both conduct does anything switch on.
+3. **Q8, the pre-driver** (PNP), lifts the drive node to +V_DRV_WD.
+4. **Q6 / Q7, the push-pull pair**, follow the drive node: the terminal
+   goes to about 7.6 V or to 0 V, actively both ways.
+5. **R9A + R9B** (200 Ω) and **D4/D5** at the output: a shorted cable
+   draws ≈ 46 mA, spikes from the cable go into the supply or ground.
+6. **Q25** switches the stage's supply only while the watchdog is on, a
+   second layer behind Q5 (D33).
+7. **D12** shows what leaves the board; **R31/R32** let CoSTOS read it
+   back on GPIO 6 and trip the outputs off if it is wrong.
 
-1. **Pi GPIO 18** makes the PWM in hardware (5.5): 0 V or 3.3 V, 500 Hz
-   by default. Too low for the pump on its own, which needs at least 4 V.
-2. **R7** (100 kΩ to GND) holds the line at 0 V while the Pi boots,
-   before GPIO 18 is configured. 0 V means "pump stopped".
-3. **Two switches in a row:** Q4 (the PWM switch) and Q5 (the watchdog
-   switch, driven by WD_OK, 4.6). Only when both are on is the output
-   switched on. If CoSTOS hangs, the watchdog opens Q5 within about 5–14 s.
-4. **Q6, the switch to the supply** (a PNP transistor), connects the
-   output to +V_DRV, about 7 V from the voltage doubler (D25).
-5. **Q7, the switch to ground**, pulls the terminal actively to 0 V
-   whenever Q6 is off, so the falling edge is as sharp as the rising one.
-   Its base current comes from Q4's collector through R37 (47 kΩ), which
-   is near 0 V only while Q4 and Q5 are both on.
-6. **R9** (100 Ω, at least ½ W) drops only about 0.3 V at the pump's
-   few mA, so the pump sees about 6.7 V. With a shorted cable (or the
-   moment Q6 and Q7 overlap while switching) it limits the current to
-   about 50 mA.
-7. **D4** (SMBJ13A) at the terminal catches spikes coming back on the
-   cable.
-8. **LED D12** with R22 (2.2 kΩ) sits right at the driver output and shows
-   what really leaves the board: off = stop, brighter = faster. The
-   readback (R31/R32 into Q21, GPIO 6, active low) lets CoSTOS check the same thing.
-
-Four transistors, all basic parts, and two protection parts.
+The pump signal of the earlier design (H3, transistor doubler) is
+described with it in [HAT-development 11](HAT-development.md#11-the-documented-design-until-11-dec-2026).

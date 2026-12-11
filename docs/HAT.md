@@ -5,17 +5,18 @@ it to the solar system: temperature sensors in, PWM to the pump, an
 optional relay. It combines the circuits from
 [Hardware needed](HARDWARE.md) on one board.
 
-Status: **design for rev A, not yet built or tested.** Once rev A has
-passed its tests, this line will say "released".
+Status: **1-Wire edition rev B ready to order** (Gemini's KiCad project,
+11 Dec 2026), not yet built or tested. Once it has passed bring-up, this
+line will say "released".
 
 ## The documents
 
 | Document | For whom | What's in it |
 |---|---|---|
 | **HAT.md** (this page) | Everyone choosing a HAT | The editions side by side |
-| [HAT-1wire.md](HAT-1wire.md) | Building, ordering or wiring the 1-Wire edition | The board as it will be built: functions, terminals, wiring, silkscreen, LEDs, Pi configuration, costs, safety rules |
+| [HAT-1wire.md](HAT-1wire.md) | Building, ordering or wiring the 1-Wire edition | The board as it will be built (rev B): functions, terminals, wiring, silkscreen, LEDs, Pi configuration, costs, safety rules, schematics |
 | [HAT-PT.md](HAT-PT.md) | The same for the PT edition | What differs from the 1-Wire edition: the 8 Pt1000 inputs on one LTC2983, terminals, configuration, costs |
-| [HAT-development.md](HAT-development.md) | Checking, testing or changing the design | Decisions D1–D25 with their reasons, the alternatives that were dropped, the simulations, the rev A prototype, bring-up and tests |
+| [HAT-development.md](HAT-development.md) | Checking, testing or changing the design | Decisions D1–D35 with their reasons, the alternatives that were dropped, the simulations, the reviews of Gemini's uploads, the design these docs described before rev B |
 
 ## The editions
 
@@ -45,7 +46,7 @@ safe default; a heating-profile pump only with REL1 cutting its power:
 
 ## Which HAT? Both editions compared
 
-Prices are estimates until a real BOM exists (cost model:
+Prices are estimates until a real quote exists (cost model:
 [HAT-1wire.md 8.2](HAT-1wire.md#82-what-one-controller-costs)).
 🟢 good, 🟡 medium, 🔴 weak or missing.
 
@@ -56,22 +57,22 @@ Prices are estimates until a real BOM exists (cost model:
 | Pt1000 inputs | 🟡 1 (collector) | 🟢 **8** (S1–S8, LTC2983) |
 | 1-Wire buses for DS18x20 | 🟢 2 | 🟡 1 |
 | ***Outputs*** | | |
-| PUMP1, PWM with feedback | 🟢 ≈ 6.7 V at the pump (4 V needed), from a voltage doubler (D25) | 🟢 same |
+| PUMP1, PWM with feedback | 🟢 ≈ 7.6 V at the pump (4 V needed), from a charge pump (rev B) | 🟢 same |
 | PWM frequency | 🟢 settable, 100–4000 Hz (default 500) ([ARCHITECTURE](ARCHITECTURE.md#pwm-frequency-settable-per-output)) | 🟢 same |
-| REL1 (cut-off relay, valve, on/off load) | 🟢 yes | 🟢 yes |
+| REL1 (cut-off relay, valve, on/off load) | 🟢 on the board, not fitted on the reference order | 🟢 yes |
 | Pumps | 🟢 solar profile; heating profile with REL1 cutting its power | 🟢 same |
-| Unfitted spare positions | PUMP2, REL2, DS2482 | PUMP2, REL2 |
+| Unfitted spare positions | REL1, DS2482, TVS on PT1 | PUMP2, REL2 |
 | ***The same on both*** | | |
-| Transistor pump driver with capacitor watchdog and output readback, field-line protection, power from the Pi, PWR / WD / PUMP1 / R1 LEDs, silkscreen cheat sheet, size and tall header | 🟢 | 🟢 |
+| Transistor pump driver with a hardware watchdog (two layers, D33) and output readback, field-line protection, power from the Pi, status LEDs incl. a red FAULT LED, silkscreen reference, HAT size | 🟢 | 🟢 |
 | ***Cost*** (incl. 19 % VAT unless noted) | | |
-| **Price for one** (smallest assembled order: 2 boards) | 🟢 **≈ €63** | 🔴 ≈ €151.50 |
-| Assembled, per board in a group order of 5 | 🟢 ≈ €18 | 🔴 ≈ €62 |
-| Build it yourself (parts from LCSC + 3 bare PCBs, LCSC shipping extra) | 🟢 ≈ €30.50 | 🔴 ≈ €73.50 |
-| Parts for one board (LCSC prices, excl. VAT) | ≈ €12.95 | ≈ €49.20 (LTC2983 ≈ €39 of it) |
+| **Price for one** (smallest assembled order: 2 boards) | 🟢 **≈ €58** | 🔴 ≈ €151.50 |
+| Assembled, per board in a group order of 5 | 🟢 ≈ €15 | 🔴 ≈ €62 |
+| Build it yourself (parts from LCSC + 3 bare PCBs, LCSC shipping extra) | 🟢 ≈ €27 | 🔴 ≈ €73.50 |
+| Parts for one board (LCSC prices, excl. VAT) | ≈ €3.60 (REL1 not fitted) | ≈ €49.20 (LTC2983 ≈ €39 of it) |
 | ***Compliance*** | | |
 | RoHS (lead-free) | 🟢 required for every order: lead-free HASL or ENIG, lead-free solder, RoHS parts ([HAT-1wire.md 8.3](HAT-1wire.md#83-rohs-reach-and-ce-d32-both-boards)) | 🟢 same (LTC2983 as `#PBF`) |
 | CE | 🟢 not needed for one's own installation; whoever passes boards on needs it (EMC, RoHS, WEEE) | 🟢 same |
-| JLCPCB loading fees (non-basic parts) | 🟢 1 (MAX31865) | 🟢 1 (LTC2983 handling) |
+| JLCPCB loading fees (non-basic parts) | 🟢 1 (the 0.1 % reference resistors) | 🟢 1 (LTC2983 handling) |
 | ***Building and status*** | | |
-| Hardest part to solder (only when building it yourself) | 🟡 MAX31865, SSOP-20 at 0.65 mm pitch | 🔴 LTC2983, LQFP-48 at 0.5 mm pitch |
-| Status | 🟡 rev A, designed first | 🔴 planned as the second board |
+| Hardest part to solder (only when building it yourself) | 🟢 LM393, SOIC-8 at 1.27 mm pitch | 🔴 LTC2983, LQFP-48 at 0.5 mm pitch |
+| Status | 🟡 rev B ready to order (11 Dec 2026) | 🔴 not pursued for now (D31) |

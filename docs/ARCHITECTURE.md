@@ -176,13 +176,14 @@ D24): a small task toggles GPIO 24 every 25 ms (about 20 Hz), but only
 while the last control cycle (sensors read, decision made, outputs
 written) succeeded less than about 1 s ago. So a hung control loop stops
 the heartbeat even when the rest of the process still runs, and a crash
-stops it anyway. The HAT's capacitor watchdog only stays charged by a
-heartbeat between about 0.5 Hz and 1 kHz: a pin that is stuck, toggled
-too slowly, or toggled in a fast loop does not count. Hardware PWM must
-never drive the heartbeat, because it keeps running when the software
-hangs. Linux stalls of up to about 5 s do not trip it; after the
-heartbeat stops, the outputs go off within about 5–14 s, which is enough
-because the watchdog only ever switches off.
+stops it anyway. The HAT's watchdog (rev B: a capacitor pumped by the
+heartbeat, read by an LM393 Schmitt trigger, HAT-1wire 4.6) only stays
+on with a heartbeat of the right speed: a pin that is stuck, or toggled
+in a 1 kHz loop, does not hold it (simulated). Hardware PWM must never
+drive the heartbeat, because it keeps running when the software hangs.
+Linux stalls of a few seconds do not trip it; after the heartbeat stops,
+the relay supply goes off after about 6 s and the pump output after about
+7 s, which is enough because the watchdog only ever switches off.
 
 ### 4.3 Process layer
 
@@ -578,7 +579,7 @@ Pi's 5 V, or a ready-made optocoupler module) are in
   microsecond, and sources plenty of current. A plain transistor with a
   pull-up resistor also works but has slow, weak rising edges. **The HAT
   uses a discrete push-pull chain instead** (two transistors in series as
-  the watchdog AND, one to the supply, one to ground; [HAT-1wire 4.1](HAT-1wire.md#41-pwm-pump-outputs),
+  the watchdog AND, one to the supply, one to ground; [HAT-1wire 4.1](HAT-1wire.md#41-pwm-pump-output),
   D22): the same job from basic parts, without the driver IC's 4.5 V
   minimum supply. The stripboard boards in HARDWARE.md use the TC4427.
 - **12 V supply**: a small isolated 5 V → 12 V DC/DC module, or one 12 V
@@ -2421,7 +2422,7 @@ port (pin check in [HAT-development 7](HAT-development.md#7-considered-waveshare
 The Pi rows include an SD card (≈ €10). The HAT figures in this section
 use the earlier single prices from EU distributors; with LCSC prices the
 HAT parts cost ≈ €15 (1-Wire edition) and ≈ €52 (PT edition), see
-[HAT-1wire 8.1](HAT-1wire.md#81-parts-list-with-prices-rev-a-as-fitted-per-board).
+[HAT-1wire 8.1](HAT-1wire.md#81-parts-rev-b-as-ordered).
 The comparison between the platforms still holds, since every row
 carries the same HAT parts.
 
