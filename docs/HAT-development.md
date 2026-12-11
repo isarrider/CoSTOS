@@ -1132,7 +1132,7 @@ U2 and R25.
 ## 10. Single faults on the board, simulated (2026-12-10)
 
 What happens when one part fails, open or short, and whether CoSTOS
-notices. **Method** (`python3 tools/sim/faults.py --md`, ngspice, about
+notices. **Method** (`python3 tools/sim/faults.py --md --h3`, ngspice, about
 4 minutes): the voltage doubler, the H3 driver chain with the watchdog
 switch Q5, the TVS D4 and the readback divider as one netlist; every part
 fails once open (gone) and once short (its main path at 0.1 Ω; a
@@ -1237,7 +1237,7 @@ trip"); **P2 and P3 are D33** (section 1, schematic block 7 in
 
 ### 10.3 With D33 and the trip, simulated
 
-`python3 tools/sim/faults.py --md --gated --threshold`: the same faults
+`python3 tools/sim/faults.py --md --h3 --gated --threshold`: the same faults
 plus the seven new parts. Only what differs from 10.1:
 
 | Part | Fault | Pump sees: run / 0 % / watchdog off | Readback | Today (10.1) | With D33 and the trip |
@@ -1296,6 +1296,18 @@ supply as an ideal 7.43 V):
 R62, R63; checked in 4.2). The transistor readback isn't needed there, because rev B's
 faults all go to a full high, never to a middle level; one resistor
 value is simpler. The software reads GPIO 6 as before (not inverted).
+
+**Rev B as ordered** (11 Dec 2026; `python3 tools/sim/faults.py --md`,
+the default since D35: the gated supply, R31 10 kΩ, +V_DRV 9.17 V), 21
+parts of the output stage, each open and short (42 faults):
+
+| Outcome | Faults | Without the trip | With the trip (built) |
+|---|---|---|---|
+| no effect on the pump (among them **Q5 short**: Q25 still cuts the supply, so one of the two watchdog layers is lost unnoticed, which only the bring-up test with the PWM at 100 % can see) | 22 | 🟢 | 🟢 |
+| pump can't run (15) or runs weakly (RW1 short, ≈ 3.6 V); found by the readback or "no circulation" | 16 | 🟡 | 🟡 |
+| **Q4, Q8, Q6 or D4a short:** the pump runs at 0 % commanded; the readback sees it and the watchdog stops it | 4 | 🔴 | 🟡 the trip stops the heartbeat within 5 s; the pump is off ≈ 7 s later, for good |
+
+No single fault runs the pump against CoSTOS on the board as ordered.
 
 **Watchdog timeout:** rev B's ≈ 18.4 s sits just under CoSTOS's 20 s
 limit; with ±20 % capacitors it can pass it and raise "timeout outside

@@ -21,10 +21,18 @@ The readback (R31/R32 to GPIO 6) is judged with the Pi's input levels
 command every second (pwm readback) and at every watchdog test, so a
 fault that changes it is found.
 
-Usage: python3 tools/sim/faults.py [--md] [--gated] [--threshold] [--revb]
-(needs ngspice; about 4 min on two cores). --gated adds D33's
-watchdog-switched driver supply, --threshold its threshold readback,
---revb runs Gemini's rev B output stage (class B) instead of H3.
+Usage: python3 tools/sim/faults.py [--md] [--h3 | --revb] [--gated] [--threshold]
+(needs ngspice; about 4 min on two cores).
+
+With no circuit flag it runs **rev B as ordered** (11 Dec 2026, D35):
+Gemini's class-B output stage with D33's watchdog-switched supply
+(Q25/Q26/R62/R63, here QW1/QW2/RW1/RW2), R31 = 10 kΩ, +V_DRV 9.17 V.
+The other modes reproduce the tables of HAT-development 10:
+  --h3         the design these docs described before rev B (doubler,
+               H3 chain), 10.1; with --gated / --threshold D33's
+               proposals for it, 10.3
+  --revb       rev B as uploaded on 2 Dec (R31 22 kΩ, ungated, 7.43 V),
+               10.4; with --gated / --threshold the variants there
 """
 
 import os
@@ -330,8 +338,13 @@ def judge(name, mode, res):
     return today, trip, what, det, (run_, stop, wd)
 
 
-GATED_MODE = "--gated" in sys.argv
-REVB_MODE = "--revb" in sys.argv
+H3_MODE = "--h3" in sys.argv
+# The default (neither --h3 nor --revb): rev B as ordered, which is the
+# 2 Dec rev B with D33 applied (gated supply, R31 10 kΩ) and Gemini's
+# simulated +V_DRV of 9.17 V.
+ORDERED_MODE = not H3_MODE and "--revb" not in sys.argv
+REVB_MODE = "--revb" in sys.argv or ORDERED_MODE
+GATED_MODE = "--gated" in sys.argv or ORDERED_MODE
 THRESHOLD_MODE = "--threshold" in sys.argv
 
 
@@ -340,6 +353,12 @@ def main():
     text = PARTS
     if REVB_MODE:
         text = PARTS_REVB
+        if ORDERED_MODE:
+            # The values of the 11 Dec upload: R31 10 kΩ (D33) and the
+            # charge pump's running voltage (Gemini's deck: 9.17 V).
+            text = re.sub(r"^(R31 term rb )22k", r"\g<1>10k", text, flags=re.M)
+            text = re.sub(r"^(Vdrv vdrvs 0 )7\.43", r"\g<1>9.17", text, flags=re.M)
+            assert "R31 term rb 10k" in text and "Vdrv vdrvs 0 9.17" in text
         if GATED_MODE:
             for pat in (r"^(R36 )vdrv", r"^(Q8 ndrv q8_b )vdrv", r"^(Q6 )vdrv", r"^(D4a p_in )vdrv"):
                 text = re.sub(pat, r"\1vdg", text, flags=re.M)
