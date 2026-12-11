@@ -70,8 +70,10 @@ impl Default for SimParams {
             divider: Divider::REV_D,
             period_s: 0.0138,
             realtime: true,
-            wd_on_after: Duration::from_secs(2),
-            wd_off_after: Duration::from_secs(9),
+            // Rev B's watchdog (its real-time ngspice deck, 11 Dec 2026):
+            // on 4.4 s after the heartbeat starts, off 7.3 s after it stops.
+            wd_on_after: Duration::from_millis(4400),
+            wd_off_after: Duration::from_millis(7300),
             seed: 1,
         }
     }

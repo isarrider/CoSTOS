@@ -56,7 +56,7 @@
 //! the night never fit (clock wrong, pump running), after 48 h at the next
 //! 10 quiet minutes. Stepped once per control second, so the loop keeps
 //! running; when the control wants the pump during a test, the test is
-//! given up at once (the outputs are back about 2 s later) and tried again
+//! given up at once (the outputs are back about 4–5 s later, rev B) and tried again
 //! after the next 10 quiet minutes. Not in HAT + shadow (nothing driven)
 //! nor with `--no-watchdog-test`.
 //!
@@ -196,9 +196,10 @@ const RETEST_PUMP_OFF: Duration = Duration::from_secs(10 * 60);
 const RETEST_EVERY: Duration = Duration::from_secs(20 * 3600);
 /// Overdue: test at the next quiet 10 minutes whatever the time.
 const RETEST_OVERDUE: Duration = Duration::from_secs(48 * 3600);
-/// After a re-test was given up, the outputs need about 2 s to come back;
+/// After a re-test was given up, the outputs need about 4–5 s to come back
+/// (rev B's watchdog switches on 4.4 s after the heartbeat resumes);
 /// the PWM readback isn't checked meanwhile.
-const RETEST_SETTLE: Duration = Duration::from_secs(5);
+const RETEST_SETTLE: Duration = Duration::from_secs(8);
 
 /// Whether the nightly re-test is due (see the module docs).
 ///
@@ -553,7 +554,7 @@ impl Hat {
         }
         // Right after the self-test the watchdog is on again and the PWM
         // at 0 %: one readback now catches a terminal stuck high (Q4 or
-        // Q6 shorted) within about 2 s of it coming on, instead of 5 s
+        // Q6 shorted) right after it comes on (4.4 s on rev B), instead of 5 s
         // after the control loop has begun. Only a clear high (more than
         // half the window) trips this early; the loop's 5-second rule
         // covers the rest.
@@ -868,7 +869,7 @@ impl Hat {
             return;
         }
         // The control wants the pump during a re-test: give the test up
-        // at once; the watchdog is back on about 2 s later.
+        // at once; the watchdog is back on about 4–5 s later (rev B).
         if self.recheck.running() && duty != Duty::OFF {
             self.recheck.abort(&self.hb);
             self.settle_until = now.checked_add(RETEST_SETTLE);
@@ -1028,8 +1029,8 @@ mod tests {
             jiff::tz::TimeZone::UTC,
         )
         .unwrap();
-        // Normal at 0 % for 3 s: the watchdog comes on, no trip.
-        for _ in 0..30 {
+        // Normal at 0 % for 6 s: the watchdog comes on (4.4 s), no trip.
+        for _ in 0..60 {
             hat.wd_on = hat.watchdog_on();
             hat.apply(Duty::OFF);
             std::thread::sleep(Duration::from_millis(100));
@@ -1095,7 +1096,7 @@ mod tests {
             jiff::tz::TimeZone::UTC,
         )
         .unwrap();
-        for _ in 0..30 {
+        for _ in 0..60 {
             hat.wd_on = hat.watchdog_on();
             hat.apply(Duty::new(40).unwrap());
             std::thread::sleep(Duration::from_millis(100));
@@ -1172,7 +1173,7 @@ mod tests {
         // The control wants the pump: given up, heartbeat back.
         hat.apply_at(Duty::new(40).unwrap(), later());
         assert!(!hat.recheck.running());
-        for _ in 0..30 {
+        for _ in 0..60 {
             hat.wd_on = hat.watchdog_on();
             hat.apply_at(Duty::new(40).unwrap(), later());
             std::thread::sleep(Duration::from_millis(100));
@@ -1182,10 +1183,10 @@ mod tests {
     }
 
     /// A whole nightly test on the simulated HAT (its watchdog switches
-    /// off 9 s after the last heartbeat, like the board's middle): the
+    /// off 7.3 s after the last heartbeat, like rev B): the
     /// control "seconds" come every 200 ms, the pump stays off, and the
     /// test ends with a timeout in range and the outputs back on. Takes
-    /// about 12 s.
+    /// about 15 s plus the start's self-test.
     #[test]
     fn nightly_test_on_the_simulated_hat() {
         let mut hat = Hat::start(
@@ -1214,7 +1215,7 @@ mod tests {
         assert!(began && hat.tests == 2, "finished within 30 s");
         let rep = hat.selftest.unwrap().unwrap();
         assert!(rep.in_range, "{rep:?}");
-        assert!((7.0..=11.0).contains(&rep.timeout.as_secs_f64()), "{rep:?}");
+        assert!((6.0..=9.0).contains(&rep.timeout.as_secs_f64()), "{rep:?}");
         assert_eq!(hat.watchdog_on(), Some(true), "back on");
         // Not again right away: the last test is now.
         let _ = hat.read();
@@ -1245,9 +1246,9 @@ mod tests {
         assert!((r.store_bottom.unwrap().get() - 45.0).abs() < 0.01);
         assert!(r.flow.is_some() && r.ret.is_some());
         assert!(hat.extra().iter().all(|x| matches!(x, Some(Ok(_)))));
-        // Drive for 3 s: the heartbeat starts, the watchdog comes on after
-        // 2 s, the readback then matches.
-        for _ in 0..30 {
+        // Drive for 6 s: the heartbeat starts, the watchdog comes on after
+        // 4.4 s (rev B), the readback then matches.
+        for _ in 0..60 {
             hat.apply(Duty::new(40).unwrap());
             std::thread::sleep(Duration::from_millis(100));
         }

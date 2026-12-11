@@ -144,7 +144,8 @@ impl Drop for Heartbeat {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SelfTestConfig {
     /// The watchdog must switch on within this after the heartbeat starts
-    /// (the board: about 2 s).
+    /// (rev B: 4.4 s, its real-time simulation; the heartbeat charges
+    /// C18 through a diode pump until the Schmitt trigger U4B flips).
     pub on_within: Duration,
     /// Shortest acceptable timeout (shorter: Linux stalls could trip it).
     pub min_timeout: Duration,
@@ -155,9 +156,11 @@ pub struct SelfTestConfig {
 }
 
 impl SelfTestConfig {
-    /// The board's limits: on within 5 s, timeout 3–20 s.
+    /// The board's limits: on within 10 s (rev B: 4.4 s; 5 s, the limit
+    /// until 11 Dec 2026, left too little room for C18's tolerance),
+    /// timeout 3–20 s (rev B: 7.3 s since D33's R49/R50 470 kΩ).
     pub const HAT: Self = Self {
-        on_within: Duration::from_secs(5),
+        on_within: Duration::from_secs(10),
         min_timeout: Duration::from_secs(3),
         max_timeout: Duration::from_secs(20),
         poll: Duration::from_millis(50),
@@ -263,7 +266,7 @@ pub fn self_test(
 /// limits: precise enough to see a drain resistor or a capacitor drift;
 /// the start's test measures to 50 ms. [`Recheck::abort`] resumes the
 /// heartbeat at once (the pump is needed): the outputs are back about
-/// 2 s later.
+/// 4–5 s later (rev B's on time).
 #[derive(Debug)]
 pub struct Recheck {
     cfg: SelfTestConfig,
@@ -510,21 +513,22 @@ mod tests {
             panic!()
         };
         assert!(!rep.in_range);
-        // Not back on within 5 s.
+        // Not back on within 10 s (`on_within`).
         r.begin(&hb, at(60));
         r.step(&hb, at(70), Some(false));
+        assert_eq!(r.step(&hb, at(80), Some(false)), RecheckStep::Running);
         assert_eq!(
-            r.step(&hb, at(76), Some(false)),
+            r.step(&hb, at(81), Some(false)),
             RecheckStep::Done(Err(SelfTestError::NotBackOn))
         );
         // The readback fails.
-        r.begin(&hb, at(80));
+        r.begin(&hb, at(90));
         assert_eq!(
-            r.step(&hb, at(81), None),
+            r.step(&hb, at(91), None),
             RecheckStep::Done(Err(SelfTestError::Readback))
         );
         // Abort: idle, heartbeat resumed.
-        r.begin(&hb, at(90));
+        r.begin(&hb, at(100));
         r.abort(&hb);
         assert!(!r.running());
         hb.cycle_ok();
