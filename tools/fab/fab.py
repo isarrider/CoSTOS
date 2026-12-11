@@ -19,7 +19,7 @@ What it does per board (HAT-development 4.2, "fab script"):
 | 3 Ground rules | The Pt1000 reference returns (U1 pin 4, every Q1… sensor switch, Q2, Q3, Q24 sources) are on AGND (D27/D30 review, 1 Dec 2026) | one of them is on another net |
 | 4 BOM | Every part on the board is in the JLCPCB BOM with an LCSC number, except the known never-fitted ones (fiducials, holes, test points, jumper, net tie, the D29 TVS footprints); every BOM designator exists on the board | something would be left off, or the BOM names a part the board lacks |
 | 5 Gerbers + drill | From the refilled copy, zipped for JLCPCB | kicad-cli fails |
-| 6 BOM + CPL | The BOM copied; the placement file with JLCPCB's column names, only the BOM's parts, rotations corrected by the table below | — |
+| 6 BOM + CPL | The BOM, without the parts this order leaves off (``ORDER_LEAVE_OFF`` below); the placement file with JLCPCB's column names, only the remaining BOM parts, rotations corrected by the table below | — |
 
 Outputs in ``DIR/<board>/``: ``drc.rpt``, ``<board>-gerbers.zip``,
 ``<board>-bom.csv``, ``<board>-cpl.csv``, ``report.md``. ``DIR/report.md``
@@ -65,6 +65,19 @@ NOT_FITTED = re.compile(
     r"^(FID\d+|H\d+|TP\d+|JP\d+|NT\d+"  # fiducials, holes, test points, jumper, net tie
     r"|D10[1-8][AB])$"  # D29: TVS footprints on the sensor inputs, DNP
 )
+
+#: Parts the reference order leaves off although the design fits them,
+#: by board name. The bundle stays as Gemini made it (the board keeps the
+#: footprints); only the order files drop them. Decided 11 Dec 2026: the
+#: reference installation doesn't use REL1 (pump permanently powered,
+#: stopped over PWM only, D15), so its whole driver is left off: the
+#: watchdog-switched +5V_REL switch Q12, the gate resistor R15, the
+#: MOSFET Q10, the 130 mA limiter Q11 with its shunt R501A/R501B, the
+#: flyback diode D6, the LED D7 with R17 and the terminal J4. R16 (the
+#: GPIO 25 pull-down) stays, so the unused pin is held low.
+ORDER_LEAVE_OFF: dict[str, re.Pattern[str]] = {
+    "CoSTOS_HAT_RevB": re.compile(r"^(Q10|Q11|Q12|R15|R501[AB]|D6|D7|R17|J4)$"),
+}
 
 #: JLCPCB placement corrections in degrees by footprint name (regex), added
 #: to KiCad's rotation. Empty until the first order's placement preview at
@@ -211,7 +224,22 @@ def export(b: Board, refilled: Path, out: Path, rows: list[dict[str, str]]) -> N
     shutil.rmtree(g)
     b.notes.append(f"gerbers: {zpath.name}")
 
-    shutil.copy(b.bom, out / f"{b.name}-bom.csv")
+    leave_off = ORDER_LEAVE_OFF.get(b.name)
+    left_off: list[str] = []
+    kept_rows = []
+    for r in rows:
+        refs = [x.strip() for x in r.get("Designator", "").split(",") if x.strip()]
+        keep = [x for x in refs if not (leave_off and leave_off.match(x))]
+        left_off += [x for x in refs if x not in keep]
+        if keep:
+            kept_rows.append({**r, "Designator": ",".join(keep)})
+    with (out / f"{b.name}-bom.csv").open("w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=list(rows[0].keys()) if rows else ["Designator"])
+        w.writeheader()
+        w.writerows(kept_rows)
+    if left_off:
+        b.notes.append("order leaves off (ORDER_LEAVE_OFF): " + ", ".join(sorted(left_off)))
+    rows = kept_rows
 
     pos = out / "pos.csv"
     run(["kicad-cli", "pcb", "export", "pos", "--format", "csv", "--units", "mm",

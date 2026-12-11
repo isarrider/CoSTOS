@@ -601,6 +601,14 @@ D31), with the files from run 48746041527's `hat-fab` download or
 `python3 tools/fab/fab.py` on the branch; choose lead-free HASL or ENIG
 and lead-free assembly (D32).
 
+**REL1 left off this order** (11 Dec 2026, owner): the reference
+installation doesn't use REL1, so `fab.py` drops its driver from the
+order files of the onewire board (`ORDER_LEAVE_OFF`: Q12, R15, Q10,
+Q11, R501A/B, D6, D7, R17, J4; 163 placements instead of 173). The board
+keeps the footprints, so REL1 can be fitted by hand later; R16 stays and
+holds GPIO 25 low. The red watchdog-fault LED D36 stays (11 Dec 2026):
+the hardware drives it, not the software, so it shows the real state.
+
 **HAT check and order files (`tools/fab/fab.py`, CI job "HAT check").**
 Every upload is checked the same way with real KiCad 7, and the files
 for JLCPCB come out of the same run:
