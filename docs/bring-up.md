@@ -19,7 +19,7 @@ runs as root and how it could run without.
 | Step | Tool | Needs | Time | Cost/effort |
 |---|---|---|---|---|
 | Pi configuration | `config.txt`, reboot | the Pi | 10 min | 🟢 none |
-| Power, doubler, rails | meter, scope ([plan](HAT-development.md#6-bring-up-plan-rev-a) 1–3) | meter, USB power meter, scope | 1 h | 🟢 |
+| Power, charge pump, rails | multimeter on the test pads (3.0) | meter, optionally a USB power meter and a scope | 15 min | 🟢 |
 | Watchdog | `costos-bringup watchdog` | nothing extra | 30 s | 🟢 |
 | Pump output | `costos-bringup pwm` | optionally a 1 kΩ dummy load, scope | 1 min | 🟢 |
 | Relay | `costos-bringup relay` | ears or a meter | 10 s | 🟢 |
@@ -92,6 +92,25 @@ Run them as root, or as a user in the `gpio` group with write access to
 `/sys/class/pwm`. In Docker: `docker run --rm --privileged --entrypoint
 /costos-bringup ghcr.io/isarrider/costos <command>`.
 
+### 3.0 Power, rails and test pads (multimeter, first)
+
+Before any test, with the HAT on the Pi, CoSTOS stopped, nothing on the
+terminals. Black probe on **TP5 (AGND)** or any GND; the values are rev
+B's (Gemini's simulation, printed on the board's back as well):
+
+| What | Where | Expected | If not |
+|---|---|---|---|
+| LEDs at power-on | right edge | D2 PWR and D33 V_DRV lit; D36 FAULT **red** (no heartbeat yet); D3 WD, D12 PUMP1 off; D34/D35 lit | D2 dark: no 5 V; D33 dark: charge pump (U3, Q17/Q18) |
+| +5V_HAT | TP1 | 4.9–5.25 V (5.05 V) | the Pi's supply; the Pi's under-voltage flag (`vcgencmd get_throttled`) |
+| +V_DRV | TP2 | ≈ 9.7 V with the watchdog off, ≈ 9.2 V running; above 8 V | below 5 V: the charge pump doesn't run (U3, C20, Q17/Q18, D21/D22) |
+| +3V3, +3V3_ANA | header pin 1; C604 | 3.3 V; ≈ 3.3 V (a few mV less) | above 3.6 V: D9 clamps, check the Pi |
+| S1 ramp | TP3 | a 72 Hz sawtooth on a scope (a meter shows about 1–2 V) | U1A, C101/C102 |
+| Watchdog capacitor | TP4 | ≈ 0 V without heartbeat; rises to ≈ 1.9 V within a few seconds while `costos-bringup watchdog` runs (the outputs switch on at 1.54 V) | stays at 0 V: R301/C16/C17/C19, D19/D20 |
+| 1-Wire supply | J6 5V–GND (A and B) | ≈ 4.7 V (5 V minus D26) | 0 V: D26, R402/R404; LED D34/D35 dark |
+| J2 PWM | J2 PWM–GND | 0 V | anything else: a stuck output; don't connect the pump |
+
+JP1 stays open (forces the outputs on, bench only).
+
 ### 3.1 `watchdog`
 
 ```
@@ -105,17 +124,18 @@ the readback *and* the pump terminal take to go off.
 
 | Value | 🟢 | 🔴 |
 |---|---|---|
-| on after the first heartbeat | ≤ 5 s (designed: ≈ 2 s) | never |
-| terminal high while on | yes | no: driver chain or doubler |
-| readback off after the last heartbeat | 3–20 s (designed: 5–14 s) | outside, or never: the outputs are not protected |
+| on after the first heartbeat | ≤ 10 s (designed: ≈ 4.4 s) | never |
+| terminal high while on | yes | no: output stage, Q25 or the charge pump |
+| readback off after the last heartbeat | 3–20 s (designed: ≈ 7.3 s; the relay supply ≈ 6.2 s) | outside, or never: the outputs are not protected |
 | terminal at 0 V | together with the readback (± 0.5 s; 🟡 otherwise) | never |
 
 The same timeout is measured by `costosd` at every start (self-test,
 metric `costos_watchdog_timeout_seconds`), with the PWM at 0 %.
 
 With D33 (rev B), measure once with a multimeter while the watchdog is
-off: **+V_DRV_WD at 0 V** (Q19's drain; +V_DRV itself stays at ≈ 7 V),
-and on again within 2 s of the heartbeat. And with the PWM at 0 %, touch
+off: **+V_DRV_WD at 0 V** (Q25's drain, e.g. at D4's cathode; +V_DRV
+itself stays at ≈ 9.7 V on TP2), and back at ≈ 9.2 V about 4–5 s after
+the heartbeat starts. And with the PWM at 0 %, touch
 the terminal through 1 kΩ to +V_DRV (a simulated shorted Q6): CoSTOS
 must trip within about 5 s ("pump output switched off for good").
 
@@ -270,7 +290,7 @@ skips it and the nightly one), then the control loop. Each night between
 again inside the loop (`watchdog: nightly test ok …` in the log; given up
 when the pump is needed). Each second that reaches the PWM write
 feeds the heartbeat; when the loop hangs for 1 s the heartbeat stops, the
-outputs go off 5–14 s later. On SIGTERM the PWM goes to 0 % at once.
+outputs go off about 7 s later (3–20 s accepted). On SIGTERM the PWM goes to 0 % at once.
 
 **On any machine:** `costosd --state-dir /tmp/x --hat-sim` runs the same
 path on a simulated HAT (S1 at 1100 Ω, fixed 1-Wire values).
@@ -331,7 +351,7 @@ costosd -p costos-bringup`, or cross-compiled as in the Dockerfile:
 |---|---|---|
 | **Runs as root, with no capabilities** | the HAT's files (`/dev/gpiochip*`, `/sys/class/pwm/…`, the 1-Wire buses' `therm_bulk_read`) belong to root; handing them to a group takes udev rules that differ between the Pi 4 and the Pi 5. As their owner, root without capabilities may write them, and the sandbox leaves little else writable | 🟢 |
 | Sandbox | read-only system except `/var/lib/costos` and the API file systems (`/sys` must stay writable), only the GPIO chips among the devices, no namespaces, no new privileges, the usual system-service syscalls plus `adjtimex` (to *read* whether the clock is synchronized; changing the clock needs `CAP_SYS_TIME`, which the service doesn't have, so `ProtectClock=` is left off because it would block the read too). `systemd-analyze security`: exposure 2.7, "OK" (2.4 with `ProtectClock=yes`; the 0.3 is that rule of thumb, not a real way to set the clock) | 🟢 |
-| `Type=notify`, `WatchdogSec=30` | "started" means the first control second ran; a hung control loop is restarted by systemd after 30 s. The HAT's own watchdog has switched the pump off long before (5–14 s): systemd's brings the daemon back, the HAT's protects the pump | 🟢 |
+| `Type=notify`, `WatchdogSec=30` | "started" means the first control second ran; a hung control loop is restarted by systemd after 30 s. The HAT's own watchdog has switched the pump off long before (≈ 7 s): systemd's brings the daemon back, the HAT's protects the pump | 🟢 |
 | `Restart=always`, `TimeoutStopSec=20` | a crash restarts after 5 s; a stop gets time to save the counters and the latched alarms | 🟢 |
 | State in `/var/lib/costos` | counters, alarms, settings and `hat.json` (the 1-Wire map) | 🟢 |
 | Log | the daemon's output goes to the journal (`journalctl -u costosd`). Lines carry their priority: errors (watchdog self-test, PWM readback), warnings (alarms, sensor-side problems), notices (safety interventions), the rest info; `journalctl -u costosd -p warning` shows only what's worth a look | 🟢 |
@@ -442,11 +462,11 @@ from the same image as CoSTOS (`--entrypoint /costos-bringup`) with
 | 1 | *(optional)* diagnostic tools, only to look closer if a test fails | `apt install gpiod raspi-utils-core` (`gpioinfo`, `pinctrl`) | `pinctrl get 18` → PWM0_CHAN2 (`a3`); `pinctrl get 24,25,27` → `op dl` |
 | 2 | Watchdog | `docker run --rm --privileged --entrypoint /costos-bringup ghcr.io/isarrider/costos watchdog` | 🟢 (3.1) |
 | 3 | Pump output | … `pwm --duty 40`, then 0 / 70 / 100 (dummy load or scope) | 🟢 (3.2) |
-| 4 | Relay | … `relay` | it clicks (3.3) |
+| 4 | Relay *(only if REL1 is fitted; not on the reference order)* | … `relay` | it clicks (3.3) |
 | 5 | S1 | … `s1 --ohms 1100`, then 1385.1 and 1758.6 Ω; under load once (3.4) | 🟢 at 1100 Ω |
 | 6 | 1-Wire | … `onewire --rounds 20` with the sensors on their terminals (3.5); if they are already mounted at the store, do this in 6.3 instead | every sensor answers |
 | 7 | *(if 6 was done)* the map | the skeleton into `/mnt/dietpi_userdata/docker-data/volumes/costos/_data/hat.json`, warming one sensor at a time (3.5) | |
-| 8 | *(optional)* current draw | a USB-C power meter between the supply and the Pi: once without the HAT, once with it (idle, then `pwm --duty 100` and `relay`) | the HAT's share as estimated in HAT-1wire 4.9: ≈ 0.15 W idle, ≈ 0.3 W pump and SSR on, below 1 W with a relay coil |
+| 8 | *(optional)* current draw | a USB-C power meter between the supply and the Pi: once without the HAT, once with it (idle, then `pwm --duty 100` and `relay`) | the HAT's share as estimated in HAT-1wire 4.9: ≈ 0.25 W (REL1 not fitted), ≈ 0.55 W with REL1 and a relay coil |
 | 9 | Clean up | `apt purge gpiod raspi-utils-core && apt autoremove` if step 1 was done (or keep them: a few hundred KB) | `docker ps -a` shows no test container |
 
 After 6.2 the Pi is exactly the base system of 6.1, plus `hat.json`.
@@ -557,7 +577,7 @@ pump (Wilo PWM2, Grundfos profile C: no signal = stop) it fails safe:
 | CoSTOS … | Pump | Worst case | Rating |
 |---|---|---|---|
 | dead, crashed, Pi off, power cut | no signal (the PWM line at 0 V) → **stops** | **lost yield.** On a long sunny outage the collector could go into stagnation, as in a summer power cut, which the system is built for (expansion vessel, glycol); the reference installation has never stagnated (owner, 2026-12). When CoSTOS is back, the collector emergency stop (130 °C) keeps the pump off until it has cooled, so no steam is pumped | 🟢 safe, only lost yield |
-| hung **while the pump runs**, HAT watchdog working | stopped by the HAT within 5–14 s | as above | 🟢 |
+| hung **while the pump runs**, HAT watchdog working | stopped by the HAT within ≈ 7 s | as above | 🟢 |
 | hung while the pump runs, **without** the HAT watchdog (JP1 closed, or a heating-profile pump, PWM1: no signal = full speed) | runs on at its last speed | the store overheats towards collector temperature (scalding water at the taps without a mixing valve), at night the pump carries the store's heat out to the roof | 🔴 why the HAT watchdog stays and is tested every night |
 
 So the HAT watchdog is part of the board and needs only JP1 open (its
@@ -573,7 +593,7 @@ The three watchdogs, each catching what the others can't:
 
 | Watchdog | Catches | Then | Your part |
 |---|---|---|---|
-| **The HAT's** (capacitor, HAT-1wire 4.6) | CoSTOS hung or dead, a control second failing, the Pi hung | the pump terminal at 0 V within 5–14 s | JP1 open; the bench test; nothing after that: CoSTOS tests it at every start and every night |
+| **The HAT's** (LM393 Schmitt watchdog, HAT-1wire 4.6) | CoSTOS hung or dead, a control second failing, the Pi hung | the pump terminal at 0 V within ≈ 7 s | JP1 open; the bench test; nothing after that: CoSTOS tests it at every start and every night |
 | **The stall guard** (costosd, guard.rs) | the control loop hung, the process still alive | CoSTOS exits after 30 s, Docker starts it again | `--restart unless-stopped` in the `docker run` (it is in the command above) |
 | **The SoC watchdog** (the Pi's, armed by the host's systemd) | the kernel or the whole Pi hung | the Pi reboots, Docker starts CoSTOS | `RuntimeWatchdogSec=15`, 6.3 step 4a |
 
@@ -611,7 +631,7 @@ Step by step:
 | # | When | Do | Check |
 |---|---|---|---|
 | 1 | Before fitting the HAT | Jumper **JP1 open** (it forces the watchdog on for bench work and makes it useless) | by eye |
-| 2 | Bench test (6.2) | `costos-bringup watchdog` (3.1) | every row 🟢: on after ≈ 2 s, off 5–14 s after the last heartbeat, terminal at 0 V with it |
+| 2 | Bench test (6.2) | `costos-bringup watchdog` (3.1) | every row 🟢: on after ≈ 4.4 s, off ≈ 7.3 s after the last heartbeat, terminal at 0 V with it |
 | 3 | Host (6.3 step 4a), *optional* | `RuntimeWatchdogSec=15`, reboot | `systemctl show -p RuntimeWatchdogUSec` → `15s` |
 | 4 | Every `docker run` | keep `--restart unless-stopped`; **never `--no-watchdog-test`** outside the bench (it turns off both tests) | the command |
 | 5 | First start | wait about 30 s | `docker logs costos 2>&1 \| grep watchdog` → "self-test ok, … off 9.0 s after the last heartbeat"; LED WD on; no red banner on the web page |
