@@ -19,6 +19,15 @@ for pro in $(find . -path ./target -prune -o -name '*.kicad_pro' -print | sort);
     echo "== $name ($root)"
     kicad-cli sch export svg --exclude-drawing-sheet -o "$OUT/$name/" "$root"
     kicad-cli sch export pdf -o "$OUT/$name/$name.pdf" "$root"
+    # KiCad names the sheet files after the sheet titles, which may hold
+    # characters an artifact or a link can't (":", "—", spaces): rename
+    # them to <board>-<NN>.svg by the sheet number, the root to -00.
+    for f in "$OUT/$name"/*.svg; do
+        base=$(basename "$f")
+        num=$(printf '%s' "$base" | sed -n "s/^$name-\([0-9][0-9]\)\..*/\1/p")
+        [ "$base" = "$name.svg" ] && num=00
+        [ -n "$num" ] && mv "$f" "$OUT/$name/$name-$num.svg"
+    done
 done
 [ "$found" = 1 ] || { echo "no KiCad project found" >&2; exit 2; }
 ls -R "$OUT"
