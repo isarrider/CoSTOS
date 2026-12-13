@@ -35,6 +35,7 @@
 //! `std` crate (files, JSON); it is not part of the `no_std` set.
 
 pub mod diff;
+pub mod installation;
 pub mod store;
 
 use std::fmt;
@@ -54,7 +55,7 @@ use serde::{Deserialize, Serialize};
 
 /// Version of the document format. Raised when a field changes meaning;
 /// a document of another version is rejected rather than guessed at.
-pub const FORMAT: u32 = 1;
+pub const FORMAT: u32 = 2;
 
 /// The whole settings document.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -76,14 +77,18 @@ pub struct Settings {
     pub monitor: Monitor,
     /// Heat quantity and statistics.
     pub heat: Heat,
-    /// Sensor corrections, K added to each reading (positive = the
-    /// sensor reads low).
+    /// The collector sensor's correction, K added to its readings
+    /// (positive = it reads low). S2–S10 are 1-Wire probes; their offsets
+    /// travel with each probe in `installation.onewire`.
     pub offsets: SensorOffsets,
     /// Use S4/S5 for the flow/return switch-off (like the reference BX).
     pub flow_return_switch_off: bool,
     /// The store, for its energy content (display and metrics only; the
     /// control doesn't use it).
     pub store: Store,
+    /// Addresses, recording, PWM frequency and the 1-Wire probes
+    /// ([`installation`]).
+    pub installation: installation::Installation,
 }
 
 /// The store, for its energy content.
@@ -313,16 +318,14 @@ pub struct Heat {
     pub collector_hot_c: f32,
 }
 
-/// Sensor offsets, K.
+/// The Pt1000's offset. The 1-Wire probes carry theirs in
+/// `installation.onewire`, keyed by ROM ID, so a replacement probe never
+/// inherits the old one's correction ([`installation`]).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(missing_docs)] // S1..S5 by role
 pub struct SensorOffsets {
+    /// S1, the collector, K.
     pub collector_k: f32,
-    pub store_bottom_k: f32,
-    pub store_top_k: f32,
-    pub flow_k: f32,
-    pub return_k: f32,
 }
 
 /// Why a settings document can't be used. Names the field, so the web
@@ -338,6 +341,9 @@ pub enum ConfigError {
     TimeOfDay(&'static str),
     /// The control crates rejected the combination.
     Cycle(CycleConfigError),
+    /// The installation section is not usable; the text names the field
+    /// and, for a probe, its ROM ID.
+    Installation(String),
 }
 
 impl fmt::Display for ConfigError {
@@ -347,6 +353,7 @@ impl fmt::Display for ConfigError {
             Self::Value(field) => write!(f, "{field}: not a valid value"),
             Self::TimeOfDay(field) => write!(f, "{field}: expected \"HH:MM\""),
             Self::Cycle(e) => write!(f, "settings rejected by the control: {e:?}"),
+            Self::Installation(msg) => f.write_str(msg),
         }
     }
 }
@@ -508,15 +515,14 @@ impl Settings {
                 pump_extra_w: h.pump_power.1,
                 collector_hot_c: h.collector_hot.get(),
             },
+            // S2-S5's offsets belong to probes, which a control config
+            // doesn't know: a document made from one has no probes yet.
             offsets: SensorOffsets {
                 collector_k: c.offsets.collector.get(),
-                store_bottom_k: c.offsets.store_bottom.get(),
-                store_top_k: c.offsets.store_top.get(),
-                flow_k: c.offsets.flow.get(),
-                return_k: c.offsets.ret.get(),
             },
             flow_return_switch_off: c.flow_return_switch_off,
             store: Store::default(),
+            installation: installation::Installation::default(),
         }
     }
 
@@ -528,6 +534,7 @@ impl Settings {
         if self.format != FORMAT {
             return Err(ConfigError::Format(self.format));
         }
+        self.installation.validate()?;
         if !(50.0..=5000.0).contains(&self.store.volume_l) {
             return Err(ConfigError::Value("store.volume_l"));
         }
@@ -655,13 +662,17 @@ impl Settings {
             ),
             collector_hot: celsius(h.collector_hot_c, "heat.collector_hot_c")?,
         };
-        let o = &self.offsets;
+        // S1 from its own field, S2-S5 from whichever probe holds the
+        // slot (0 K without one). The probes' offsets are already checked
+        // by `installation.validate` (finite, at most ±20 K).
+        let i = &self.installation;
+        let probe = |slot: u8, field| kelvin(i.slot_offset_k(slot), field);
         let offsets = Offsets {
-            collector: kelvin(o.collector_k, "offsets.collector_k")?,
-            store_bottom: kelvin(o.store_bottom_k, "offsets.store_bottom_k")?,
-            store_top: kelvin(o.store_top_k, "offsets.store_top_k")?,
-            flow: kelvin(o.flow_k, "offsets.flow_k")?,
-            ret: kelvin(o.return_k, "offsets.return_k")?,
+            collector: kelvin(self.offsets.collector_k, "offsets.collector_k")?,
+            store_bottom: probe(2, "installation.onewire (S2 offset)")?,
+            store_top: probe(3, "installation.onewire (S3 offset)")?,
+            flow: probe(4, "installation.onewire (S4 offset)")?,
+            ret: probe(5, "installation.onewire (S5 offset)")?,
         };
         let config = CycleConfig {
             solar: SolarConfig {
@@ -782,8 +793,8 @@ mod tests {
         );
 
         let mut s = Settings::reference();
-        s.format = 2;
-        assert_eq!(s.to_cycle_config(), Err(ConfigError::Format(2)));
+        s.format = FORMAT + 1;
+        assert_eq!(s.to_cycle_config(), Err(ConfigError::Format(FORMAT + 1)));
     }
 
     /// `reference.json` next to this crate is the reference document as

@@ -1,5 +1,5 @@
 {
-  "format": 1,
+  "format": 2,
   "delta_t": {
     "on_k": 5.0,
     "off_k": 2.0,
@@ -79,15 +79,23 @@
     "collector_hot_c": 80.0
   },
   "offsets": {
-    "collector_k": 8.0,
-    "store_bottom_k": 0.0,
-    "store_top_k": 0.0,
-    "flow_k": 0.0,
-    "return_k": 0.0
+    "collector_k": 8.0
   },
   "flow_return_switch_off": true,
   "store": {
     "volume_l": 800.0,
     "reference_c": 20.0
+  },
+  "installation": {
+    "web": "0.0.0.0:8080",
+    "history_days": 7,
+    "metrics": {
+      "url": "",
+      "raw_hours": 1,
+      "buffer_mb": 512,
+      "clock_wait": true
+    },
+    "pwm_hz": 500,
+    "onewire": {}
   }
 }
