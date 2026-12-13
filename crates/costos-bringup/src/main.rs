@@ -10,7 +10,7 @@
 //! | `watchdog` | the heartbeat switches the outputs on; stopping it switches them off in 3–20 s, the pump terminal with them | nothing (PWM readback is on the board) | all within limits | terminal and readback disagree > 0.5 s | never on / never off / timeout out of range |
 //! | `pwm --duty P` | the PWM chain: duty at the terminal (readback) every second | nothing; optionally a scope or the pump | every check matches | some don't | none |
 //! | `relay` | relay 1 switches (by ear or meter) | nothing | — (manual) | — | — |
-//! | `health [--port N]` | not the HAT: whether the running costosd's control loop runs (`/healthz`); the Docker image's `HEALTHCHECK` | costosd with its web interface | 200 `ok` | — | 503 or no answer (exit 1) |
+//! | `health [--port N] [--state-dir DIR]` | not the HAT: whether the running costosd's control loop runs (`/healthz`, at the settings' web address); the Docker image's `HEALTHCHECK` | costosd with its web interface | 200 `ok` | — | 503 or no answer (exit 1) |
 //!
 //! Every subcommand also runs with `--sim` against the simulated HAT
 //! (`costos_hal::sim`), so the tool itself is tested without hardware and
@@ -48,10 +48,12 @@ usage: costos-bringup [--sim] COMMAND [options]
                                 second (default 40 %, 10 s, 500 Hz; F within
                                 100-4000, to measure the edges at the top)
   relay [--seconds N]           relay 1 on for N s (default 3)
-  health [--port N]             whether the running costosd's control loop
-                                runs (its /healthz on 127.0.0.1, default
-                                port 8080); exit 0 if so: the Docker
-                                image's HEALTHCHECK
+  health [--port N] [--state-dir DIR]
+                                whether the running costosd's control loop
+                                runs (its /healthz): at the web address in
+                                the settings in DIR (default /data, as in
+                                the image), or on 127.0.0.1:N; exit 0 if
+                                so: the Docker image's HEALTHCHECK
 
   --sim                         the simulated HAT instead of this Pi's
   Stop costosd first: a line can only be held by one program.
@@ -81,12 +83,26 @@ impl Verdict {
 /// What to run.
 #[derive(Clone, Debug, PartialEq)]
 enum Cmd {
-    S1 { ohms: f64, seconds: u64 },
-    OneWire { rounds: u32 },
+    S1 {
+        ohms: f64,
+        seconds: u64,
+    },
+    OneWire {
+        rounds: u32,
+    },
     Watchdog,
-    Pwm { duty: u8, seconds: u64, hz: u32 },
-    Relay { seconds: u64 },
-    Health { port: u16 },
+    Pwm {
+        duty: u8,
+        seconds: u64,
+        hz: u32,
+    },
+    Relay {
+        seconds: u64,
+    },
+    Health {
+        port: Option<u16>,
+        state_dir: std::path::PathBuf,
+    },
 }
 
 fn parse(args: &[String]) -> Result<(Cmd, bool), String> {
@@ -123,7 +139,7 @@ fn parse(args: &[String]) -> Result<(Cmd, bool), String> {
         "watchdog" => &[],
         "pwm" => &["--duty", "--seconds", "--hz"],
         "relay" => &["--seconds"],
-        "health" => &["--port"],
+        "health" => &["--port", "--state-dir"],
         other => return Err(format!("unknown command {other}")),
     };
     if let Some(bad) = kv.keys().find(|k| !allowed.contains(k)) {
@@ -157,10 +173,19 @@ fn parse(args: &[String]) -> Result<(Cmd, bool), String> {
             }
         }
         "health" => Cmd::Health {
-            port: u16::try_from(whole(num("--port", f64::from(health::DEFAULT_PORT))?))
-                .ok()
-                .filter(|p| *p > 0)
-                .ok_or("--port: 1-65535")?,
+            port: match kv.get("--port") {
+                None => None,
+                Some(_) => Some(
+                    u16::try_from(whole(num("--port", 0.0)?))
+                        .ok()
+                        .filter(|p| *p > 0)
+                        .ok_or("--port: 1-65535")?,
+                ),
+            },
+            state_dir: kv
+                .get("--state-dir")
+                .map_or(health::DEFAULT_STATE_DIR, |v| *v)
+                .into(),
         },
         _ => Cmd::Relay {
             seconds: whole(num("--seconds", 3.0)?).max(1),
@@ -361,21 +386,17 @@ fn run_onewire(mut bus: Box<dyn OneWire>, rounds: u32) -> Result<Verdict, String
         }
     }
     verdict = verdict.max(genuine_or_clone(bus.as_mut(), &roms));
+    // Assigning is done on the web interface (Settings -> Sensors, W2),
+    // which lists the same probes with their values and checks; the
+    // --onewire form stays for bring-up until W4.
     println!(
-        "\n{} {} sensor(s). Map skeleton (assign S2…S10, S2 = store bottom is required), \
-         for --onewire or hat.json:",
+        "\n{} {} sensor(s). Assign them in the web interface (Settings -> Sensors; \
+         S2 = store bottom: without it the pump stays off), or for a bring-up run:",
         verdict.mark(),
         roms.len()
     );
     let pairs: Vec<String> = roms.iter().map(|r| format!("S?={r}")).collect();
-    println!("  --onewire {}", pairs.join(","));
-    println!(
-        "  {{\"onewire\": {{{}}}}}",
-        roms.iter()
-            .map(|r| format!("\"S?\": \"{r}\""))
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
+    println!("  costosd --onewire {}", pairs.join(","));
     Ok(verdict)
 }
 
@@ -614,8 +635,15 @@ fn run_relay(lines: HatLines, seconds: u64) -> Result<Verdict, String> {
 
 fn run(cmd: &Cmd, sim: bool) -> Result<Verdict, String> {
     // Not a HAT test: no lines to open (they belong to the running costosd).
-    if let Cmd::Health { port } = cmd {
-        return Ok(match health::check(*port) {
+    if let Cmd::Health { port, state_dir } = cmd {
+        let addr = match health::address(*port, state_dir) {
+            Ok(a) => a,
+            Err(e) => {
+                println!("{e}");
+                return Ok(Verdict::Red);
+            }
+        };
+        return Ok(match health::check(addr) {
             Ok((200, body)) => {
                 println!("{body}");
                 Verdict::Green

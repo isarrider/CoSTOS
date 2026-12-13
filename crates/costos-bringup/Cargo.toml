@@ -11,6 +11,8 @@ rust-version.workspace = true
 costos-core.workspace = true
 costos-pt1000.workspace = true
 costos-hal.workspace = true
+# The settings document: `health` reads the web address from it.
+costos-config.workspace = true
 
 [lints]
 workspace = true

@@ -2,10 +2,17 @@
 //! loop runs, for Docker's `HEALTHCHECK` (the image has no shell, curl or
 //! wget: it is built `FROM scratch`).
 //!
-//! One `GET /healthz` to `127.0.0.1:PORT` (default 8080) over a plain
-//! socket, with 3 s for connecting and for the answer; exit code 0 for
-//! HTTP 200, 1 for anything else (503 `starting` / `stalled`, no answer,
-//! refused). The answer's body is printed, so `docker inspect` shows why.
+//! One `GET /healthz` over a plain socket, with 3 s for connecting and
+//! for the answer; exit code 0 for HTTP 200, 1 for anything else (503
+//! `starting` / `stalled`, no answer, refused). The answer's body is
+//! printed, so `docker inspect` shows why.
+//!
+//! **Where it asks** ([`address`]): `--port N` on `127.0.0.1` if given;
+//! else the web address in the settings in use (`installation.web`, W2),
+//! read from the state directory (`--state-dir`, default `/data` as in
+//! the image): an address bound to every interface (`0.0.0.0:8080`) is
+//! asked on the loopback, a specific one (`192.168.1.5:8080`) there.
+//! Without settings yet (a first start still running): `127.0.0.1:8080`.
 //!
 //! | `/healthz` says | When | Docker shows |
 //! |---|---|---|
@@ -20,18 +27,54 @@
 //! catches.
 
 use std::io::{Read as _, Write as _};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
+use std::path::Path;
 use std::time::Duration;
 
-/// The port of the web interface when none is given.
+/// The port of the web interface when the settings don't say.
 pub const DEFAULT_PORT: u16 = 8080;
+
+/// The state directory in the Docker image.
+pub const DEFAULT_STATE_DIR: &str = "/data";
+
+/// Where to ask (module docs): `port` if given, else the settings' web
+/// address, else `127.0.0.1:8080`.
+pub fn address(port: Option<u16>, state_dir: &Path) -> Result<SocketAddr, String> {
+    if let Some(p) = port {
+        return Ok(SocketAddr::from(([127, 0, 0, 1], p)));
+    }
+    let dir = state_dir.join("settings");
+    // Opening the store would create the directory: only look at one
+    // that is there.
+    if !dir.is_dir() {
+        return Ok(SocketAddr::from(([127, 0, 0, 1], DEFAULT_PORT)));
+    }
+    let store = costos_config::store::Store::open(&dir, 1)
+        .map_err(|e| format!("{}: {e}", dir.display()))?;
+    let web = match store.latest_valid() {
+        Ok((Some(rev), _)) => rev.settings.installation.web,
+        _ => return Ok(SocketAddr::from(([127, 0, 0, 1], DEFAULT_PORT))),
+    };
+    if web.is_empty() {
+        return Err("the web interface is off in the settings (installation.web is empty)".into());
+    }
+    let a: SocketAddr = web
+        .parse()
+        .map_err(|e| format!("installation.web {web}: {e}"))?;
+    // Bound to every interface: the loopback of the same family answers.
+    let ip = match a.ip() {
+        IpAddr::V4(v) if v.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(v) if v.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        ip => ip,
+    };
+    Ok(SocketAddr::new(ip, a.port()))
+}
 
 /// For connecting, and for the whole answer.
 const TIMEOUT: Duration = Duration::from_secs(3);
 
-/// The status code and body of one `GET /healthz` on `127.0.0.1:port`.
-pub fn check(port: u16) -> Result<(u16, String), String> {
-    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+/// The status code and body of one `GET /healthz` at `addr`.
+pub fn check(addr: SocketAddr) -> Result<(u16, String), String> {
     let mut s = TcpStream::connect_timeout(&addr, TIMEOUT).map_err(|e| format!("{addr}: {e}"))?;
     s.set_read_timeout(Some(TIMEOUT))
         .map_err(|e| e.to_string())?;
@@ -81,10 +124,10 @@ mod tests {
     #[test]
     fn ok_stalled_and_nothing() {
         let p = serve("HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok");
-        assert_eq!(check(p).unwrap(), (200, "ok".into()));
+        assert_eq!(check(lo(p)).unwrap(), (200, "ok".into()));
         let p =
             serve("HTTP/1.1 503 Service Unavailable\r\n\r\nstalled: no control second for 12 s");
-        let (code, body) = check(p).unwrap();
+        let (code, body) = check(lo(p)).unwrap();
         assert_eq!(code, 503);
         assert!(body.starts_with("stalled"));
         // Nothing listening: an error, not a hang.
@@ -93,6 +136,45 @@ mod tests {
             .local_addr()
             .unwrap()
             .port();
-        assert!(check(free).is_err());
+        assert!(check(lo(free)).is_err());
+    }
+
+    fn lo(p: u16) -> SocketAddr {
+        SocketAddr::from(([127, 0, 0, 1], p))
+    }
+
+    /// `--port` first, then the settings (every interface → loopback, a
+    /// specific address as it is, off → an error), then the default.
+    #[test]
+    fn where_it_asks() {
+        let dir = std::env::temp_dir().join(format!("costos-health-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(address(None, &dir).unwrap(), lo(8080), "no settings yet");
+        assert_eq!(address(Some(9000), &dir).unwrap(), lo(9000));
+
+        let store = costos_config::store::Store::open(dir.join("settings"), 5).unwrap();
+        let mut s = costos_config::Settings::reference();
+        s.installation.web = "0.0.0.0:8181".into();
+        store.save(&s, 0, "t", "", 1).unwrap();
+        assert_eq!(address(None, &dir).unwrap(), lo(8181));
+        s.installation.web = "192.168.1.5:8080".into();
+        store.save(&s, 1, "t", "", 2).unwrap();
+        assert_eq!(
+            address(None, &dir).unwrap(),
+            "192.168.1.5:8080".parse().unwrap()
+        );
+        s.installation.web = "[::]:8080".into();
+        store.save(&s, 2, "t", "", 3).unwrap();
+        assert_eq!(address(None, &dir).unwrap(), "[::1]:8080".parse().unwrap());
+        s.installation.web.clear();
+        store.save(&s, 3, "t", "", 4).unwrap();
+        assert!(address(None, &dir).unwrap_err().contains("off"));
+        assert_eq!(
+            address(Some(9000), &dir).unwrap(),
+            lo(9000),
+            "--port still wins"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
