@@ -10,3 +10,4 @@ works without internet access and without a JavaScript build
 | `sse.js` | htmx Server-Sent Events extension | main, 1 Dec 2026 | https://github.com/bigskysoftware/htmx-extensions/blob/main/src/sse/sse.js | `3b5992a541619babefc4c169505af474df5c3039da51e59b96ccf9241ecd61d2` | 0BSD |
 | `style.css` | CoSTOS stylesheet | — | written here | — | as the repository |
 | `history.js` | History charts (`/history`) | — | written here | — | as the repository |
+| `theme.js` | The header's light / dark / auto switch | — | written here | — | as the repository |

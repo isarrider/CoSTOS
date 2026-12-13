@@ -167,6 +167,36 @@ const SCROLL_JS: &str = r"
 })();
 ";
 
+/// Applies the colour theme chosen in this browser (light or dark;
+/// nothing = follow the device) before the first paint, so a dark page
+/// never flashes white. Inline on purpose: a separate file would load
+/// after the first paint. `assets/theme.js` runs the switch.
+const THEME_HEAD: &str = "try{var t=localStorage.getItem('costos-theme');\
+if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}";
+
+/// What every page's `<head>` has: the stylesheet, the theme applied
+/// before the first paint, and the switch's script.
+fn head_common() -> Markup {
+    html! {
+        script { (maud::PreEscaped(THEME_HEAD)) }
+        link rel="stylesheet" href="/assets/style.css";
+        script src="/assets/theme.js" defer {}
+    }
+}
+
+/// The light / dark / auto switch, in every page's header, without a
+/// login (it only changes how this screen looks). Hidden until
+/// `theme.js` shows it, so without JavaScript there is no dead control.
+fn theme_switch() -> Markup {
+    html! {
+        span class="theme" role="group" aria-label="Colour theme" hidden {
+            button type="button" data-theme-set="auto" title="Follow the device" { "Auto" }
+            button type="button" data-theme-set="light" { "Light" }
+            button type="button" data-theme-set="dark" { "Dark" }
+        }
+    }
+}
+
 /// The pages in the navigation.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -203,6 +233,7 @@ fn nav(current: Page, who: Option<Who<'_>>) -> Markup {
         }
     };
     html! {
+        (theme_switch())
         nav class="pages" {
             (link(Page::Overview, "/", "Overview"))
             (link(Page::History, "/history", "History"))
@@ -227,7 +258,7 @@ fn frame(title: &str, current: Page, who: Option<Who<'_>>, body: &Markup) -> Mar
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
                 title { "CoSTOS – " (title) }
-                link rel="stylesheet" href="/assets/style.css";
+                (head_common())
             }
             body {
                 header {
@@ -835,7 +866,7 @@ pub fn history(capacity_s: usize, who: Option<Who<'_>>) -> Markup {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
                 title { "CoSTOS – history" }
-                link rel="stylesheet" href="/assets/style.css";
+                (head_common())
                 script src="/assets/history.js" defer {}
             }
             body {
@@ -876,7 +907,7 @@ pub fn overview(snap: Option<&Snapshot>, who: Option<Who<'_>>) -> Markup {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
                 title { "CoSTOS" }
-                link rel="stylesheet" href="/assets/style.css";
+                (head_common())
                 script src="/assets/htmx.min.js" defer {}
                 script src="/assets/sse.js" defer {}
                 noscript { meta http-equiv="refresh" content="5"; }
@@ -972,5 +1003,53 @@ mod tests {
         let mut s = Snapshot::example();
         s.alarms.push("<script>x</script>".into());
         assert!(!live(&s).into_string().contains("<script>x"));
+    }
+
+    /// The dark values are written twice in style.css (an explicit
+    /// "dark", and "auto" on a dark device); they must stay identical, or
+    /// the two ways to dark would differ.
+    #[test]
+    fn both_dark_blocks_match() {
+        let css = include_str!("../assets/style.css");
+        // The declarations inside the block that starts after `marker`.
+        let block = |marker: &str| -> Vec<String> {
+            let start = css.find(marker).unwrap() + marker.len();
+            let end = start + css[start..].find('}').unwrap();
+            css[start..end]
+                .split(';')
+                .map(str::trim)
+                .filter(|d| d.starts_with("--"))
+                .map(str::to_owned)
+                .collect()
+        };
+        let explicit = block(":root[data-theme=\"dark\"] {");
+        let auto = block(":root:not([data-theme=\"light\"]) {");
+        assert!(explicit.len() >= 20, "{explicit:?}");
+        assert_eq!(explicit, auto);
+    }
+
+    /// Every page applies the chosen theme before the first paint and
+    /// has the switch, logged in or not.
+    #[test]
+    fn every_page_has_the_theme_switch() {
+        let who = Who {
+            user: "alex",
+            csrf: "c",
+        };
+        let pages = [
+            overview(Some(&Snapshot::example()), None).into_string(),
+            history(60, None).into_string(),
+            login(None, "/").into_string(),
+            settings(who, &DocStatus::default(), None).into_string(),
+            sensors(who, &[], "0", false, None).into_string(),
+        ];
+        for p in &pages {
+            let head = &p[..p.find("</head>").unwrap()];
+            assert!(head.contains("costos-theme"), "applied in <head>");
+            // The inline script comes before the stylesheet: nothing is
+            // painted with the wrong colours first.
+            assert!(head.find("costos-theme").unwrap() < head.find("style.css").unwrap());
+            assert!(p.contains(r#"data-theme-set="dark""#) && p.contains("/assets/theme.js"));
+        }
     }
 }

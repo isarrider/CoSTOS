@@ -1072,6 +1072,8 @@ const HTMX: &[u8] = include_bytes!("../assets/htmx.min.js");
 const SSE: &[u8] = include_bytes!("../assets/sse.js");
 const CSS: &[u8] = include_bytes!("../assets/style.css");
 const HISTORY_JS: &[u8] = include_bytes!("../assets/history.js");
+/// The light / dark / auto switch (W2).
+const THEME_JS: &[u8] = include_bytes!("../assets/theme.js");
 
 async fn asset(Path(file): Path<String>) -> Response {
     let (body, kind) = match file.as_str() {
@@ -1079,6 +1081,7 @@ async fn asset(Path(file): Path<String>) -> Response {
         "sse.js" => (SSE, "text/javascript"),
         "style.css" => (CSS, "text/css"),
         "history.js" => (HISTORY_JS, "text/javascript"),
+        "theme.js" => (THEME_JS, "text/javascript"),
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     (
@@ -1136,6 +1139,12 @@ mod tests {
         assert_eq!(
             get_text(app.clone(), "/assets/style.css").await.0,
             StatusCode::OK
+        );
+        assert!(
+            get_text(app.clone(), "/assets/theme.js")
+                .await
+                .1
+                .contains("costos-theme")
         );
         assert_eq!(
             get_text(app, "/assets/nope.js").await.0,

@@ -1,5 +1,5 @@
 /* CoSTOS web interface: one small stylesheet, mobile first, light and
-   dark from the system setting. No framework, no build step
+   dark from the system setting or the header's switch. No framework, no build step
    (ARCHITECTURE 7.4). The system diagram (an inline SVG) is styled here
    too, through its classes. */
 
@@ -17,11 +17,44 @@
   --safety: #ef6c00;
   --panel: #2b3a55;
   --heat: #8e24aa;
+  /* Alarm and safety as text on a card (chips, "remove", tooltips); the
+     two above stay the banners' backgrounds behind white text. Stepped
+     for each surface: 5.6:1 and 5.0:1 on white, 7.2:1 and 9.4:1 on the
+     dark card. */
+  --alarm-ink: #c62828;
+  --safety-ink: #b45309;
   color-scheme: light dark;
 }
 
+/* Light / dark / auto (W2): the header's switch sets data-theme="light"
+   or "dark" on <html> (kept per browser in localStorage, applied by an
+   inline script before the first paint); without it the page follows
+   the device. The dark values therefore appear twice, once for an
+   explicit "dark" and once for "auto on a dark device". A test in
+   page.rs checks the two copies are identical. */
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #12151b;
+  --card: #1b2029;
+  --ink: #e6e9ef;
+  --muted: #9aa3b2;
+  --line: #2c3340;
+  --accent: #66bb6a;
+  --hot: #ff7043;
+  --cold: #64b5f6;
+  --fault: #6b7280;
+  --panel: #8fa3c7;
+  --heat: #ce93d8;
+  --alarm-ink: #ff8a80;
+  --safety-ink: #ffb74d;
+  --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70;
+  --series-4: #c98500; --series-5: #d55181; --series-6: #0ca30c;
+  --series-7: #9085e9; --series-8: #e66767;
+  --band: rgba(230, 103, 103, 0.18);
+}
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --bg: #12151b;
     --card: #1b2029;
     --ink: #e6e9ef;
@@ -33,6 +66,12 @@
     --fault: #6b7280;
     --panel: #8fa3c7;
     --heat: #ce93d8;
+    --alarm-ink: #ff8a80;
+    --safety-ink: #ffb74d;
+    --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70;
+    --series-4: #c98500; --series-5: #d55181; --series-6: #0ca30c;
+    --series-7: #9085e9; --series-8: #e66767;
+    --band: rgba(230, 103, 103, 0.18);
   }
 }
 
@@ -177,14 +216,21 @@ svg.diagram .val { font-weight: 700; font-size: 18px; font-variant-numeric: tabu
 
 /* ---- Navigation ---------------------------------------------------------- */
 
-nav.pages { display: flex; gap: 0.9rem; margin-left: auto; font-size: 0.95rem; }
+nav.pages { display: flex; gap: 0.9rem; font-size: 0.95rem; }
+/* The light / dark / auto switch, right-aligned before the page links. */
+.theme { display: inline-flex; margin-left: auto; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; align-self: center; }
+.theme[hidden] { display: none; }
+.theme button { font: inherit; font-size: 0.8rem; padding: 0.15rem 0.6rem; border: 0; background: transparent; color: var(--muted); cursor: pointer; }
+.theme button[aria-pressed="true"] { background: var(--ink); color: var(--card); }
+/* Without the switch (no JavaScript) the page links take the right. */
+.theme[hidden] + nav.pages { margin-left: auto; }
 nav.pages a { color: var(--muted); text-decoration: none; }
 nav.pages a[aria-current="page"] { color: var(--ink); font-weight: 600; }
 nav.pages form.logout { display: inline-flex; gap: 0.4rem; align-items: baseline; margin: 0; }
 nav.pages .who { color: var(--ink); }
 /* A button that looks like a link (log out, remove). */
 button.link { background: none; border: 0; padding: 0; color: var(--muted); font: inherit; cursor: pointer; text-decoration: underline; }
-button.link.danger { color: var(--alarm); }
+button.link.danger { color: var(--alarm-ink); }
 
 /* Forms: log in, first user, users. */
 main.narrow { max-width: 32rem; margin: 1rem auto; display: grid; gap: 1rem; }
@@ -215,12 +261,12 @@ ul.sections a { color: var(--ink); font-weight: 600; }
 .guide th, .guide td, table.changes th, table.changes td { text-align: left; padding: 0.35rem 0.5rem; border-bottom: 1px solid var(--line); vertical-align: top; }
 table.changes code { word-break: break-all; }
 /* A small marker in a table cell ("restart"). */
-.chip { display: inline-block; font-size: 0.75rem; padding: 0.05rem 0.45rem; border-radius: 1rem; border: 1px solid var(--safety); color: var(--safety); white-space: nowrap; }
+.chip { display: inline-block; font-size: 0.75rem; padding: 0.05rem 0.45rem; border-radius: 1rem; border: 1px solid var(--safety-ink); color: var(--safety-ink); white-space: nowrap; }
 /* The 1-Wire probes' clone check: genuine, suspect, clone, missing or not
    checked yet. The text says it too, so the colour is never alone. */
 .chip.ok { border-color: var(--accent); color: var(--accent); }
-.chip.warn { border-color: var(--safety); color: var(--safety); }
-.chip.bad { border-color: var(--alarm); color: var(--alarm); }
+.chip.warn { border-color: var(--safety-ink); color: var(--safety-ink); }
+.chip.bad { border-color: var(--alarm-ink); color: var(--alarm-ink); }
 .chip.off { border-color: var(--fault); color: var(--muted); }
 /* The sensors table scrolls sideways on a phone rather than squeezing
    (and without the history table's height limit). The grid's cells may
@@ -249,14 +295,7 @@ table.probes tr.new { background: color-mix(in srgb, var(--accent) 10%, transpar
   --series-7: #6250d6; --series-8: #e34948;
   --band: rgba(208, 59, 59, 0.13);
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70;
-    --series-4: #c98500; --series-5: #d55181; --series-6: #0ca30c;
-    --series-7: #9085e9; --series-8: #e66767;
-    --band: rgba(230, 103, 103, 0.18);
-  }
-}
+/* Their dark steps are with the other dark values at the top. */
 
 #history { position: relative; }
 .hbar { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: center; margin-bottom: 0.6rem; }
@@ -295,7 +334,7 @@ svg.hsvg:focus { outline: 2px solid var(--line); outline-offset: 2px; }
   padding: 0.45rem 0.6rem; font-size: 0.82rem; min-width: 11rem;
 }
 .htip .thead { color: var(--muted); margin-bottom: 0.25rem; }
-.htip .talarm { color: var(--alarm); font-weight: 600; }
+.htip .talarm { color: var(--alarm-ink); font-weight: 600; }
 .htip .trow { display: grid; grid-template-columns: 16px 4.6rem 1fr; gap: 0.35rem; align-items: center; }
 .htip .trow strong { font-variant-numeric: tabular-nums; text-align: right; }
 .htip .trow span:last-child { color: var(--muted); }
