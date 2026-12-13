@@ -22,6 +22,9 @@
 //! | `GET/POST /settings/installation`, `POST …/token` | Web address, history, metrics, PWM frequency ([`doc`], W2); the metrics token (a file of its own) |
 //! | `GET/POST /settings/sensors` | Which 1-Wire probe is which, offsets, the clone check (W2) |
 //! | `GET /settings/review`, `POST /settings/apply`, `POST /settings/discard` | The draft's changes against the revision in use, apply or discard |
+//! | `GET/POST /settings/alarms` | Active alarms; acknowledging leaves a request for `costosd` ([`doc::ACKNOWLEDGE_FILE`], W3) |
+//! | `GET/POST /settings/clock` | The device's time beside the browser's; confirming a clock set by hand (`clock-set`, W3) |
+//! | `GET /settings/revisions`, `GET …/{n}`, `POST /settings/restore` | Every revision, what each changed, restoring one into the draft (W3) |
 //! | `/settings/users…` | Users and passwords |
 //!
 //! The settings pages never change the settings in use directly: they

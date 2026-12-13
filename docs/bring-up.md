@@ -377,7 +377,7 @@ wrong time.
 |---|---|---|
 | under 5 min | the footer: "… held for the clock" | nothing: normal after a boot |
 | 5 min and more | a large red banner on the web interface, a warning in the log | check the NTP daemon: `chronyc tracking` (6.1 step 2; `timedatectl` only with D-Bus), the network |
-| for good (no network to a time server) | the same | set the clock by hand, then confirm it: `date -s "2026-12-08 15:04:00"`, then `touch /var/lib/costos/clock-set` (Docker: `touch /mnt/dietpi_userdata/docker-data/volumes/costos/_data/clock-set` on the host). The kernel keeps reporting "unsynchronized" after a manual set, so CoSTOS needs this file; it is removed once used |
+| for good (no network to a time server) | the same | set the clock by hand, then confirm it: `date -s "2026-12-08 15:04:00"`, then **Settings → Clock** on the web interface ("The clock is correct now"), or `touch /var/lib/costos/clock-set` (Docker: `touch /mnt/dietpi_userdata/docker-data/volumes/costos/_data/clock-set` on the host). The kernel keeps reporting "unsynchronized" after a manual set, so CoSTOS needs this file; it is removed once used |
 
 A restart of costosd while holding keeps the held samples (saved with
 the boot's id); after a *reboot* their times can't be placed any more
