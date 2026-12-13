@@ -104,7 +104,7 @@ B's (Gemini's simulation; the board shows only the pad names TP1–TP5):
 | +5V_HAT | TP1 | 4.9–5.25 V (5.05 V) | the Pi's supply; the Pi's under-voltage flag (`vcgencmd get_throttled`) |
 | +V_DRV | TP2 | ≈ 9.7 V with the watchdog off, ≈ 9.2 V running; above 8 V | below 5 V: the charge pump doesn't run (U3, C20, Q17/Q18, D21/D22) |
 | +3V3, +3V3_ANA | header pin 1; C604 | 3.3 V; ≈ 3.3 V (a few mV less) | above 3.6 V: D9 clamps, check the Pi |
-| S1 ramp | TP3 | a 72 Hz sawtooth on a scope (a meter shows about 1–2 V) | U1A, C101/C102 |
+| S1 ramp | TP3 | a 72 Hz ramp between 0.44 and 1.58 V on a scope (a meter shows about 1 V) | U1B, C101/C102 |
 | Watchdog capacitor | TP4 | ≈ 0 V without heartbeat; rises to ≈ 1.9 V within a few seconds while `costos-bringup watchdog` runs (the outputs switch on at 1.54 V) | stays at 0 V: R301/C16/C17/C19, D19/D20 |
 | 1-Wire supply | J6 5V–GND (A and B) | ≈ 4.7 V (5 V minus D26) | 0 V: D26, R402/R404; LED D34/D35 dark |
 | J2 PWM | J2 PWM–GND | 0 V | anything else: a stuck output; don't connect the pump |
@@ -643,10 +643,10 @@ passes; a restart of CoSTOS tests again at once):
 
 | Banner | Means | Do | Rating |
 |---|---|---|---|
-| "… never switches off" | a hang would not stop the pump | JP1 open? Then restart; if it repeats, the board (C18, Q5) | 🔴 the pump unprotected |
+| "… never switches off" | a hang would not stop the pump | JP1 open? Then restart; if it repeats, the board (U4, Q15, C18A/B; with the PWM at 100 %: Q5, Q25/Q26) | 🔴 the pump unprotected |
 | "… never saw it switch on" / "didn't switch on again" / "off for … while CoSTOS is running" | the pump gets no signal and can't run | the log (failing control seconds?), LED WD, restart; then the board | 🔴 no solar heat |
-| "… couldn't read its state (GPIO 20)" | unknown whether the stop works | restart; then the readback (Q14) | 🟡 |
-| "… switch-off time of N s, outside 3–20 s" | it works, a part drifts | have the board checked (R49/R50, C18) | 🟡 |
+| "… couldn't read its state (GPIO 20)" | unknown whether the stop works | restart; then the readback (U4B's output, R311) | 🟡 |
+| "… switch-off time of N s, outside 3–20 s" | it works, a part drifts | have the board checked (R49/R50, C18A/B) | 🟡 |
 | "… not tested for 3 d" | the nightly test found no quiet 10 minutes | nothing wrong yet; a restart tests at once | 🟡 |
 
 ### 6.5 After a power cut

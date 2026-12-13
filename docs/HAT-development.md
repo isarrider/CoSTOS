@@ -34,7 +34,7 @@ Section numbers in the decisions (4.1, 11.1, …) refer to
 | D1 | 12 V (DC/DC) or 5 V driver supply? | ~~**12 V**: the HAT is meant to run for years; the margin is worth one DC/DC module~~, replaced by D25: a voltage doubler from basic parts (≈ 7 V) |
 | D2 | One or two PWM outputs and relay outputs? | **Two positions each, one fitted**: PUMP1 and REL1 for the solar pump; PUMP2 and REL2 stay unfitted until a second pump is added |
 | D3 | How many Pt1000 inputs? | **One** (revised): PT1 for the collector. The unfitted PT2 position (second MAX31865, terminal) was dropped: it made the board, the KiCad work and the docs bigger for an option few would use, and fitting it later meant hand-soldering an SSOP-20. A second Pt1000 (e.g. a flow line that passes 125 °C) means the PT edition. Frees space on the front edge |
-| D4 | DS2482 or plain `w1-gpio`? | **`w1-gpio` on two buses** (GPIO 4 and 17), sensors in powered mode, DS2482 footprint as unfitted fallback. Keeps I²C out of normal use |
+| D4 | DS2482 or plain `w1-gpio`? | *(Rev B has no DS2482 footprint and leaves the I²C pins unconnected; its 5 V buses reach ≈ 90 m, HAT-1wire 4.4.)* **`w1-gpio` on two buses** (GPIO 4 and 17), sensors in powered mode, DS2482 footprint as unfitted fallback. Keeps I²C out of normal use |
 | D5 | Power the Pi from the HAT? | ~~Yes~~, replaced by D18: **no**, the Pi uses its own USB-C supply |
 | D6 | Fit the HAT ID EEPROM? | **Footprint only**; fit later if automatic configuration is wanted |
 | D7 | Hand assembly or factory assembly? | **Factory-assembled, delivered fully soldered**; AISLER or JLCPCB decided on quotes once the BOM exists (8.2) |
@@ -620,6 +620,21 @@ fixes texts.
 | Board texts | J1 "8.5mm Socket (11mm Stack)", J6 "DB125 8P" (onewire) / "KF2EDGKRM 2x8P" (all-Pt1000), TP2 9.17 V on the all-Pt1000 board; copper and placement unchanged | 🟢 |
 | Order files (`fab.py` on the branch) | REL1 left off (`ORDER_LEAVE_OFF`: D6, D7, J4, Q10, Q11, Q12, R15, R17, R501A/B): **163 placements** | 🟢 |
 | What is printed | Rendered from F.SilkS / B.SilkS: the top has every part reference, the pin names and the block names; **the bottom is empty**. The back reference (pins, GPIOs, test pads with values, LED meanings, URL) and the J1/J6 notes are on **F.Fab / B.Fab, which are not printed**; the LCSC numbers on the footprints are hidden. The LEDs carry only D2/D3/D33/D34/D35/D36/D12 | 🟡 works, but the free bottom side and LED names are wasted |
+
+**Recheck while writing the parts list (13 Dec, HAT-1wire 12).** Every
+part of the 12 Dec netlist (189 entries) was read pin by pin; the docs
+had a few errors, now fixed: U1A is the measuring comparator and U1B the
+ramp (the docs had them swapped), D8/D8B clamp to +3V3 (not +3V3_ANA),
+U1 runs from +5V_HAT. Computed from the part values, all matching
+Gemini's decks: ramp 0.44–1.58 V at 72 Hz, charge-pump oscillator
+≈ 60 kHz, U4A on/off at 1.53/0.92 V, U4B at 1.54/0.80 V (so the relay
+supply goes off before WD_OK), 1-Wire clamp 5.36 V, 3.3 V clamp 3.67 V.
+Two findings on the board:
+
+| Point | Found | Rating |
+|---|---|---|
+| No DS2482 | D4's unfitted DS2482 fallback isn't on rev B (no U10, pins 3/5 unconnected). The 5 V buses reach ≈ 90 m in simulation, so it isn't needed here | 🟢 accepted, D4 noted |
+| Decoupling far from the comparators | No 100 nF next to any LM393 supply pin: nearest capacitor to U1 8.7 mm (C104), to U3 ≈ 10 mm (C21), to U4 ≈ 13 mm (C301). For slow comparators with hysteresis this works; good practice is ≤ 2–3 mm, most of all at U3, which switches at 60 kHz. Moving C104, C21 and C301 next to pin 8 of U1, U3 and U4 costs nothing | 🟡 cheap to fix in the next upload |
 
 **Order:** 2 × the onewire edition from `CoSTOS_HAT_RevB` on branch
 `CoSTOS_Hats_2026_12_12` (D31), with the files of HAT check run

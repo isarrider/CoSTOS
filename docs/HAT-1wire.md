@@ -223,13 +223,18 @@ Schematic sheet 01.
                      (PT1_V_DIV)      ├─ R102 1.00 kΩ                        ─ Q2  ─ AGND
                                       ├─ R116A + (R116B ∥ C) = 1.50 kΩ        ─ Q24 ─ AGND
                                       ├─ R103A + R103B       = 2.00 kΩ        ─ Q3  ─ AGND
-                                      └─ R104 10 kΩ ─ C103 100 nF, D8/D8B clamps ─► U1B (LM393)
-                                                  72 Hz ramp (U1A, C101/C102; TP3) ─┘ └─► GPIO 22
+                                      └─ R104 10 kΩ ─ C103 100 nF, D8/D8B clamps ─► U1A (LM393) + input
+                                       0.44–1.58 V ramp, 72 Hz (U1B, C101/C102; TP3) ─► U1A − input
+                                                              U1A output, R110 4.7k pull-up ─► GPIO 22
   ```
 
   GPIO 27 / 12 / 16 / 13 switch exactly one path at a time (Q1 the
-  sensor, Q2 / Q24 / Q3 the references; N-MOSFETs to AGND). The
-  comparator turns the divider voltage into a duty cycle on GPIO 22.
+  sensor, Q2 / Q24 / Q3 the references; N-MOSFETs to AGND). The divider
+  gives 0.66 V (1.0 kΩ), 0.90 V (1.5 kΩ), 1.10 V (2.0 kΩ) and 0.69–0.95 V
+  for the Pt1000 between 0 and 150 °C, all inside the ramp's 0.44–1.58 V.
+  U1A compares it with the ramp, so GPIO 22 is high for a share of each
+  period that grows with the voltage. U1 runs from +5V_HAT; its output,
+  the divider and the ramp's thresholds hang on +3V3_ANA.
   `costos-hal` measures it from kernel edge timestamps, calibrates on the
   three 0.1 % references every few seconds (so the ramp's shape and the
   comparator's offset cancel) and converts with `costos-pt1000`. The 50 Ω
@@ -239,8 +244,8 @@ Schematic sheet 01.
   reference calibration; the collector needs stability to ±0.5 K and
   ±2 K absolute, and its 8 K mounting error is taken by the offset anyway
   ([ARCHITECTURE 5.1, accuracy budget](ARCHITECTURE.md#accuracy-budget)).
-- **Protection:** C106 / C105 (100 nF) at both terminal pins, 10 kΩ and
-  clamps to +3V3_ANA and AGND in front of the comparator; TVS footprints
+- **Protection:** C106 / C105 (100 nF) at both terminal pins, R104
+  10 kΩ and D8 / D8B (clamps to +3V3 and AGND) in front of the comparator; TVS footprints
   D101A/B (PESD24VL1BA) are not fitted (D29).
 - **The collector needs a Pt1000:** the cable to the roof usually has only
   two wires, which is exactly what a Pt1000 needs. A DS18x20 would need
@@ -282,8 +287,11 @@ Schematic sheet 04.
   is what makes long cables work, compared with 4.7 kΩ to 3.3 V.
 - **Protection tested in simulation:** a shorted VDD (≈ 48 mA through
   R402), 12 V on DQ or on VDD (clamped, the Pi side stays at 3.3 V).
-- **Fallback: DS2482-100 footprint (U10), not fitted**, for very long
-  buses (I²C on pins 3/5).
+- **No DS2482 on rev B.** D4 planned an unfitted DS2482 footprint as a
+  fallback for very long buses; Gemini's rev B doesn't have one, and the
+  I²C pins 3/5 are not connected. The 5 V bus with 2.2 kΩ pull-ups reaches
+  about 90 m in simulation, so the fallback isn't needed for the
+  reference installation.
 
 ### 4.5 Relay output REL1 (not fitted on the reference order)
 
@@ -315,7 +323,7 @@ Schematic sheet 03.
 Schmitt triggers** (Gemini's design; D24's idea, the timing from D33):
 
 ```
- GPIO 24 ─ R301 4.7k ─┬─ C16 100 nF to GND (passes 20 Hz, not a 1 kHz loop)
+ GPIO 24 ─ R301 4.7k ─┬─ C16 100 nF to GND (low-pass ≈ 340 Hz: a 1 kHz loop arrives too weak)
                       └─ C17 1 µF ── C19 1 µF ─┬─ D20 from GND
                                                └─ D19 ─► WD_VCAP: C18A ∥ C18B (2 × 22 µF, ≈ 38 µF under DC bias), R49 ∥ R50 (235 kΩ) to GND
  WD_VCAP ─► U4A (LM393, threshold from +3V3_ANA, hysteresis) ─► WD_REL_N ─► Q12 gate (relay supply, 4.5)
@@ -364,10 +372,10 @@ The HAT has **no power input**: it takes 5 V from header pins 2/4 and
 
 | Rail | Made by | Feeds |
 |---|---|---|
-| **+5V_HAT** | J1 pins 2/4, C2A ∥ C2B (44 µF) + C601, LED D2 "PWR" (R1 2.2k); TP1 | charge pump, 1-Wire buses, watchdog comparators U4, relay supply Q12 |
-| **+3V3** | J1 pins 1/17; D9 (TL431, R605/R606) clamps it at 3.67 V | 1-Wire Pi-side pull-ups, readback/feedback clamps, WD readback |
-| **+3V3_ANA** | +3V3 through R602 10 Ω, C604 10 µF + C603 100 nF (−36 dB at 100 kHz) | S1 front end (U1, divider, ramp), watchdog thresholds |
-| **+V_DRV** | charge pump: U3A (LM393) oscillator ≈ 57 kHz (R58 15 kΩ, C20 1 nF), CMOS pair Q17/Q18 switching C22 4.7 µF, D21/D22 (SS14) into C23 10 µF; R60A ∥ B (50 Ω) damps Q17's supply; LED D33 (R61 10k); TP2 | Q25 only |
+| **+5V_HAT** | J1 pins 2/4, C2A ∥ C2B (44 µF) + C601, LED D2 "PWR" (R1 2.2k); TP1 | charge pump (U3, Q17/Q18), 1-Wire buses, the comparators U1 and U4, relay supply Q12, LEDs PWR and FAULT |
+| **+3V3** | J1 pins 1/17, C602; D9 (TL431, R605/R606) clamps it at 3.67 V, R604 (4.7 kΩ) a small load | 1-Wire Pi-side pull-ups, the clamps D8, D17, D18, D23, the watchdog readback and WD_OK (Q15), LED WD |
+| **+3V3_ANA** | +3V3 through R602 10 Ω, C604 10 µF + C603 100 nF (−36 dB at 100 kHz) | the S1 divider (R101A–D), U1's output pull-ups (R110, R111) and ramp thresholds, the watchdog thresholds (R320, R323) |
+| **+V_DRV** | charge pump: U3A (LM393) oscillator ≈ 60 kHz (R58 15 kΩ, C20 1 nF), CMOS pair Q17/Q18 switching C22 4.7 µF, D21/D22 (SS14) into C23 10 µF; R60A ∥ B (50 Ω) damps Q17's supply; LED D33 (R61 10k); TP2 | Q25 only |
 | **+V_DRV_WD** | **Q25** (AO3401A) from +V_DRV, gate pulled up by R62 100 kΩ, pulled down by **Q26** (AO3400A) from WD_OK through R63 1 kΩ (D33) | the pump output stage (4.1) |
 
 - **+V_DRV ≈ 9.2 V** with the output stage running, 9.7 V with it
@@ -517,8 +525,7 @@ the time anything depends on those resistors.
 **Not needed:**
 
 - No SPI on RevB (rev A needed `dtparam=spi=on` for the MAX31865).
-- No I²C, unless the optional DS2482 is fitted (then `dtparam=i2c_arm=on`
-  instead of the two `w1-gpio` lines).
+- No I²C: pins 3/5 are not connected on rev B (no DS2482, 4.4).
 - No overlays for the feedback inputs, the PWM readback or the S1
   comparator: they are read as GPIO edge events with kernel timestamps
   through the GPIO character device.
@@ -708,7 +715,7 @@ edition ([HAT-PT.md 5](HAT-PT.md#5-space-and-cost)):
 |---|---|---|---|
 | Board surface | **lead-free HASL** (or ENIG) | AISLER uses lead-free HASL only. At JLCPCB the cheapest option, "HASL", is tin-lead (up to 37 % lead, not RoHS): choose "Lead-free HASL" | 🟢 AISLER / 🟡 JLCPCB: one order option |
 | Solder (assembly) | **lead-free only** | JLCPCB solders leaded on a leaded board and decides by the parts on a lead-free one: lead-free board **and** "lead-free solder only" in the order remark. At AISLER ask for it in the quote | 🟡 one line in the order |
-| Every part | the RoHS variant | a "RoHS" column in the KiCad BOM, checked against the distributor (LCSC/DigiKey show it per part) before ordering. Gemini's master BOM of rev B has this column filled for every part (11 Dec 2026). Special chips carry it in the part number (Maxim's `+`, e.g. DS2482-100**+** for the unfitted U10) | 🟡 once per BOM revision |
+| Every part | the RoHS variant | a "RoHS" column in the KiCad BOM, checked against the distributor (LCSC/DigiKey show it per part) before ordering. Gemini's master BOM of rev B has this column filled for every part (11 Dec 2026). Rev B has no special chips; where one is added later, check its part number for the lead-free suffix (e.g. Maxim's `+`) | 🟡 once per BOM revision |
 | Terminals, header, spacers | RoHS versions (the usual ones are) | same BOM column | 🟢 |
 | REACH | no declarable substances expected in these parts | the distributors' REACH statements per part, kept with the BOM | 🟢 |
 | Mains voltage | none on the board (section 1: 3.3 / 5 / ≈ 9.2 V; 230 V and its relay stay off) | the Low Voltage Directive doesn't apply to the HAT | 🟢 |
@@ -784,3 +791,4 @@ From the Pi pin to the pump terminal (4.1, sheet 05):
 
 The pump signal of the earlier design (H3, transistor doubler) is
 described with it in [HAT-development 11](HAT-development.md#11-the-documented-design-until-11-dec-2026).
+

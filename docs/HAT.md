@@ -61,7 +61,7 @@ Prices are estimates until a real quote exists (cost model:
 | PWM frequency | 🟢 settable, 100–4000 Hz (default 500) ([ARCHITECTURE](ARCHITECTURE.md#pwm-frequency-settable-per-output)) | 🟢 same |
 | REL1 (cut-off relay, valve, on/off load) | 🟢 on the board, not fitted on the reference order | 🟢 yes |
 | Pumps | 🟢 solar profile; heating profile with REL1 cutting its power | 🟢 same |
-| Unfitted spare positions | REL1, DS2482, TVS on PT1 | PUMP2, REL2 |
+| Unfitted spare positions | REL1, TVS on PT1 | PUMP2, REL2 |
 | ***The same on both*** | | |
 | Transistor pump driver with a hardware watchdog (two layers, D33) and output readback, field-line protection, power from the Pi, status LEDs incl. a red FAULT LED, silkscreen reference, HAT size | 🟢 | 🟢 |
 | ***Cost*** (incl. 19 % VAT unless noted) | | |
