@@ -66,7 +66,8 @@ pub fn live(s: &Snapshot) -> Markup {
             @for p in &s.problems { div class="banner error" role="alert" { (p) } }
             @for a in &s.alarms { div class="banner alarm" { "Alarm: " (a) } }
             @for i in &s.interventions { div class="banner safety" { "Safety: " (i) } }
-            @if s.inhibit { div class="banner safety" { "Pump inhibited by the plausibility checks; acknowledge to release" } }
+            @if s.inhibit { div class="banner safety" { "Pump inhibited by the plausibility checks: " a href="/settings/alarms" { "acknowledge" } " to release, once the cause is fixed" } }
+            @if s.latched && !s.inhibit { div class="banner alarm" { "Latched alarms wait: " a href="/settings/alarms" { "acknowledge" } " once the cause is fixed" } }
             @for f in &faulty { div class="banner fault" { "Sensor fault: " (f) } }
         }
         div class="layout" {
@@ -351,6 +352,9 @@ pub fn settings(who: Who<'_>, doc: &DocStatus, msg: Option<(bool, &str)>) -> Mar
                     p class="msg ok" { "A draft waits: " a href="/settings/review" { "review and apply it" } }
                 }
                 ul class="sections" {
+                    li { a href="/settings/alarms" { "Alarms" } span class="hint" { " acknowledge latched alarms and the pump inhibit" } }
+                    li { a href="/settings/clock" { "Clock" } span class="hint" { " confirm a clock set by hand" } }
+                    li { a href="/settings/revisions" { "Revisions" } span class="hint" { " every applied change, restore an earlier one" } }
                     li { a href="/settings/sensors" { "Sensors" } span class="hint" { " which 1-Wire probe is which, offsets, genuine or clone" } }
                     li { a href="/settings/installation" { "Installation" } span class="hint" { " web address, history, metrics, PWM frequency" } }
                     li { a href="/settings/users" { "Users" } span class="hint" { " who may change settings, passwords" } }
@@ -702,6 +706,199 @@ pub fn sensors(
     )
 }
 
+/// The alarms page (W3): what is active, what acknowledging clears, and
+/// the button when something is latched. `snap` is `None` before the
+/// first control second.
+#[must_use]
+pub fn alarms(who: Who<'_>, snap: Option<&Snapshot>, msg: Option<(bool, &str)>) -> Markup {
+    frame(
+        "settings · alarms",
+        Page::Settings,
+        Some(who),
+        &html! {
+            p class="crumbs" { a href="/settings" { "Settings" } " › Alarms" }
+            (message(msg))
+            section class="card form" {
+                h2 { "Alarms" }
+                @match snap {
+                    None => p { "CoSTOS is starting; no control second yet." },
+                    Some(s) => {
+                        @if s.alarms.is_empty() && !s.inhibit {
+                            p { "No alarm is active." }
+                        } @else {
+                            ul class="sections" {
+                                @for a in &s.alarms { li { (a) } }
+                                @if s.inhibit { li { strong { "The pump is inhibited" } " by the plausibility checks." } }
+                            }
+                        }
+                        @if s.latched {
+                            p class="note" {
+                                "Acknowledging clears the latched alarms (no circulation, ΔT too high, night circulation) "
+                                "and releases the pump inhibit. Do it after the cause is found and fixed "
+                                "(air in the loop, a closed valve, a sensor off its pipe): if it is still there, "
+                                "the checks latch again." }
+                            form method="post" action="/settings/alarms" {
+                                (csrf_field(who))
+                                button type="submit" { "Acknowledge" }
+                            }
+                        } @else if !s.alarms.is_empty() {
+                            p class="hint" { "Nothing here is latched: sensor faults clear by themselves once the sensor reads plausibly again." }
+                        }
+                    }
+                }
+            }
+        },
+    )
+}
+
+/// The clock page (W3): the device's time beside this browser's, and the
+/// confirmation that a clock set by hand is right, which releases the
+/// held metric samples.
+#[must_use]
+pub fn clock(who: Who<'_>, snap: Option<&Snapshot>, msg: Option<(bool, &str)>) -> Markup {
+    frame(
+        "settings · clock",
+        Page::Settings,
+        Some(who),
+        &html! {
+            p class="crumbs" { a href="/settings" { "Settings" } " › Clock" }
+            (message(msg))
+            section class="card form" {
+                h2 { "Clock" }
+                p {
+                    "CoSTOS's time of day: " strong { (snap.map_or("–", |s| s.time.as_str())) }
+                    br;
+                    "This browser's: " strong id="browser-time" { "–" }
+                }
+                script { (maud::PreEscaped("(function(){var e=document.getElementById('browser-time');function t(){var d=new Date();e.textContent=d.toLocaleTimeString([], {hour12:false});}t();setInterval(t,1000);})();")) }
+                @if snap.is_some_and(|s| s.clock_waiting) {
+                    p class="note" {
+                        "The device's clock isn't synchronized, so the metric samples are held (stamped from the boot) "
+                        "rather than sent with a wrong time. Normally NTP fixes this within a minute after a boot; check the "
+                        "NTP daemon (chronyc tracking). Without one: set the clock by hand on the device "
+                        "(date -s \"YYYY-MM-DD HH:MM:SS\"), then confirm here. The held samples then move to real time and go out."
+                    }
+                    form method="post" action="/settings/clock" {
+                        (csrf_field(who))
+                        button type="submit" { "The clock is correct now" }
+                    }
+                } @else {
+                    p class="hint" { "Nothing waits for the clock: it is synchronized (or no metrics are held)." }
+                }
+            }
+        },
+    )
+}
+
+/// One revision in the list.
+#[derive(Clone, Debug)]
+pub struct RevisionRow {
+    /// Its number.
+    pub n: u64,
+    /// When, UTC.
+    pub when: String,
+    /// Who.
+    pub author: String,
+    /// The note.
+    pub note: String,
+    /// The one in use.
+    pub active: bool,
+    /// Why it couldn't be read, if it couldn't.
+    pub error: Option<String>,
+}
+
+/// The revisions page (W3): every revision kept, newest first, each with
+/// a link to what it changed and a "restore" that makes it the draft.
+#[must_use]
+pub fn revisions(
+    who: Who<'_>,
+    rows: &[RevisionRow],
+    draft: bool,
+    msg: Option<(bool, &str)>,
+) -> Markup {
+    frame(
+        "settings · revisions",
+        Page::Settings,
+        Some(who),
+        &html! {
+            p class="crumbs" { a href="/settings" { "Settings" } " › Revisions" }
+            (message(msg))
+            section class="card form wide" {
+                h2 { "Revisions" }
+                p class="hint" {
+                    "Every applied change is kept as a numbered revision (the newest 50). Restoring one makes its settings "
+                    "the draft; the review then shows what that changes before it applies, as a new revision. Times in UTC."
+                    @if draft { " " strong { "A draft waits: restoring replaces it." } }
+                }
+                div class="twrap" {
+                    table class="probes" {
+                        thead { tr { th { "#" } th { "When (UTC)" } th { "Who" } th { "Note" } th {} } }
+                        tbody {
+                            @for r in rows {
+                                tr {
+                                    td { a href=(format!("/settings/revisions/{}", r.n)) { (r.n) } }
+                                    @if let Some(e) = &r.error {
+                                        td colspan="3" { span class="chip bad" { "unreadable" } " " (e) }
+                                        td {}
+                                    } @else {
+                                        td { (r.when) }
+                                        td { (r.author) }
+                                        td class="wrap" { (r.note) }
+                                        td {
+                                            @if r.active {
+                                                span class="chip ok" { "in use" }
+                                            } @else {
+                                                form method="post" action="/settings/restore" {
+                                                    (csrf_field(who))
+                                                    input type="hidden" name="n" value=(r.n);
+                                                    button type="submit" class="link" { "restore" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+    )
+}
+
+/// One revision: who, when, why, and what it changed against the one
+/// before it.
+#[must_use]
+pub fn revision(who: Who<'_>, r: &RevisionRow, changes: &[(String, String, String)]) -> Markup {
+    frame(
+        "settings · revision",
+        Page::Settings,
+        Some(who),
+        &html! {
+            p class="crumbs" { a href="/settings" { "Settings" } " › " a href="/settings/revisions" { "Revisions" } " › " (r.n) }
+            section class="card form" {
+                h2 { "Revision " (r.n) @if r.active { " " span class="chip ok" { "in use" } } }
+                p class="hint" { (r.when) " UTC, by " (r.author) ": " (r.note) }
+                @if changes.is_empty() {
+                    p { "No changes against the revision before it (or that one is no longer kept)." }
+                } @else {
+                    table class="changes" {
+                        thead { tr { th { "Setting" } th { "Before" } th { "After" } } }
+                        tbody { @for (f, a, b) in changes { tr { td { code { (f) } } td { (a) } td { (b) } } } }
+                    }
+                }
+                @if !r.active {
+                    form method="post" action="/settings/restore" {
+                        (csrf_field(who))
+                        input type="hidden" name="n" value=(r.n);
+                        button type="submit" { "Restore (as a draft, to review)" }
+                    }
+                }
+            }
+        },
+    )
+}
+
 /// One changed field on the review page.
 #[derive(Clone, Debug)]
 pub struct ReviewRow {
@@ -718,6 +915,8 @@ pub struct ReviewRow {
 /// What the review page shows.
 #[derive(Clone, Debug)]
 pub struct Review {
+    /// A suggested note (restoring a revision), empty otherwise.
+    pub note: String,
     /// The draft's author and when it was saved (text).
     pub by: String,
     /// The revision it was made from, and the newest one now.
@@ -777,7 +976,7 @@ pub fn review(who: Who<'_>, r: Option<&Review>, msg: Option<(bool, &str)>) -> Ma
                     form method="post" action="/settings/apply" {
                         (csrf_field(who))
                         label { "Note: what it changes and why (kept with the revision)"
-                            input name="note" maxlength="200" autocomplete="off"; }
+                            input name="note" maxlength="200" autocomplete="off" value=(r.note); }
                         button type="submit" disabled[r.based_on != r.newest] { "Apply" }
                     }
                     form method="post" action="/settings/discard" {

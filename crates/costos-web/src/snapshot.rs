@@ -193,6 +193,13 @@ pub struct Snapshot {
     pub problems: Vec<String>,
     /// The 1-Wire probes (HAT only; empty otherwise).
     pub probes: Vec<Probe>,
+    /// Something is latched that a user can acknowledge (no circulation,
+    /// ΔT too high, night circulation, the inhibit; W3). Sensor faults
+    /// clear by themselves and don't count.
+    pub latched: bool,
+    /// The metric samples are held until the clock is confirmed or
+    /// synchronized (W3: the clock page offers the confirmation).
+    pub clock_waiting: bool,
 }
 
 impl Snapshot {
@@ -257,6 +264,8 @@ impl Snapshot {
             metrics: None,
             problems: Vec::new(),
             probes: Vec::new(),
+            latched: false,
+            clock_waiting: false,
         }
     }
 }

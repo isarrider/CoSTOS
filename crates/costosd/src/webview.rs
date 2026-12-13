@@ -43,6 +43,10 @@ pub struct Context<'a> {
     pub problems: Vec<String>,
     /// The 1-Wire probes (`Backend::probes`), for the sensors page.
     pub probes: Vec<costos_web::snapshot::Probe>,
+    /// Latched alarms or the inhibit, which a user can acknowledge.
+    pub latched: bool,
+    /// The metric samples wait for the clock.
+    pub clock_waiting: bool,
 }
 
 /// A duration in words a person reads at a glance: "45 s", "7 min",
@@ -90,7 +94,8 @@ pub fn problems(
             "Clock not synchronized for {}: the metrics are held ({held} samples) and go to \
              VictoriaMetrics with the right times as soon as it is. Check the NTP daemon on the \
              Pi (chronyc tracking; timedatectl only where D-Bus is installed). Or set the clock by hand \
-             (date -s \"YYYY-MM-DD HH:MM:SS\") and then create the file {}.",
+             (date -s \"YYYY-MM-DD HH:MM:SS\") and then confirm it on the web interface \
+             (Settings -> Clock), or create the file {}.",
             human(d),
             clock_set_file.map_or_else(
                 || clock::CLOCK_SET_FILE.to_owned(),
@@ -271,6 +276,8 @@ pub fn snapshot(out: &CycleOutput, ctx: Context<'_>) -> Snapshot {
         metrics: ctx.metrics,
         problems: ctx.problems,
         probes: ctx.probes,
+        latched: ctx.latched,
+        clock_waiting: ctx.clock_waiting,
     }
 }
 
@@ -313,6 +320,8 @@ mod tests {
                 hot_water: Some((true, 2, 5.25)),
                 problems: vec!["Clock not synchronized".into()],
                 probes: Vec::new(),
+                latched: false,
+                clock_waiting: false,
             },
         );
         assert_eq!(s.sensors[0].celsius, Some(60.0));

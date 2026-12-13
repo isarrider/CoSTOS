@@ -280,6 +280,10 @@ table.probes input:not([type="checkbox"]) { width: 4.5rem; }
 table.probes tr.new { background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .card.form select { font: inherit; padding: 0.35rem 0.4rem; border: 1px solid var(--line); border-radius: 0.35rem; background: var(--card); color: inherit; }
 .card.found { border-left: 3px solid var(--accent); }
+/* A link in a banner (acknowledge): the banner's own white text. */
+.banner a { color: inherit; font-weight: 600; text-decoration: underline; }
+/* A note in a table cell may wrap (the revisions list). */
+table.probes td.wrap { white-space: normal; min-width: 10rem; }
 
 /* ---- History charts (history.js) ---------------------------------------- */
 

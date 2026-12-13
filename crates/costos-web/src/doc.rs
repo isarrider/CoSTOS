@@ -65,6 +65,12 @@ impl Doc {
         })
     }
 
+    /// The state directory (where the request files go).
+    #[must_use]
+    pub fn state_dir(&self) -> &Path {
+        &self.state_dir
+    }
+
     /// The revision in use: the newest that reads and validates, as
     /// `costosd` picks it.
     pub fn active(&self) -> Result<Revision, String> {
@@ -103,8 +109,20 @@ impl Doc {
     /// Saves `settings` as the draft by `user`. Refused (with the reason
     /// naming the field) if the document doesn't validate.
     pub fn save_draft(&self, settings: &Settings, based_on: u64, user: &str) -> Result<(), String> {
+        self.save_draft_noted(settings, based_on, user, "")
+    }
+
+    /// The same, with a suggested note (restoring: "restore revision N"),
+    /// which the review form shows filled in.
+    pub fn save_draft_noted(
+        &self,
+        settings: &Settings,
+        based_on: u64,
+        user: &str,
+        note: &str,
+    ) -> Result<(), String> {
         self.store
-            .save_draft(settings, based_on, user, "", unix_now())
+            .save_draft(settings, based_on, user, note, unix_now())
             .map(|_| ())
             .map_err(|e| match e {
                 StoreError::Invalid(e) => e.to_string(),
@@ -133,6 +151,7 @@ impl Doc {
             })
             .collect();
         Ok(Some(Review {
+            note: d.note.clone(),
             by: by(&d),
             based_on: d.based_on,
             newest: active.revision,
@@ -179,6 +198,135 @@ impl Doc {
     pub fn set_token(&self, token: Option<&str>) -> Result<(), String> {
         installation::write_token(&self.state_dir, token).map_err(|e| e.to_string())
     }
+}
+
+/// The request file the web interface leaves for `costosd` when a user
+/// acknowledges the alarms (W3). `costosd` looks for it every control
+/// second ([`take_acknowledge`]), clears the latched alarms and the
+/// inhibit, and removes it. A file rather than a call: the web side never
+/// reaches into the control loop, and a request survives a restart of
+/// either.
+pub const ACKNOWLEDGE_FILE: &str = "acknowledge-alarms";
+
+/// The file that tells `costosd` "the clock was set by hand and is right
+/// now" (the same name as `costosd`'s `clock::CLOCK_SET_FILE`; a test
+/// there checks they agree). `costosd` releases the held metric samples
+/// and removes it.
+pub const CLOCK_SET_FILE: &str = "clock-set";
+
+/// Writes `text` to `name` in `dir`, atomically (temporary file, `fsync`,
+/// rename), so the reader never sees half a request.
+fn write_request(dir: &Path, name: &str, text: &str) -> Result<(), String> {
+    let tmp = dir.join(format!(".{name}.tmp"));
+    let run = || -> io::Result<()> {
+        {
+            let mut f = std::fs::File::create(&tmp)?;
+            io::Write::write_all(&mut f, text.as_bytes())?;
+            f.sync_all()?;
+        }
+        std::fs::rename(&tmp, dir.join(name))
+    };
+    run().map_err(|e| format!("{}: {e}", dir.join(name).display()))
+}
+
+/// A revision in the list: read, or its number and why it couldn't be.
+pub type Listed = Result<Revision, (u64, String)>;
+
+/// For `costosd`: takes an acknowledgement request if one waits, and
+/// returns who made it (removing the file, so it acts once).
+#[must_use]
+pub fn take_acknowledge(state_dir: &Path) -> Option<String> {
+    let path = state_dir.join(ACKNOWLEDGE_FILE);
+    let who = std::fs::read_to_string(&path).ok()?;
+    // Removed before acting: should removing fail, acting again every
+    // second would be wrong; the caller logs the request once.
+    std::fs::remove_file(&path).ok()?;
+    let who = who.trim();
+    Some(if who.is_empty() {
+        "?".into()
+    } else {
+        who.to_owned()
+    })
+}
+
+impl Doc {
+    /// Asks `costosd` to acknowledge the alarms, as `user`.
+    pub fn request_acknowledge(&self, user: &str) -> Result<(), String> {
+        write_request(&self.state_dir, ACKNOWLEDGE_FILE, user)
+    }
+
+    /// Tells `costosd` the clock is right (set by hand), as `user`.
+    pub fn confirm_clock(&self, user: &str) -> Result<(), String> {
+        write_request(&self.state_dir, CLOCK_SET_FILE, user)
+    }
+
+    /// Every revision kept, newest first; one that can't be read is
+    /// listed with the reason instead.
+    pub fn revisions(&self) -> Result<Vec<Listed>, String> {
+        let mut ns = self.store.revisions().map_err(|e| e.to_string())?;
+        ns.sort_unstable_by(|a, b| b.cmp(a));
+        Ok(ns
+            .into_iter()
+            .map(|n| self.store.load(n).map_err(|e| (n, e.to_string())))
+            .collect())
+    }
+
+    /// One revision, and what it changed against the one before it (the
+    /// list is empty for the first, or when the one before is gone).
+    pub fn revision(&self, n: u64) -> Result<(Revision, Vec<costos_config::diff::Change>), String> {
+        let r = self.store.load(n).map_err(|e| e.to_string())?;
+        let changes = n
+            .checked_sub(1)
+            .filter(|p| *p > 0)
+            .and_then(|p| self.store.load(p).ok())
+            .map(|prev| diff(&prev.settings, &r.settings))
+            .unwrap_or_default();
+        Ok((r, changes))
+    }
+
+    /// Restoring revision `n`: its settings become the draft, based on
+    /// the newest revision, so the review shows what restoring changes
+    /// (and what needs a restart) before it applies. Replaces a waiting
+    /// draft.
+    pub fn restore_into_draft(&self, n: u64, user: &str) -> Result<(), String> {
+        let old = self.store.load(n).map_err(|e| e.to_string())?;
+        let newest = self.active()?.revision;
+        if n == newest {
+            return Err(format!("revision {n} is the one in use"));
+        }
+        self.save_draft_noted(
+            &old.settings,
+            newest,
+            user,
+            &format!("restore revision {n}"),
+        )
+    }
+}
+
+/// `YYYY-MM-DD HH:MM` in UTC from Unix seconds (the revisions page; the
+/// time zone of the device isn't known here, so UTC, said so on the page).
+#[must_use]
+// The day count of a u64 Unix time is below 2^48, so none of the steps
+// (all on i64) can overflow.
+#[allow(clippy::arithmetic_side_effects)]
+pub fn utc_text(unix: u64) -> String {
+    // Days since 1970-01-01 to a civil date (Howard Hinnant's algorithm).
+    let days = i64::try_from(unix / 86_400).unwrap_or(0);
+    let secs = unix % 86_400;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}-{m:02}-{d:02} {:02}:{:02}",
+        secs / 3600,
+        secs % 3600 / 60
+    )
 }
 
 /// The form's fields from the document.
@@ -535,6 +683,51 @@ mod tests {
                 .to_string()
                 .contains("S2 is given to both")
         );
+    }
+
+    #[test]
+    fn requests_and_dates() {
+        let d = dir("req");
+        let doc = Doc::open(&d, 10).unwrap();
+        assert_eq!(take_acknowledge(&d), None);
+        doc.request_acknowledge("alex").unwrap();
+        assert_eq!(take_acknowledge(&d).as_deref(), Some("alex"));
+        assert_eq!(take_acknowledge(&d), None, "acts once");
+        doc.confirm_clock("alex").unwrap();
+        assert!(d.join(CLOCK_SET_FILE).exists());
+        assert_eq!(utc_text(0), "1970-01-01 00:00");
+        assert_eq!(utc_text(1_796_762_646), "2026-12-08 20:44");
+        assert_eq!(utc_text(951_782_400), "2000-02-29 00:00", "leap day");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Restoring goes through the draft: revision 1's settings, based on
+    /// the newest; the revision in use can't be "restored".
+    #[test]
+    fn restore_via_the_draft() {
+        let d = dir("restore");
+        let doc = Doc::open(&d, 10).unwrap();
+        let store = Store::open(d.join("settings"), 10).unwrap();
+        store
+            .save(&Settings::reference(), 0, "costosd", "first", 1)
+            .unwrap();
+        let mut s = Settings::reference();
+        s.delta_t.on_k = 7.0;
+        store.save(&s, 1, "alex", "warmer", 2).unwrap();
+        let (r, ch) = doc.revision(2).unwrap();
+        assert_eq!((r.note.as_str(), ch.len()), ("warmer", 1));
+        assert_eq!(doc.revisions().unwrap().len(), 2);
+        assert!(
+            doc.restore_into_draft(2, "alex")
+                .unwrap_err()
+                .contains("in use")
+        );
+        doc.restore_into_draft(1, "alex").unwrap();
+        let rv = doc.review().unwrap().unwrap();
+        assert_eq!((rv.based_on, rv.rows.len()), (2, 1));
+        assert_eq!(rv.note, "restore revision 1");
+        assert_eq!(rv.rows[0].to, "5.0");
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

@@ -837,6 +837,21 @@ fn run(o: &Options) -> Result<Ended, String> {
             }
             active = new;
         }
+        // Alarms acknowledged on the web interface (W3): a request file
+        // in the state directory, taken once. Acknowledged before the
+        // step, so this very second runs without the inhibit; the changed
+        // latched state is saved below like any other change.
+        if let Some(who) = costos_web::doc::take_acknowledge(&o.state_dir) {
+            if state.latched().any() {
+                log_notice!(
+                    "alarms: acknowledged by {who} on the web interface: cleared {:?}",
+                    state.latched()
+                );
+                state = state.acknowledge();
+            } else {
+                eprintln!("alarms: {who} acknowledged, but nothing was latched");
+            }
+        }
         let config = &active.config;
         // A tripped HAT (hat.rs) holds the output off: the control asks
         // for 0 % too, so page, metrics and counters match the pump.
@@ -922,6 +937,8 @@ fn run(o: &Options) -> Result<Ended, String> {
                             ))
                             .collect(),
                         probes: backend.probes(),
+                        latched: state.latched().any(),
+                        clock_waiting: clock_gate.holding(),
                     },
                 ),
                 i64::try_from(ts).unwrap_or(i64::MAX),
@@ -1316,6 +1333,50 @@ mod tests {
         assert_eq!(ended, Ended::Restart);
         // It stopped as at any stop: the counters are saved.
         assert!(dir.join("counters.json").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The web interface writes its files under the names costosd looks
+    /// for (two crates, one name each).
+    #[test]
+    fn request_file_names_agree() {
+        assert_eq!(clock::CLOCK_SET_FILE, costos_web::doc::CLOCK_SET_FILE);
+    }
+
+    /// An inhibited pump, released by an acknowledgement from the web
+    /// interface (W3): the request file is taken once, the pump runs, the
+    /// cleared state is saved.
+    #[test]
+    fn web_acknowledgement_releases_the_inhibit() {
+        let dir = std::env::temp_dir().join(format!("costosd-weback-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let alarms = dir.join("alarms.json");
+        let saved = costos_cycle::Latched {
+            alarms: costos_core::monitor::Latched {
+                circulation_failures: 3,
+                no_circulation: true,
+                delta_t_too_high: false,
+                night_circulation: false,
+            },
+            inhibit: true,
+        };
+        persist::save_alarms(&alarms, persist::SavedAlarms::new(saved, 0)).unwrap();
+        std::fs::write(dir.join(costos_web::doc::ACKNOWLEDGE_FILE), "alex\n").unwrap();
+        let o = parse_args(args(&format!(
+            "--state-dir {} --status-every 0 --web 127.0.0.1:0",
+            dir.display()
+        )))
+        .unwrap();
+        run(&o).unwrap();
+        assert!(
+            !dir.join(costos_web::doc::ACKNOWLEDGE_FILE).exists(),
+            "taken"
+        );
+        let c = persist::load(&dir.join("counters.json")).unwrap();
+        assert!(c.starts > 0 && c.heat_wh > 5_000, "released: {c:?}");
+        let kept = persist::load_alarms(&alarms).unwrap();
+        assert!(!kept.latched().inhibit, "the cleared state is saved");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -270,6 +270,11 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/settings/installation/token", post(token_post))
         .route("/settings/sensors", get(sensors_page).post(sensors_post))
+        .route("/settings/alarms", get(alarms_page).post(alarms_post))
+        .route("/settings/clock", get(clock_page).post(clock_post))
+        .route("/settings/revisions", get(revisions_page))
+        .route("/settings/revisions/{n}", get(revision_page))
+        .route("/settings/restore", post(restore_post))
         .route("/settings/review", get(review_page))
         .route("/settings/apply", post(apply_post))
         .route("/settings/discard", post(discard_post))
@@ -777,6 +782,235 @@ async fn sensors_post(
             Redirect::to("/settings/review").into_response()
         }
         Some(Err(e)) => sensors_view(doc, &latest, &s, Some(f), Some((false, e))).await,
+        None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// The latest snapshot, if a control second has come.
+fn latest_snapshot(latest: &watch::Receiver<Latest>) -> Option<Arc<Snapshot>> {
+    latest.borrow().clone()
+}
+
+async fn alarms_page(
+    State(auth): State<Arc<Auth>>,
+    State(latest): State<watch::Receiver<Latest>>,
+    headers: HeaderMap,
+) -> Response {
+    let Some((_, s)) = current(&auth, &headers) else {
+        return to_login("/settings/alarms");
+    };
+    let snap = latest_snapshot(&latest);
+    let who = page::Who {
+        user: &s.user,
+        csrf: &s.csrf,
+    };
+    Html(page::alarms(who, snap.as_deref(), None).into_string()).into_response()
+}
+
+async fn alarms_post(
+    State(auth): State<Arc<Auth>>,
+    State(doc): State<Arc<doc::Doc>>,
+    State(latest): State<watch::Receiver<Latest>>,
+    headers: HeaderMap,
+    Form(f): Form<CsrfForm>,
+) -> Response {
+    let s = match check_post(&auth, &headers, &f.csrf) {
+        Ok((_, s)) => s,
+        Err(r) => return r,
+    };
+    let d = Arc::clone(&doc);
+    let user = s.user.clone();
+    let msg = match blocking(move || d.request_acknowledge(&user)).await {
+        Some(Ok(())) => {
+            eprintln!("web: {} acknowledged the alarms", s.user);
+            (
+                true,
+                "Acknowledged: CoSTOS clears them at its next control second.".to_owned(),
+            )
+        }
+        Some(Err(e)) => (false, e),
+        None => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    let snap = latest_snapshot(&latest);
+    let who = page::Who {
+        user: &s.user,
+        csrf: &s.csrf,
+    };
+    Html(page::alarms(who, snap.as_deref(), Some((msg.0, &msg.1))).into_string()).into_response()
+}
+
+async fn clock_page(
+    State(auth): State<Arc<Auth>>,
+    State(latest): State<watch::Receiver<Latest>>,
+    headers: HeaderMap,
+) -> Response {
+    let Some((_, s)) = current(&auth, &headers) else {
+        return to_login("/settings/clock");
+    };
+    let snap = latest_snapshot(&latest);
+    let who = page::Who {
+        user: &s.user,
+        csrf: &s.csrf,
+    };
+    Html(page::clock(who, snap.as_deref(), None).into_string()).into_response()
+}
+
+async fn clock_post(
+    State(auth): State<Arc<Auth>>,
+    State(doc): State<Arc<doc::Doc>>,
+    State(latest): State<watch::Receiver<Latest>>,
+    headers: HeaderMap,
+    Form(f): Form<CsrfForm>,
+) -> Response {
+    let s = match check_post(&auth, &headers, &f.csrf) {
+        Ok((_, s)) => s,
+        Err(r) => return r,
+    };
+    let d = Arc::clone(&doc);
+    let user = s.user.clone();
+    let msg = match blocking(move || d.confirm_clock(&user)).await {
+        Some(Ok(())) => {
+            eprintln!("web: {} confirmed the clock", s.user);
+            (
+                true,
+                "Confirmed: the held samples move to real time and are sent within a few seconds."
+                    .to_owned(),
+            )
+        }
+        Some(Err(e)) => (false, e),
+        None => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    let snap = latest_snapshot(&latest);
+    let who = page::Who {
+        user: &s.user,
+        csrf: &s.csrf,
+    };
+    Html(page::clock(who, snap.as_deref(), Some((msg.0, &msg.1))).into_string()).into_response()
+}
+
+/// A revision as a row of the list.
+fn revision_row(r: &costos_config::store::Revision, active: u64) -> page::RevisionRow {
+    page::RevisionRow {
+        n: r.revision,
+        when: doc::utc_text(r.saved_at),
+        author: r.author.clone(),
+        note: r.note.clone(),
+        active: r.revision == active,
+        error: None,
+    }
+}
+
+/// The revisions page for a session, with a message.
+async fn revisions_view(doc: Arc<doc::Doc>, s: &Session, msg: Option<(bool, String)>) -> Response {
+    let r = blocking(move || -> Result<(Vec<page::RevisionRow>, bool), String> {
+        let active = doc.active()?.revision;
+        let rows = doc
+            .revisions()?
+            .into_iter()
+            .map(|r| match r {
+                Ok(r) => revision_row(&r, active),
+                Err((n, e)) => page::RevisionRow {
+                    n,
+                    when: String::new(),
+                    author: String::new(),
+                    note: String::new(),
+                    active: false,
+                    error: Some(e),
+                },
+            })
+            .collect();
+        Ok((rows, doc.draft().is_some()))
+    })
+    .await;
+    let who = page::Who {
+        user: &s.user,
+        csrf: &s.csrf,
+    };
+    match r {
+        Some(Ok((rows, draft))) => Html(
+            page::revisions(
+                who,
+                &rows,
+                draft,
+                msg.as_ref().map(|(ok, m)| (*ok, m.as_str())),
+            )
+            .into_string(),
+        )
+        .into_response(),
+        Some(Err(e)) => (StatusCode::SERVICE_UNAVAILABLE, e).into_response(),
+        None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+async fn revisions_page(
+    State(auth): State<Arc<Auth>>,
+    State(doc): State<Arc<doc::Doc>>,
+    headers: HeaderMap,
+) -> Response {
+    match current(&auth, &headers) {
+        Some((_, s)) => revisions_view(doc, &s, None).await,
+        None => to_login("/settings/revisions"),
+    }
+}
+
+async fn revision_page(
+    State(auth): State<Arc<Auth>>,
+    State(doc): State<Arc<doc::Doc>>,
+    Path(n): Path<u64>,
+    headers: HeaderMap,
+) -> Response {
+    let Some((_, s)) = current(&auth, &headers) else {
+        return to_login(&format!("/settings/revisions/{n}"));
+    };
+    let r = blocking(move || -> Result<_, String> {
+        let active = doc.active()?.revision;
+        let (r, changes) = doc.revision(n)?;
+        Ok((revision_row(&r, active), changes))
+    })
+    .await;
+    let who = page::Who {
+        user: &s.user,
+        csrf: &s.csrf,
+    };
+    match r {
+        Some(Ok((row, changes))) => {
+            let ch: Vec<(String, String, String)> = changes
+                .into_iter()
+                .map(|c| (c.field, c.from, c.to))
+                .collect();
+            Html(page::revision(who, &row, &ch).into_string()).into_response()
+        }
+        Some(Err(e)) => (StatusCode::NOT_FOUND, e).into_response(),
+        None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct RestoreForm {
+    #[serde(default)]
+    csrf: String,
+    n: u64,
+}
+
+async fn restore_post(
+    State(auth): State<Arc<Auth>>,
+    State(doc): State<Arc<doc::Doc>>,
+    headers: HeaderMap,
+    Form(f): Form<RestoreForm>,
+) -> Response {
+    let s = match check_post(&auth, &headers, &f.csrf) {
+        Ok((_, s)) => s,
+        Err(r) => return r,
+    };
+    let d = Arc::clone(&doc);
+    let user = s.user.clone();
+    let n = f.n;
+    match blocking(move || d.restore_into_draft(n, &user)).await {
+        Some(Ok(())) => {
+            eprintln!("web: {} made revision {n} the draft (restore)", s.user);
+            Redirect::to("/settings/review").into_response()
+        }
+        Some(Err(e)) => revisions_view(doc, &s, Some((false, e))).await,
         None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
@@ -1533,6 +1767,107 @@ mod tests {
         let r = send(app.clone(), "GET", "/settings/review", Some(&cookie), None).await;
         assert!(r.3.contains("28-0000071a00ff.slot") && r.3.contains(">restart<"));
         assert!(r.3.contains("0.2"), "the offset as written");
+    }
+
+    /// W3 over HTTP: acknowledging leaves the request for costosd (only
+    /// offered when something is latched); confirming the clock leaves
+    /// clock-set (only offered while samples wait); the revisions list
+    /// with "in use", a revision's changes, and restore into the draft
+    /// with its note filled in on the review.
+    #[tokio::test]
+    async fn alarms_clock_and_revisions() {
+        let (tx, rx) = watch::channel::<Latest>(None);
+        let st = state(rx, 3);
+        let app = router(st.clone());
+        let (cookie, csrf) = logged_in(&st, &app).await;
+        let dir = st.doc.state_dir().to_owned();
+
+        // Nothing latched: no button.
+        tx.send_replace(Some(Arc::new(Snapshot::example())));
+        let r = send(app.clone(), "GET", "/settings/alarms", Some(&cookie), None).await;
+        assert!(r.3.contains("No alarm is active") && !r.3.contains(">Acknowledge<"));
+        let mut snap = Snapshot::example();
+        snap.alarms = vec!["no circulation".into()];
+        snap.inhibit = true;
+        snap.latched = true;
+        snap.clock_waiting = true;
+        tx.send_replace(Some(Arc::new(snap)));
+        assert!(
+            get_text(app.clone(), "/")
+                .await
+                .1
+                .contains(r#"href="/settings/alarms""#),
+            "the overview links it"
+        );
+        let r = send(app.clone(), "GET", "/settings/alarms", Some(&cookie), None).await;
+        assert!(r.3.contains(">Acknowledge<") && r.3.contains("no circulation"));
+        let r = send(
+            app.clone(),
+            "POST",
+            "/settings/alarms",
+            Some(&cookie),
+            Some("csrf=wrong"),
+        )
+        .await;
+        assert_eq!(r.0, StatusCode::FORBIDDEN);
+        let r = send(
+            app.clone(),
+            "POST",
+            "/settings/alarms",
+            Some(&cookie),
+            Some(&format!("csrf={csrf}")),
+        )
+        .await;
+        assert!(r.3.contains("Acknowledged"));
+        assert_eq!(doc::take_acknowledge(&dir).as_deref(), Some("alex"));
+
+        let r = send(app.clone(), "GET", "/settings/clock", Some(&cookie), None).await;
+        assert!(r.3.contains("The clock is correct now") && r.3.contains("browser-time"));
+        let r = send(
+            app.clone(),
+            "POST",
+            "/settings/clock",
+            Some(&cookie),
+            Some(&format!("csrf={csrf}")),
+        )
+        .await;
+        assert!(r.3.contains("Confirmed"));
+        assert!(dir.join(doc::CLOCK_SET_FILE).exists());
+
+        // Revision 2 (a change), then restore 1.
+        let (mut s, base) = st.doc.editing().unwrap();
+        s.delta_t.on_k = 7.0;
+        st.doc.save_draft(&s, base, "alex").unwrap();
+        st.doc.apply("alex", "warmer").unwrap();
+        let r = send(
+            app.clone(),
+            "GET",
+            "/settings/revisions",
+            Some(&cookie),
+            None,
+        )
+        .await;
+        assert!(r.3.contains("warmer") && r.3.contains(">in use<") && r.3.contains(">restore<"));
+        let r = send(
+            app.clone(),
+            "GET",
+            "/settings/revisions/2",
+            Some(&cookie),
+            None,
+        )
+        .await;
+        assert!(r.3.contains("delta_t.on_k"), "{}", r.3);
+        let r = send(
+            app.clone(),
+            "POST",
+            "/settings/restore",
+            Some(&cookie),
+            Some(&format!("csrf={csrf}&n=1")),
+        )
+        .await;
+        assert_eq!(r.1, "/settings/review");
+        let r = send(app.clone(), "GET", "/settings/review", Some(&cookie), None).await;
+        assert!(r.3.contains(r#"value="restore revision 1""#) && r.3.contains("delta_t.on_k"));
     }
 
     /// The whole login flow over HTTP: setup with the code, the cookie,
