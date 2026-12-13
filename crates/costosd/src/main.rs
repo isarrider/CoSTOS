@@ -56,6 +56,7 @@ mod draw;
 mod guard;
 mod hat;
 mod host;
+mod install;
 mod metrics;
 mod notify;
 mod persist;
@@ -102,28 +103,15 @@ struct Options {
     author: Option<String>,
     /// `--note` for them.
     note: Option<String>,
-    /// VictoriaMetrics base URL, token and queue size.
-    metrics: Option<String>,
-    metrics_token: Option<String>,
-    /// Hours the waiting metric samples stay uncompressed.
-    metrics_raw_hours: u32,
-    /// MB the waiting metric samples may take in all.
-    metrics_buffer_mb: u32,
-    /// Hold metric samples until the clock is synced (`--no-clock-wait`).
-    clock_wait: bool,
-    /// Web interface address (`--web`).
-    web: Option<std::net::SocketAddr>,
+    /// The installation options given on the command line (web, history,
+    /// metrics, PWM, 1-Wire map). Each overrides its field of the
+    /// settings' `installation` section until W4 removes them
+    /// (`install.rs`).
+    flags: install::Flags,
     /// Clear the saved latched alarms and the inhibit at the start.
     acknowledge: bool,
-    /// Days of per-second history kept in memory for the web interface
-    /// (`--history`; 0 = none).
-    history_days: u32,
     /// The HAT backend (`--hat`, `--hat-sim`); `None` = no HAT.
     hat: Option<hat::HatKind>,
-    /// The 1-Wire map from the command line (else `hat.json`).
-    onewire: Option<String>,
-    /// PWM frequency, Hz.
-    pwm_hz: u32,
     /// Run the watchdog self-test at the start (`--no-watchdog-test`).
     watchdog_test: bool,
 }
@@ -144,11 +132,11 @@ HAT (CoSTOS's own sensors and pump output, ARCHITECTURE 10.1 M4):
                        pump NOT driven (before the changeover)
   --hat-sim            the same with a simulated HAT (any machine)
   --onewire MAP        which 1-Wire sensor is which, e.g.
-                       S2=28-0123456789ab,S3=28-...; default: hat.json in
-                       the state directory. S2 is required
-                       (costos-bringup onewire lists the sensors)
-  --pwm-hz N           pump PWM frequency, 100-4000 Hz (default 500; higher
-                       is not better: keep 500, or 1000 if the pump asks for it)
+                       S2=28-0123456789ab,S3=28-... (default: the probes
+                       assigned in the settings, web: Settings -> Sensors;
+                       without S2 the pump stays off until one is)
+  --pwm-hz N           pump PWM frequency, 100-4000 Hz (default: the
+                       settings, 500; higher is not better)
   --no-watchdog-test   skip the watchdog self-test at the start (10-20 s)
                        and the nightly one
 
@@ -167,17 +155,22 @@ shadow mode (the BX Plus controls, CoSTOS only decides):
   Local time of day for the anti-seize window comes from the TZ
   environment variable (e.g. TZ=Europe/Berlin), else the system zone.
 
-metrics (ARCHITECTURE 6.5):
+installation options: each overrides its field of the settings'
+installation section (web: Settings -> Installation), which is where
+they belong; they remain until W4 for bring-up and old scripts. A new
+revision that changes one of these fields makes costosd restart itself
+(exit 75; Docker's --restart unless-stopped starts it again).
   --metrics URL        push every second to VictoriaMetrics, e.g.
                        http://localhost:8428 (series costos_*)
-  --metrics-token T    sent as Authorization: Bearer T
+  --metrics-token T    sent as Authorization: Bearer T (default: the file
+                       metrics-token in the state directory)
   --web ADDR           serve the web interface, e.g. 0.0.0.0:8080
-                       (read-only overview for now, ARCHITECTURE 7)
+                       (default: the settings, 0.0.0.0:8080)
   --history DAYS       per-second history kept in memory (packed) for the
                        web interface and /api/history, independent of
                        VictoriaMetrics; about 0.05 MB a day in shadow mode,
-                       0.35 MB with the HAT; lost on restart
-                       (default 7, 0 = off, at most 31)
+                       0.35 MB with the HAT; saved at a clean stop
+                       (default: the settings, 7; 0 = off, at most 31)
   --no-clock-wait      send metrics at once after a boot, even before NTP
                        has set the clock (default: hold them until the
                        kernel reports the clock synchronized, as chrony
@@ -237,17 +230,9 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String>
         settings_cmd: None,
         author: None,
         note: None,
-        metrics: None,
-        metrics_token: None,
-        metrics_raw_hours: 1,
-        metrics_buffer_mb: 512,
-        clock_wait: true,
-        web: None,
+        flags: install::Flags::default(),
         acknowledge: false,
-        history_days: 7,
         hat: None,
-        onewire: None,
-        pwm_hz: costos_hal::pump::DEFAULT_FREQ_HZ,
         watchdog_test: true,
     };
     let mut it = args.into_iter();
@@ -256,15 +241,16 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String>
         match a.as_str() {
             "--state-dir" => o.state_dir = PathBuf::from(value("--state-dir")?),
             "--sim" => {}
-            "--no-clock-wait" => o.clock_wait = false,
+            "--no-clock-wait" => o.flags.clock_wait = Some(false),
             "--hat" => o.hat = Some(hat::HatKind::Real),
             "--hat-sim" => o.hat = Some(hat::HatKind::Sim),
-            "--onewire" => o.onewire = Some(value("--onewire")?),
+            "--onewire" => o.flags.onewire = Some(value("--onewire")?),
             "--no-watchdog-test" => o.watchdog_test = false,
             "--pwm-hz" => {
                 let v = value("--pwm-hz")?;
-                o.pwm_hz = v.parse().map_err(|e| format!("--pwm-hz {v}: {e}"))?;
-                if !costos_hal::pump::FREQ_RANGE_HZ.contains(&o.pwm_hz) {
+                let hz = v.parse().map_err(|e| format!("--pwm-hz {v}: {e}"))?;
+                o.flags.pwm_hz = Some(hz);
+                if !costos_hal::pump::FREQ_RANGE_HZ.contains(&hz) {
                     return Err(format!("--pwm-hz {v}: 100-4000 (the pumps' range)"));
                 }
             }
@@ -316,7 +302,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String>
             }
             "--web" => {
                 let v = value("--web")?;
-                o.web = Some(
+                o.flags.web = Some(
                     v.parse()
                         .map_err(|e| format!("--web {v}: {e} (e.g. 0.0.0.0:8080)"))?,
                 );
@@ -329,26 +315,29 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String>
                 if d > 31 {
                     return Err(format!("--history {d}: at most 31 days"));
                 }
-                o.history_days = d;
+                o.flags.history_days = Some(d);
             }
             "--metrics" => {
                 let v = value("--metrics")?;
                 if !v.starts_with("http://") {
                     return Err(format!("--metrics {v}: expected http://HOST:PORT"));
                 }
-                o.metrics = Some(v);
+                o.flags.metrics = Some(v);
             }
-            "--metrics-token" => o.metrics_token = Some(value("--metrics-token")?),
+            "--metrics-token" => o.flags.metrics_token = Some(value("--metrics-token")?),
             "--metrics-raw-hours" => {
-                o.metrics_raw_hours = value("--metrics-raw-hours")?
-                    .parse()
-                    .map_err(|e| format!("--metrics-raw-hours: {e}"))?;
+                o.flags.raw_hours = Some(
+                    value("--metrics-raw-hours")?
+                        .parse()
+                        .map_err(|e| format!("--metrics-raw-hours: {e}"))?,
+                );
             }
             "--metrics-buffer-mb" => {
-                o.metrics_buffer_mb = value("--metrics-buffer-mb")?
+                let mb = value("--metrics-buffer-mb")?
                     .parse()
                     .map_err(|e| format!("--metrics-buffer-mb: {e}"))?;
-                if o.metrics_buffer_mb == 0 {
+                o.flags.buffer_mb = Some(mb);
+                if mb == 0 {
                     return Err("--metrics-buffer-mb: at least 1".into());
                 }
             }
@@ -472,10 +461,28 @@ fn reason(out: &costos_cycle::CycleOutput) -> String {
     )
 }
 
-fn run(o: &Options) -> Result<(), String> {
+/// How `run` ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ended {
+    /// Stopped (signal, `--seconds`, the simulated days) or a command
+    /// finished: exit 0.
+    Done,
+    /// A new settings revision changes what is read only at the start:
+    /// exit [`RESTART_EXIT`] so the restart policy starts it again.
+    Restart,
+}
+
+/// Exit code of a restart for new installation settings (`EX_TEMPFAIL`
+/// of sysexits.h: "try again"). Any exit restarts costosd under Docker's
+/// `--restart unless-stopped` and systemd's `Restart=always`; the code
+/// tells it apart from a crash (1) and the stall guard (70) in the logs.
+const RESTART_EXIT: u8 = 75;
+
+fn run(o: &Options) -> Result<Ended, String> {
     if let Some(cmd) = &o.settings_cmd {
         let author = o.author.clone().unwrap_or_else(settings::default_author);
-        return settings::command(&o.state_dir, cmd, &author, o.note.as_deref(), unix_now());
+        return settings::command(&o.state_dir, cmd, &author, o.note.as_deref(), unix_now())
+            .map(|()| Ended::Done);
     }
     std::fs::create_dir_all(&o.state_dir).map_err(|e| format!("{}: {e}", o.state_dir.display()))?;
     let store = settings::open(&o.state_dir)?;
@@ -483,6 +490,11 @@ fn run(o: &Options) -> Result<(), String> {
     // A newer revision (a settings command, later the web interface) is
     // used from the next control second on, without a restart.
     let mut live = settings::Live::new(store, &active);
+    // Addresses, recording, PWM and the 1-Wire map: the settings'
+    // installation section, overridden by any option given (install.rs).
+    // Read once here; a revision that changes them restarts costosd (in
+    // the loop below).
+    let inst = install::resolve(&o.flags, &active.settings.installation, &o.state_dir)?;
     // Shadow mode counts what CoSTOS *would* have done with the BX's
     // readings (its own pump decision, no real flow behind it): kept in a
     // file of its own, so it never mixes with the real counters later.
@@ -557,7 +569,7 @@ fn run(o: &Options) -> Result<(), String> {
     let mut backend: Box<dyn Backend> = match (o.hat, vbus) {
         (Some(kind), reference) => {
             let onewire = match kind {
-                hat::HatKind::Real => hat::load_map(&o.state_dir, o.onewire.as_deref())?,
+                hat::HatKind::Real => hat::onewire_map(inst.onewire_cli.as_deref(), &inst.onewire)?,
                 hat::HatKind::Sim => std::collections::BTreeMap::new(),
             };
             let drive = reference.is_none();
@@ -565,7 +577,7 @@ fn run(o: &Options) -> Result<(), String> {
                 &hat::HatOptions {
                     kind,
                     onewire,
-                    pwm_hz: o.pwm_hz,
+                    pwm_hz: inst.pwm_hz,
                     drive,
                     watchdog_test: o.watchdog_test,
                 },
@@ -604,13 +616,13 @@ fn run(o: &Options) -> Result<(), String> {
     // Held samples (clock.rs) count from this boot; saved ones are valid
     // again only within it.
     let boot_id = clock::boot_id();
-    let buffer_cfg = buffer::BufferConfig::new(o.metrics_raw_hours, o.metrics_buffer_mb);
-    let metrics = o.metrics.as_ref().map(|url| {
+    let buffer_cfg = buffer::BufferConfig::new(inst.raw_hours, inst.buffer_mb);
+    let metrics = inst.metrics.as_ref().map(|url| {
         eprintln!(
             "metrics: {url} (waiting samples: uncompressed {} h, then zstd blocks; at most {} MB)",
-            o.metrics_raw_hours, o.metrics_buffer_mb
+            inst.raw_hours, inst.buffer_mb
         );
-        let m = metrics::Metrics::start(url, o.metrics_token.clone(), buffer_cfg);
+        let m = metrics::Metrics::start(url, inst.token.clone(), buffer_cfg);
         // What the last run couldn't send goes first.
         match buffer::load(&queue_path, boot_id.as_deref()) {
             Ok((saved, lost)) => {
@@ -644,7 +656,7 @@ fn run(o: &Options) -> Result<(), String> {
     let (mut clock_gate, clock_how) = clock::ClockGate::new(
         clock::kernel,
         Some(o.state_dir.join(clock::CLOCK_SET_FILE)),
-        o.clock_wait && real_time && metrics.is_some(),
+        inst.clock_wait && real_time && metrics.is_some(),
     );
     if let Some(m) = &metrics {
         if clock_gate.holding() {
@@ -661,14 +673,14 @@ fn run(o: &Options) -> Result<(), String> {
     // clock:`. With --metrics it also says what that means for them.
     if real_time {
         let held = if metrics.is_none() {
-            " (no --metrics: nothing to hold)"
+            " (no metrics: nothing to hold)"
         } else {
             match clock_how {
                 clock::Wait::Holding => {
                     ": holding the metric samples (stamped from the boot) until NTP has set it, then shifting them to real time"
                 }
                 clock::Wait::Synced => ": metrics go out at once",
-                clock::Wait::NotWaiting => ": metrics go out at once (--no-clock-wait)",
+                clock::Wait::NotWaiting => ": metrics go out at once (clock wait off)",
             }
         };
         match clock::kernel() {
@@ -680,7 +692,7 @@ fn run(o: &Options) -> Result<(), String> {
             clock::Sync::Unsynced => eprintln!("clock: the kernel reports it unsynchronized{held}"),
             clock::Sync::Unknown => log_warn!(
                 "clock: can't read the kernel's status (adjtimex){}",
-                if metrics.is_some() && o.clock_wait {
+                if metrics.is_some() && inst.clock_wait {
                     ": metrics go out at once, unchecked"
                 } else {
                     ""
@@ -692,7 +704,7 @@ fn run(o: &Options) -> Result<(), String> {
     // Docker creates this file in every container: the clock hint in the
     // web interface then names the directory on the host too.
     let in_docker = std::path::Path::new("/.dockerenv").exists();
-    let web = match o.web {
+    let web = match inst.web {
         Some(addr) => {
             // Users and sessions (costos_web::auth): `users.json` in the
             // state directory. Without users, a one-time setup code is
@@ -711,26 +723,26 @@ fn run(o: &Options) -> Result<(), String> {
             }
             let w = costos_web::Web::start(
                 addr,
-                u64::from(o.history_days).saturating_mul(86_400),
+                u64::from(inst.history_days).saturating_mul(86_400),
                 std::sync::Arc::new(auth),
             )
-            .map_err(|e| format!("--web {addr}: {e}"))?;
-            if o.history_days > 0 {
+            .map_err(|e| format!("web {addr}: {e}"))?;
+            if inst.history_days > 0 {
                 // Measured (ARCHITECTURE 7.1): ≈ 0.6 B/s on vbus2influx
                 // data, ≈ 3.2 B/s with HAT-like noise on S1-S8; with all
                 // ten sensors noisy (the HAT's S1-S10) about 4 B/s,
                 // 0.35 MB a day (estimate: two more noisy columns).
                 eprintln!(
                     "history: {} days in memory, packed (about {:.1}-{:.1} MB when full)",
-                    o.history_days,
-                    f64::from(o.history_days) * 0.05,
-                    f64::from(o.history_days) * 0.35
+                    inst.history_days,
+                    f64::from(inst.history_days) * 0.05,
+                    f64::from(inst.history_days) * 0.35
                 );
             }
             // The history saved at the last clean stop. The file is removed
             // once read: after a crash or a power cut (nothing saved) the
             // history must start empty, not with an older one again.
-            if o.history_days > 0 {
+            if inst.history_days > 0 {
                 match std::fs::read(&history_path) {
                     Ok(bytes) => {
                         match w.restore_history(&bytes) {
@@ -780,6 +792,8 @@ fn run(o: &Options) -> Result<(), String> {
         Some(guard::Guard::start())
     };
     let started = std::time::Instant::now();
+    // Set when a new revision needs a restart (below).
+    let mut restart_requested = false;
     for i in 0..total {
         if stop.load(Ordering::Relaxed) {
             if let Some(g) = &guard {
@@ -795,6 +809,26 @@ fn run(o: &Options) -> Result<(), String> {
         // A new settings revision takes effect at this cycle boundary,
         // never within a cycle.
         if let Some(new) = live.poll(&active) {
+            // Control settings and the probes' offsets apply from this
+            // second on. What is read only at the start (addresses,
+            // buffers, PWM, the 1-Wire map) needs a restart, which
+            // costosd does itself: it finishes this second, saves
+            // counters, alarms, history and metrics as at any stop, and
+            // exits with RESTART_EXIT; Docker's --restart unless-stopped
+            // or systemd's Restart=always start it again with the new
+            // values (install.rs).
+            let restart =
+                costos_config::installation::restart_changes(&active.settings, &new.settings);
+            if !restart.is_empty() && !restart_requested {
+                let what: Vec<String> = restart.iter().map(ToString::to_string).collect();
+                log_notice!(
+                    "settings: revision {} changes what applies only at a start ({}): restarting",
+                    new.revision,
+                    what.join(", ")
+                );
+                restart_requested = true;
+                stop.store(true, Ordering::Relaxed);
+            }
             active = new;
         }
         let config = &active.config;
@@ -806,8 +840,10 @@ fn run(o: &Options) -> Result<(), String> {
         backend.apply(out.duty);
 
         let tod = tick.time_of_day.get();
+        // S6..S10 with their probes' offsets (S2..S5 get theirs in the
+        // control); used for the draws, the web page and the metrics.
+        let extra_now = install::extra_with_offsets(backend.extra(), &active.settings.installation);
         // Hot-water draws from S9/S10 (extra slots 3 and 4), measured only.
-        let extra_now = backend.extra();
         let valid = |r: Option<costos_core::Reading>| r.and_then(Result::ok).map(|c| c.get());
         if let Some(d) = draws.observe(
             tod,
@@ -863,9 +899,9 @@ fn run(o: &Options) -> Result<(), String> {
                         settings: &active.label,
                         metrics: metrics.as_ref().map(metrics::Metrics::status),
                         shadow: comparison.as_ref().map(|c| (backend.reference(), &c.day)),
-                        extra: backend.extra(),
+                        extra: extra_now,
                         store_kwh: derived::store(&out, &active.settings.store).map(|(_, k)| k),
-                        upper_coil_dt: derived::upper_coil_delta_t(&backend.extra()),
+                        upper_coil_dt: derived::upper_coil_delta_t(&extra_now),
                         hot_water: draws.today().map(|(n, min)| (draws.active(), n, min)),
                         // The hardware's first (watchdog: the pump's only
                         // hardware stop), then clock and metrics.
@@ -920,7 +956,7 @@ fn run(o: &Options) -> Result<(), String> {
             } else {
                 [0; EXTRA]
             };
-            let readings = backend.extra();
+            let readings = extra_now;
             let extra: [(Option<Reading>, u8); EXTRA] = std::array::from_fn(|i| {
                 (
                     readings.get(i).copied().flatten(),
@@ -936,7 +972,7 @@ fn run(o: &Options) -> Result<(), String> {
                     let mut d = derived::series(
                         &out,
                         &active.settings.store,
-                        &backend.extra(),
+                        &extra_now,
                         config,
                         active.revision,
                     );
@@ -1101,13 +1137,18 @@ fn run(o: &Options) -> Result<(), String> {
         c.pump_seconds / 3600,
         backend.status()
     );
-    Ok(())
+    if restart_requested {
+        eprintln!("restart: exiting with {RESTART_EXIT}; the restart policy starts costosd again");
+        return Ok(Ended::Restart);
+    }
+    Ok(Ended::Done)
 }
 
 fn main() -> ExitCode {
     match parse_args(std::env::args().skip(1)) {
         Ok(o) => match run(&o) {
-            Ok(()) => ExitCode::SUCCESS,
+            Ok(Ended::Done) => ExitCode::SUCCESS,
+            Ok(Ended::Restart) => ExitCode::from(RESTART_EXIT),
             Err(e) => {
                 log_err!("costosd: {e}");
                 ExitCode::FAILURE
@@ -1148,7 +1189,7 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(o.hat, Some(hat::HatKind::Real));
-        assert_eq!(o.pwm_hz, 250);
+        assert_eq!(o.flags.pwm_hz, Some(250));
         assert!(o.watchdog_test);
         let o = parse_args(args("--state-dir x --hat-sim --no-watchdog-test")).unwrap();
         assert_eq!(o.hat, Some(hat::HatKind::Sim));
@@ -1156,17 +1197,23 @@ mod tests {
         assert!(parse_args(args("--state-dir x --hat --pwm-hz 50")).is_err());
         assert!(parse_args(args("--state-dir x --hat --pwm-hz 4001")).is_err());
         assert!(parse_args(args("--state-dir x --hat --pwm-hz 4000")).is_ok());
-        assert!(parse_args(args("--state-dir x")).unwrap().clock_wait);
-        assert!(
-            !parse_args(args("--state-dir x --no-clock-wait"))
+        // Not given: None, so the settings' value applies (install.rs).
+        assert_eq!(
+            parse_args(args("--state-dir x")).unwrap().flags,
+            install::Flags::default()
+        );
+        assert_eq!(
+            parse_args(args("--state-dir x --no-clock-wait"))
                 .unwrap()
-                .clock_wait
+                .flags
+                .clock_wait,
+            Some(false)
         );
         let o = parse_args(args(
             "--state-dir x --metrics-raw-hours 2 --metrics-buffer-mb 64",
         ))
         .unwrap();
-        assert_eq!((o.metrics_raw_hours, o.metrics_buffer_mb), (2, 64));
+        assert_eq!((o.flags.raw_hours, o.flags.buffer_mb), (Some(2), Some(64)));
         assert!(parse_args(args("--state-dir x --metrics-buffer-mb 0")).is_err());
         assert!(parse_args(args("--state-dir x --shadow https://x/")).is_err());
         assert!(parse_args(args("--state-dir x --shadow 192.168.1.20")).is_err());
@@ -1177,12 +1224,12 @@ mod tests {
                 .acknowledge
         );
         assert!(!parse_args(args("--state-dir x")).unwrap().acknowledge);
-        assert_eq!(parse_args(args("--state-dir x")).unwrap().history_days, 7);
         assert_eq!(
             parse_args(args("--state-dir x --history 31"))
                 .unwrap()
+                .flags
                 .history_days,
-            31
+            Some(31)
         );
         assert!(parse_args(args("--state-dir x --history 32")).is_err());
         assert!(parse_args(args("--state-dir x --history 1.5")).is_err());
@@ -1200,6 +1247,10 @@ mod tests {
             dir.display().to_string(),
             "--status-every".into(),
             "0".into(),
+            // The settings turn the web interface on at :8080; the tests
+            // run in parallel in one process, so each takes a free port.
+            "--web".into(),
+            "127.0.0.1:0".into(),
         ])
         .unwrap();
         run(&o).unwrap();
@@ -1220,6 +1271,47 @@ mod tests {
     /// gives no single start and the file keeps the alarm; only
     /// `--acknowledge-alarms` releases the pump, and then the day runs as
     /// normal and the file is cleared.
+    /// A revision that changes what is read only at the start makes the
+    /// running daemon stop cleanly and ask for a restart; one that only
+    /// changes control settings doesn't (ARCHITECTURE 10.2 W2).
+    #[test]
+    fn new_installation_settings_restart_the_daemon() {
+        let dir = std::env::temp_dir().join(format!("costosd-restart-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Long enough to still be running when the revisions come: 60
+        // simulated days as fast as possible.
+        let o = parse_args(args(&format!(
+            "--state-dir {} --status-every 0 --web 127.0.0.1:0 --days 60",
+            dir.display()
+        )))
+        .unwrap();
+        let daemon = std::thread::spawn(move || run(&o));
+        // The first start saves revision 1; wait for it.
+        let store = settings::open(&dir).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while store.newest().unwrap_or(0) < 1 {
+            assert!(std::time::Instant::now() < deadline, "no first revision");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let first = store.load(1).unwrap().settings;
+        // A control change: applied live, no restart.
+        let mut live = first.clone();
+        live.delta_t.on_k = 6.0;
+        store.save(&live, 1, "test", "live", 0).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!daemon.is_finished(), "a control change must not stop it");
+        // The PWM frequency: read at the start, so a restart.
+        let mut restart = live.clone();
+        restart.installation.pwm_hz = 1000;
+        store.save(&restart, 2, "test", "pwm", 0).unwrap();
+        let ended = daemon.join().unwrap().unwrap();
+        assert_eq!(ended, Ended::Restart);
+        // It stopped as at any stop: the counters are saved.
+        assert!(dir.join("counters.json").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn latched_alarms_survive_a_restart() {
         let dir = std::env::temp_dir().join(format!("costosd-latched-{}", std::process::id()));
@@ -1236,7 +1328,7 @@ mod tests {
         };
         persist::save_alarms(&alarms, persist::SavedAlarms::new(saved, 0)).unwrap();
         let mut o = parse_args(args(&format!(
-            "--state-dir {} --status-every 0",
+            "--state-dir {} --status-every 0 --web 127.0.0.1:0",
             dir.display()
         )))
         .unwrap();

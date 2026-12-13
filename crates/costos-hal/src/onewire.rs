@@ -296,8 +296,9 @@ fn round(
     s.bulk = Some(bulk);
 }
 
-/// Parses a sensor map such as `S2=28-0123456789ab,S4=28-…` (the form of
-/// the `hat.json` file and the `--onewire` option).
+/// Parses a sensor map such as `S2=28-0123456789ab,S4=28-…`, the form of
+/// the `--onewire` option (the settings hold the same map as probes keyed
+/// by ROM ID).
 pub fn parse_map(text: &str) -> Result<BTreeMap<Slot, String>, String> {
     let mut map = BTreeMap::new();
     for part in text.split(',').map(str::trim).filter(|p| !p.is_empty()) {

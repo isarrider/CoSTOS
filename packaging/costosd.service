@@ -32,7 +32,7 @@ WatchdogSec=30
 # The settings: mode (--hat, --shadow URL), metrics, web, TZ.
 EnvironmentFile=-/etc/default/costosd
 ExecStart=/usr/local/bin/costosd --state-dir /var/lib/costos $COSTOSD_ARGS
-# /var/lib/costos: counters, alarms, settings, hat.json.
+# /var/lib/costos: counters, alarms, settings (with the 1-Wire map), users.
 StateDirectory=costos
 StateDirectoryMode=0750
 Restart=always

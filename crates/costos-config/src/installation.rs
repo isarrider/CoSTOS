@@ -35,7 +35,11 @@
 //! `Restart=always` bring it back within seconds.
 
 use std::collections::BTreeMap;
+use std::fs;
+use std::io::{self, Write};
 use std::net::SocketAddr;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
@@ -275,6 +279,58 @@ pub fn restart_changes(old: &crate::Settings, new: &crate::Settings) -> Vec<Chan
         .collect()
 }
 
+/// The file in the state directory that holds the VictoriaMetrics token
+/// (module docs: a secret never goes into a revision).
+pub const TOKEN_FILE: &str = "metrics-token";
+
+/// The token, if one is set: the file's content without surrounding
+/// white space; a missing or empty file means none.
+pub fn read_token(state_dir: &Path) -> io::Result<Option<String>> {
+    match fs::read_to_string(state_dir.join(TOKEN_FILE)) {
+        Ok(t) => {
+            let t = t.trim();
+            Ok((!t.is_empty()).then(|| t.to_owned()))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Sets the token (`Some`) or removes it (`None`). Written atomically
+/// (temporary file, `fsync`, rename) and readable by its owner only, so
+/// other users of the machine can't read it.
+pub fn write_token(state_dir: &Path, token: Option<&str>) -> io::Result<()> {
+    let path = state_dir.join(TOKEN_FILE);
+    let Some(token) = token else {
+        return match fs::remove_file(&path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
+    };
+    // A pasted token often brings a line break: surrounding white space
+    // goes, but a break inside it is a mistake (two lines pasted).
+    let token = token.trim();
+    if token.is_empty() || token.chars().any(char::is_control) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the token must be one line of visible characters",
+        ));
+    }
+    let tmp = state_dir.join(format!(".{TOKEN_FILE}.tmp"));
+    {
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        f.write_all(token.as_bytes())?;
+        f.sync_all()?;
+    }
+    fs::rename(&tmp, &path)?;
+    fs::File::open(state_dir)?.sync_all()
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -389,6 +445,28 @@ mod tests {
         let c = s.to_cycle_config().unwrap();
         assert!(c.offsets.store_top.get().abs() < 1e-6, "not inherited");
         assert_eq!(s.installation.slot_map()[&3], "28-00000000beef");
+    }
+
+    /// Set, read back, private to its owner, removed; bad tokens refused.
+    #[test]
+    fn token_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("costos-token-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        assert_eq!(read_token(&dir).unwrap(), None);
+        write_token(&dir, Some(" s3cret \n")).unwrap();
+        assert_eq!(read_token(&dir).unwrap().as_deref(), Some("s3cret"));
+        let mode = fs::metadata(dir.join(TOKEN_FILE))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert!(write_token(&dir, Some("two\nlines")).is_err());
+        assert!(write_token(&dir, Some("  ")).is_err());
+        write_token(&dir, None).unwrap();
+        write_token(&dir, None).unwrap(); // removing twice is fine
+        assert_eq!(read_token(&dir).unwrap(), None);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
