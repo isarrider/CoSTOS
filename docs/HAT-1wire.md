@@ -466,8 +466,11 @@ set this up; listed here so it can be checked by hand.
 dtoverlay=w1-gpio,gpiopin=4
 dtoverlay=w1-gpio,gpiopin=17
 
-# Outputs, driven low as early as possible: heartbeat, relays, the four
-# S1 selects (low = none selected)
+# Outputs the firmware drives low at power-on, long before Linux and
+# CoSTOS run (see the note below the block):
+#   24 heartbeat (low and still = the watchdog stays off)
+#   25 REL1, 5 REL2 spare (low = relay / SSR off)
+#   27, 12, 16, 13 the four S1 selects (low = none selected)
 gpio=24,25,5,27,12,16,13=op,dl
 # PWM output readback: input with pull-down
 gpio=6=ip,pd
@@ -492,6 +495,24 @@ dtoverlay=pwm
 
 [all]
 ```
+
+**Why the `gpio=…=op,dl` line.** From power-on until CoSTOS has opened
+its pins, the Pi's firmware and Linux own them for 20–60 s; a GPIO left as
+an input floats or follows its default pull. This line makes the
+firmware set them as outputs, driven low, in the first second of the boot,
+so the board sits in its safe state the whole time:
+
+| GPIO | Function | Low means | Without the line | Rating |
+|---|---|---|---|---|
+| 24 | Heartbeat to the watchdog (4.6) | no edges: the watchdog stays off, so PUMP1 and the relay supply stay off | still safe: the heartbeat is AC-coupled, so only a 20 Hz toggle can switch the watchdog on; a stuck level never does | 🟢 belt and braces |
+| 25 | REL1 (4.5): an external SSR or 5 V relay, e.g. a cut-off relay for a heating-profile pump or a valve; **not fitted on the reference order** | relay off | still safe: R16 (100 kΩ) pulls the gate low, and the relay supply is off until the watchdog is on | 🟢 belt and braces |
+| 5 | REL2: only a spare position, nothing on it but R19 (pull-down) | — | nothing happens | 🟢 kept for a later REL2 |
+| 27, 12, 16, 13 | S1 path selects (4.3) | no path selected | two paths could be on at once: a wrong reading for a few seconds, no harm | 🟢 |
+
+GPIO 18 (PWM) is not in the line: the PWM overlay takes it over, and R7
+(100 kΩ) holds it low until then. In short, every output on the HAT is
+safe on its own when its pin is not driven; the config line only shortens
+the time anything depends on those resistors.
 
 **Not needed:**
 
