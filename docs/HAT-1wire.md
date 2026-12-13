@@ -1,7 +1,7 @@
 # CoSTOS HAT: 1-Wire edition
 
 Status: **rev B, ready to order** (Gemini's KiCad project, upload of
-11 Dec 2026, `CoSTOS_HAT_RevB`; checked in
+12 Dec 2026, `CoSTOS_HAT_RevB` on branch `CoSTOS_Hats_2026_12_12`; checked in
 [HAT-development 4.2](HAT-development.md#42-review-of-geminis-discrete-front-end-branch-costos_hats-d28-d29)).
 Not built or tested yet: the [bring-up guide](bring-up.md) tests every
 block before the pump is connected. This page describes the 1-Wire
@@ -93,7 +93,7 @@ not considered.
 
 ## 3. Block diagram
 
-Rev B as built (Gemini's KiCad project, upload of 11 Dec 2026; the
+Rev B as built (Gemini's KiCad project, upload of 12 Dec 2026; the
 sheet numbers are its schematic sheets):
 
 ```
@@ -569,20 +569,20 @@ without the docs open. Silkscreen is free on both sides at JLCPCB, so this
 costs nothing. Rules: text at least 1 mm high with a 0.15 mm line (most of
 it 1.2–1.4 mm), nothing printed over pads or under terminal bodies.
 
-**What rev B prints** (Gemini, 11 Dec 2026, checked against the board
-file):
+**What rev B prints** (upload of 12 Dec 2026, rendered from the board
+file's silkscreen layers; HAT-development 4.2):
 
 | Where | What is printed | Read when | Readability |
 |---|---|---|---|
 | Top, at each terminal | Pin names at every pin (PT1+ PT1−, 5V DQ GND twice, PWM GND FB, +5V REL) and the block names PT1, 1W-A, 1W-B | while wiring, HAT on the Pi | 🟢 the most useful text |
-| Top, edge notes | J1, J6 and J2 with their pin meaning, board name and revision | assembly, checking | 🟢 |
-| Bottom, reference | Every terminal pin with its net and level (PWM 7.6 V, FB to GPIO 23), every GPIO with its use, the test pads TP1–TP5 with their expected values (+5V_HAT 5.05 V, +V_DRV 9.17 V, PT_RAMP 72 Hz, WD_VCAP, AGND), the LED meanings, the repository URL | before mounting, or with the HAT off | 🟡 hidden once on the Pi |
-| Not on rev B | the signal paths drawn on the top, the safety rules and the QR code of the plan below | | 🟡 the docs and this table cover them |
+| Top, everywhere | The reference of every part (D2, D3, D36, TP1–TP5, JP1, …); the LEDs carry only their reference, so 4.8 says which is which | bring-up, fault finding | 🟡 small, needs the docs |
+| Bottom | **nothing** | | 🔴 a free side left empty |
 
-Two small mismatches on rev B's silkscreen (cosmetic, not a reason to
-hold the order): J1 is printed as "11mm Header" (the part is the 8.5 mm
-socket, which gives 11 mm spacing), J6 as "DG350" (the part is a DORABO
-DB125, same pitch and pinout).
+Gemini's board file also holds a full reference text (every terminal pin
+with its level, every GPIO with its use, TP1–TP5 with their expected
+values, the LED meanings, the repository URL) and the J1/J6 notes, but
+on the **Fab layers** (F.Fab / B.Fab), which JLCPCB doesn't print. They
+show in KiCad and in the exported drawings only.
 
 The plan these docs made before rev B (D21) printed more:
 

@@ -599,15 +599,33 @@ by running its own simulation decks, and with `faults.py --revb`:
 | Watchdog timeout | Its real-time deck re-run here: WD_OK off **7.27 s**, +5V_REL 6.20 s after the last heartbeat; a 1 kHz runaway stays tripped (0.70 V on the capacitor). Inside CoSTOS's 3–20 s with room either way | 🟢 |
 | D32 RoHS | "RoHS" column in both BOMs, "yes" on every line; README: lead-free HASL ("HASL(with lead-free)") or ENIG, lead-free assembly | 🟢 |
 | BOM | 173 parts in 38 lines (onewire), 183 in 37 (all-Pt1000), every one with an LCSC number; the new resistors share existing reels (100 kΩ C149504, 1 kΩ C17513, 10 kΩ C17414), 470 kΩ C17709 new, all Basic | 🟢 |
-| Schematic, second pass (D35, writing HAT-1wire from it) | A second symbol named **J4** in sheet 05: a DG350 2-pole terminal marked DNP, an alternative to the fitted KF350. It is not on the board and not in the BOM, so the order files are unaffected; KiCad's ERC would flag the duplicate. Rename it (e.g. J4B) at the next change | 🟡 cosmetic |
-| Silkscreen | Pin names at every terminal and a full reference on the back (pins, GPIOs, test pads with values, LEDs). Two labels don't match the parts: "J1: Pi 40-Pin 11mm Header" (the part is the 8.5 mm socket, 11 mm is the spacing) and "J6 (DG350 8P)" (the part is a DORABO DB125, same pitch and pins) | 🟡 cosmetic, not a reason to hold the order |
+| Schematic, second pass (D35, writing HAT-1wire from it) | A second symbol named **J4** in sheet 05: a DG350 2-pole terminal marked DNP, an alternative to the fitted KF350. Not on the board, not in the BOM | 🟢 fixed on 12 Dec |
+| Board texts | Two labels didn't match the parts: "J1: Pi 40-Pin 11mm Header" and "J6 (DG350 8P)" (the part is a DORABO DB125). Both are on the Fab layers, not printed (see the 12 Dec check) | 🟢 fixed on 12 Dec |
 | Still at the order | JLCPCB's placement preview (rotations), as before | 🟡 one look |
 
-**Order:** 2 × the onewire edition from this branch (`CoSTOS_HAT_RevB`,
-D31), with the files from a "HAT check" run started after the
-`ORDER_LEAVE_OFF` change (its `hat-fab` download; run 48746041527 still
-has REL1 in them) or `python3 tools/fab/fab.py` on the branch; choose lead-free HASL or ENIG
-and lead-free assembly (D32).
+**Order:** superseded by the upload of 12 Dec (below), which only
+fixes texts.
+
+**Check of the upload of 12 Dec 2026 — the two cosmetic points**
+(branch `CoSTOS_Hats_2026_12_12`, based on main of 11 Dec; HAT check run
+48987985390 green). Compared file by file with the 11 Dec bundles:
+
+| Point | Found | Rating |
+|---|---|---|
+| Netlist, both boards | Only the duplicate J4 (DG350, DNP) removed and the header comment updated; every part, value, LCSC number and net unchanged | 🟢 |
+| BOMs, both boards | byte for byte the same as 11 Dec | 🟢 |
+| Sheet 05 | Now draws the one fitted J4 (KF350-3.5-2P, C474892) in Stage C; the stale "J4 THT opt." notes are gone | 🟢 |
+| Board texts | J1 "8.5mm Socket (11mm Stack)", J6 "DB125 8P" (onewire) / "KF2EDGKRM 2x8P" (all-Pt1000), TP2 9.17 V on the all-Pt1000 board; copper and placement unchanged | 🟢 |
+| Order files (`fab.py` on the branch) | REL1 left off (`ORDER_LEAVE_OFF`: D6, D7, J4, Q10, Q11, Q12, R15, R17, R501A/B): **163 placements** | 🟢 |
+| What is printed | Rendered from F.SilkS / B.SilkS: the top has every part reference, the pin names and the block names; **the bottom is empty**. The back reference (pins, GPIOs, test pads with values, LED meanings, URL) and the J1/J6 notes are on **F.Fab / B.Fab, which are not printed**; the LCSC numbers on the footprints are hidden. The LEDs carry only D2/D3/D33/D34/D35/D36/D12 | 🟡 works, but the free bottom side and LED names are wasted |
+
+**Order:** 2 × the onewire edition from `CoSTOS_HAT_RevB` on branch
+`CoSTOS_Hats_2026_12_12` (D31), with the files of HAT check run
+48987985390 (`hat-fab` download) or `python3 tools/fab/fab.py` on the
+branch; lead-free HASL or ENIG and lead-free assembly (D32). Optional
+before ordering: move the back reference from B.Fab to B.SilkS and add
+LED names (PWR, V_DRV, WD, FAULT, PUMP, 1W-A, 1W-B) next to the LEDs;
+silkscreen costs nothing and needs no new check beyond the HAT check.
 
 **REL1 left off this order** (11 Dec 2026, owner): the reference
 installation doesn't use REL1, so `fab.py` drops its driver from the
