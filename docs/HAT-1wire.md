@@ -741,7 +741,7 @@ with the test pads TP1–TP5, a multimeter and `costos-bringup`:
 
 ## 10. Decisions
 
-All design decisions D1–D36, each with its reasoning, are in
+All design decisions D1–D37, each with its reasoning, are in
 [HAT-development.md 1](HAT-development.md#1-decisions). This page states
 the result; the decision number in brackets leads to the reason.
 

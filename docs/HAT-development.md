@@ -7,7 +7,7 @@ design as it will be built, terminals, wiring, costs) is in the release
 documents, [HAT-1wire.md](HAT-1wire.md) and [HAT-PT.md](HAT-PT.md) (the
 editions compared: [HAT.md](HAT.md)); this page does not repeat them.
 
-- [1. Decisions](#1-decisions): D1–D36, the short answer to every design
+- [1. Decisions](#1-decisions): D1–D37, the short answer to every design
   question, referred to as "Dn" in both documents.
 - [2. Pump driver chain: alternatives](#2-pump-driver-chain-alternatives-d22)
   and the rev A prototype test of the transistor chain.
@@ -22,6 +22,7 @@ editions compared: [HAT.md](HAT.md)); this page does not repeat them.
 - [11. The documented design until 11 Dec 2026](#11-the-documented-design-until-11-dec-2026):
   the earlier HAT-1wire texts (H3, capacitor watchdog, doubler, rev A parts)
 - [12. Thought experiment: RS485 and a UART connector](#12-thought-experiment-rs485-and-a-uart-connector-13-dec-2026-d36)
+- [13. Thought experiment: a microcontroller for the real-time work](#13-thought-experiment-a-microcontroller-for-the-real-time-work-13-dec-2026-d37)
 
 Section numbers in the decisions (4.1, 11.1, …) refer to
 [HAT-1wire.md](HAT-1wire.md) (for decisions before D35: its earlier text, kept in section 11) unless they name this page or the PT edition
@@ -67,6 +68,7 @@ Section numbers in the decisions (4.1, 11.1, …) refer to
 | D34 | DS18B20 supply: 3.3 V or 5 V? | **5 V** (Gemini's rev B already runs the whole bus at 5 V with level shifters; nothing to change there) (10 Dec 2026, owner's question "better 5 V?"): VDD from the Pi's 5 V through F2, DQ pulled up to 3.3 V as before, series resistors R29/R30 100 Ω → 470 Ω. 2 V margin to the sensors' 3.0 V minimum instead of 0.3 V, the clone survey's test voltage, and the sensors' conversion pulses off the 3.3 V rail the S1 front end measures on. No extra parts | HAT-1wire 4.4 |
 | D35 | Which design do the docs describe: ours or Gemini's rev B? | **Gemini's rev B as ordered** (11 Dec 2026, owner): HAT-1wire describes the board that will be built, block by block from the netlist, the BOM and Gemini's decks; the earlier texts (H3, 3.3 V 1-Wire, capacitor watchdog, doubler, rev A parts list) move to section 11. **REL1 not fitted** on the reference order (`fab.py` leaves Q10–Q12, R15, R501A/B, D6, D7, R17, J4 off; the footprints stay). **The red FAULT LED D36 stays.** Where something was unclear, the docs follow the board file |
 | D36 | RS485 ports or a UART field connector on the HAT? | **Not now: a thought experiment** (13 Dec 2026, owner). About €0.65 per RS485 port (SP3485, Basic) and €0.25 for a UART connector per board; limited by the Pi's two free UARTs, not by the price. If ever: 2 × RS485, SM712 footprints unfitted, no UART connector | 12 |
+| D37 | A microcontroller on the HAT for the real-time work? | **No: a thought experiment** (13 Dec 2026, owner). PWM and the watchdog are already hardware, S1 and 1-Wire are timed by the kernel well enough, the control runs every second for a system that changes in minutes. A microcontroller (RP2040 ≈ €1.80 + €5.60 fees, STM32F103 ≈ €1.30 + €2.80) would add a second firmware and update path, and the safety parts stay. Would make sense only for a controller without a Pi | 13 |
 
 ## 2. Pump driver chain: alternatives (D22)
 
@@ -2010,3 +2012,52 @@ Sources: [LCSC C8963 (SP3485EN-L/TR)](https://lcsc.com/product-detail/RS-485-RS-
 [JLCPCB C8963, Basic](https://jlcpcb.com/partdetail/MaxLinear-SP3485EN_LTR/C8963),
 [JLCPCB C521963 (SM712), Extended](https://jlcpcb.com/partdetail/C521963),
 [LCSC C521963](https://www.lcsc.com/product-detail/C521963.html).
+
+## 13. Thought experiment: a microcontroller for the real-time work (13 Dec 2026, D37)
+
+*Not planned and not on rev B. Asked as a thought experiment: would a
+microcontroller on the HAT (e.g. running Zephyr) that does all the
+"real-time" work make sense?*
+
+### 13.1 What is time-critical, and who does it today
+
+| Job | Timing it needs | Done by today | Would a microcontroller improve it? |
+|---|---|---|---|
+| Pump PWM (500 Hz) | exact edges | the Pi's PWM hardware, no software in the loop | 🟢 no, already hardware |
+| Watchdog | stop the pump if the software dies | an analog circuit on the HAT (HAT-1wire 4.6), independent of any software | 🟢 no; it would stay anyway, because a microcontroller can hang too |
+| Collector sensor S1 | duty of a 72 Hz signal, to µs | kernel edge timestamps, averaged, calibrated every few seconds | 🟡 slightly cleaner timing, but noise is already 0.10–0.17 K against a control hysteresis of several kelvin |
+| DS18B20 (1-Wire) | µs bit timing | the kernel's `w1-gpio` | 🟡 a bit more robust under heavy load |
+| Heartbeat (20 Hz) | loose: the watchdog tolerates seconds | a CoSTOS task | 🟢 no |
+| Control loop | 1 s, for a system that changes in minutes | costosd | 🟢 no |
+
+### 13.2 What it would really add
+
+- **Control during Pi reboots or Docker updates.** Today the pump stops
+  about 7 s after CoSTOS stops and restarts with it; for a collector that
+  changes over minutes this costs nothing measurable.
+- **A fallback thermostat while the Pi is dead for long.** The one real
+  gain, but a second implementation of the control logic that must
+  behave like the first; and a dead CoSTOS only costs yield; the reference
+  installation has never stagnated ([bring-up 6.4](bring-up.md#64-the-watchdogs-what-you-do-at-setup)).
+
+### 13.3 What it would cost
+
+| Option | Parts per board | Extra per order | Effort | Rating |
+|---|---|---|---|---|
+| **RP2040** | ≈ €1.00 chip (LCSC ≈ $1.13 for one) + external QSPI flash, 12 MHz crystal, capacitors: ≈ €1.80 | RP2040 and the flash are Extended at JLCPCB: **≈ €5.60** loading fees | firmware (Zephyr, or Rust with Embassy to match CoSTOS), a Pi ↔ microcontroller protocol, flashing from the Pi, simulator, bring-up: **weeks** | 🔴 |
+| **STM32F103C8T6** | ≈ €1.30 (LCSC ≈ $1.26 for one), flash built in | Extended at JLCPCB: **≈ €2.80** | the same, plus a debug or boot path to the Pi (SWD or the UART bootloader) | 🔴 |
+| **Today: no microcontroller** | — | — | done | 🟢 |
+
+The chip is cheap; the cost is everything around it: a second Extended
+reel (against D20), a second codebase to keep in step, a firmware update
+path, another board revision, and the safety parts (hardware watchdog,
+readback, trip) stay anyway.
+
+**When it would make sense:** if CoSTOS ever had to run **without** a
+Pi, as a standalone controller. Then the microcontroller takes over
+everything instead of sitting next to a Pi that already does the job.
+
+Sources: [LCSC C2040 (RP2040)](https://www.lcsc.com/product-detail/Raspberry-Pi_Raspberry-Pi-RP2040_C2040.html),
+[JLCPCB C2040, Extended](https://jlcpcb.com/partdetail/C2040),
+[LCSC C8734 (STM32F103C8T6)](https://www.lcsc.com/product-detail/C8734.html),
+[JLCPCB C8734, Extended](https://jlcpcb.com/partdetail/C8734).
