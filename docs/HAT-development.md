@@ -7,7 +7,7 @@ design as it will be built, terminals, wiring, costs) is in the release
 documents, [HAT-1wire.md](HAT-1wire.md) and [HAT-PT.md](HAT-PT.md) (the
 editions compared: [HAT.md](HAT.md)); this page does not repeat them.
 
-- [1. Decisions](#1-decisions): D1–D35, the short answer to every design
+- [1. Decisions](#1-decisions): D1–D36, the short answer to every design
   question, referred to as "Dn" in both documents.
 - [2. Pump driver chain: alternatives](#2-pump-driver-chain-alternatives-d22)
   and the rev A prototype test of the transistor chain.
@@ -21,6 +21,7 @@ editions compared: [HAT.md](HAT.md)); this page does not repeat them.
 - [10. Single faults on the board, simulated](#10-single-faults-on-the-board-simulated-2026-12-10)
 - [11. The documented design until 11 Dec 2026](#11-the-documented-design-until-11-dec-2026):
   the earlier HAT-1wire texts (H3, capacitor watchdog, doubler, rev A parts)
+- [12. Thought experiment: RS485 and a UART connector](#12-thought-experiment-rs485-and-a-uart-connector-13-dec-2026-d36)
 
 Section numbers in the decisions (4.1, 11.1, …) refer to
 [HAT-1wire.md](HAT-1wire.md) (for decisions before D35: its earlier text, kept in section 11) unless they name this page or the PT edition
@@ -65,6 +66,7 @@ Section numbers in the decisions (4.1, 11.1, …) refer to
 | D33 | Close the three single faults that start or run the pump against CoSTOS (10)? | *(On rev B: Q25/Q26/R62/R63 and R31 10 kΩ, 4.2.)* **Yes** (10 Dec 2026, owner): **the driver supply switched by the watchdog** (Q19 AO3401A between +V_DRV and Q6/R36 = +V_DRV_WD, gate pulled up by R58 100 kΩ, pulled down by Q20 AO3400A on WD_OK through R59 1 kΩ) and **a readback with a threshold** (Q21 MMBT3904, base from the terminal through R31 22 kΩ with R32 10 kΩ to GND, ≈ 2.1 V; collector pulls GPIO 6 low against R60 10 kΩ; read active low). With the software trip (P1, built) every single fault of the pump path ends in "stop" or "can't run" (simulated, 10). ≈ €0.05, 7 basic parts. **On Gemini's rev B** (class-B stage, 10.4): the switched supply in front of Q8/R36/Q6/D4a and R31 22 kΩ → 10 kΩ instead of the transistor readback; also R49/R50 1 MΩ → 470 kΩ for a ≈ 9 s watchdog. **In both editions since the upload of 11 Dec** (Q25, Q26, R62, R63; WD_OK off after 7.27 s; 4.2) | 10, 4.1 |
 | D34 | DS18B20 supply: 3.3 V or 5 V? | **5 V** (Gemini's rev B already runs the whole bus at 5 V with level shifters; nothing to change there) (10 Dec 2026, owner's question "better 5 V?"): VDD from the Pi's 5 V through F2, DQ pulled up to 3.3 V as before, series resistors R29/R30 100 Ω → 470 Ω. 2 V margin to the sensors' 3.0 V minimum instead of 0.3 V, the clone survey's test voltage, and the sensors' conversion pulses off the 3.3 V rail the S1 front end measures on. No extra parts | HAT-1wire 4.4 |
 | D35 | Which design do the docs describe: ours or Gemini's rev B? | **Gemini's rev B as ordered** (11 Dec 2026, owner): HAT-1wire describes the board that will be built, block by block from the netlist, the BOM and Gemini's decks; the earlier texts (H3, 3.3 V 1-Wire, capacitor watchdog, doubler, rev A parts list) move to section 11. **REL1 not fitted** on the reference order (`fab.py` leaves Q10–Q12, R15, R501A/B, D6, D7, R17, J4 off; the footprints stay). **The red FAULT LED D36 stays.** Where something was unclear, the docs follow the board file |
+| D36 | RS485 ports or a UART field connector on the HAT? | **Not now: a thought experiment** (13 Dec 2026, owner). About €0.65 per RS485 port (SP3485, Basic) and €0.25 for a UART connector per board; limited by the Pi's two free UARTs, not by the price. If ever: 2 × RS485, SM712 footprints unfitted, no UART connector | 12 |
 
 ## 2. Pump driver chain: alternatives (D22)
 
@@ -1934,3 +1936,62 @@ Regenerate with `python3 tools/hw/pwm_chain_svg.py > docs/img/hat-pwm-chain.svg`
    readback (R31/R32 into Q21, GPIO 6, active low) lets CoSTOS check the same thing.
 
 Four transistors, all basic parts, and two protection parts.
+
+## 12. Thought experiment: RS485 and a UART connector (13 Dec 2026, D36)
+
+*Not planned and not on rev B. Asked as a thought experiment: what would
+one or two RS485 ports, or a UART field connector, cost on the HAT?
+Kept here in case a later revision wants them, e.g. to read a heat pump
+or a meter over Modbus RTU.*
+
+### 12.1 Parts
+
+- **Transceiver: SP3485EN-L/TR** (MaxLinear, LCSC C8963, SOIC-8). A
+  JLCPCB **Basic** part, so no loading fee; 3.3 V supply, half duplex,
+  up to 32 nodes, talks to the Pi's 3.3 V UART directly. LCSC about
+  $0.19–0.36 each in small quantities (Dec 2026).
+- **Surge protection: SM712** (SOT-23, two 12 V and two 7 V TVS in one
+  package, made for RS485's −7…12 V range). A few cents, but **Extended**
+  at JLCPCB (e.g. C521963): a second loading fee of ≈ €2.80 per order,
+  against D20's "one Extended reel". So: footprint only, not fitted, like
+  the Pt1000 TVS D101A/B (D29); fitted only for long or outdoor runs.
+- **Per channel also:** 120 Ω termination on a solder jumper, two bias
+  resistors (A to 3.3 V, B to GND), 100 nF, a **KF350 3-pole** terminal
+  (A, B, GND; the same reel as J2, C474893).
+- **UART connector:** TX, RX, GND (and 3.3 V) on a terminal or a JST,
+  1 kΩ series resistors and clamps to 3.3 V/GND (1N4148W, already on the
+  board).
+
+### 12.2 Cost per board
+
+Same model as HAT-1wire 8.2 (LCSC prices, JLCPCB soldering per joint,
+incl. 19 % VAT):
+
+| Option | Parts | ≈ € per board | Extra per order | GPIOs | Rating |
+|---|---|---|---|---|---|
+| 1 × RS485 | SP3485, termination jumper, 2 bias resistors, 100 nF, KF350 3-pole, SM712 footprint unfitted | **≈ €0.65** | none | 14/15 (UART0) + 1 for DE/RE | 🟢 |
+| 2 × RS485 | the same twice | **≈ €1.30** | none | + 8/9 (UART4 on the Pi 4, UART3 on the Pi 5) + 1 for DE/RE | 🟡 not on a Pi 3 |
+| SM712 fitted | | + €0.05 per channel | **+ €2.80** (second Extended reel) | — | 🟡 long or outdoor runs only |
+| UART field connector | terminal or JST, 2 × 1 kΩ, clamps | **≈ €0.25** | none | needs its own UART | 🟡 3.3 V logic: short cables only |
+
+Against ≈ €58 for the smallest order (HAT-1wire 8.2), two RS485 ports add
+about 2 %.
+
+### 12.3 What limits it (more than the price)
+
+| Limit | Detail | Rating |
+|---|---|---|
+| **Free UARTs** | Free on the Pi 4 and Pi 5: GPIO 14/15 (UART0) and GPIO 8/9 (UART4 / UART3; SPI is unused on rev B). A third UART would need GPIO 0/1, the HAT ID EEPROM pins (D6): not recommended. A Pi 3 has one usable UART (with Bluetooth off). So: **2 × RS485**, or **1 × RS485 + UART connector**, or all three with the UART connector sharing UART0 with RS485 #1 through a solder jumper | 🟡 |
+| **Direction (DE/RE)** | One more GPIO per RS485 channel (19, 21 or 26 are free), driven by the kernel's RS485 mode; or a small auto-direction circuit to save the GPIO | 🟢 |
+| **Space** | Front edge: J2 + J4 take 5 positions (≈ 17.5 mm of 65 mm); two more 3-pole terminals need ≈ 21 mm. Plausible, but only a layout pass shows it | 🟡 |
+| **Software** | CoSTOS has no RS485 or Modbus code; on the HAT it would be hardware waiting for a use | 🟡 |
+| **UART on a field cable** | 3.3 V logic levels on a cable pick up noise and die from ESD or a wrong wire much more easily than RS485 | 🔴 for anything longer than inside the enclosure |
+
+**If ever built:** 2 × RS485 with the SM712 footprints unfitted, no
+separate UART connector (the second RS485 port covers more cases than a
+fragile 3.3 V UART). As a rev C idea, not on the board being ordered.
+
+Sources: [LCSC C8963 (SP3485EN-L/TR)](https://lcsc.com/product-detail/RS-485-RS-422_SIPEX_SP3485EN-L-TR_SP3485EN-L-TR_C8963.html),
+[JLCPCB C8963, Basic](https://jlcpcb.com/partdetail/MaxLinear-SP3485EN_LTR/C8963),
+[JLCPCB C521963 (SM712), Extended](https://jlcpcb.com/partdetail/C521963),
+[LCSC C521963](https://www.lcsc.com/product-detail/C521963.html).

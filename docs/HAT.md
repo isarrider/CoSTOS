@@ -16,7 +16,7 @@ line will say "released".
 | **HAT.md** (this page) | Everyone choosing a HAT | The editions side by side |
 | [HAT-1wire.md](HAT-1wire.md) | Building, ordering or wiring the 1-Wire edition | The board as it will be built (rev B): functions, terminals, wiring, silkscreen, LEDs, Pi configuration, costs, safety rules, schematics |
 | [HAT-PT.md](HAT-PT.md) | The same for the PT edition | What differs from the 1-Wire edition: the 8 Pt1000 inputs on one LTC2983, terminals, configuration, costs |
-| [HAT-development.md](HAT-development.md) | Checking, testing or changing the design | Decisions D1–D35 with their reasons, the alternatives that were dropped, the simulations, the reviews of Gemini's uploads, the design these docs described before rev B |
+| [HAT-development.md](HAT-development.md) | Checking, testing or changing the design | Decisions D1–D36 with their reasons, the alternatives that were dropped, the simulations, the reviews of Gemini's uploads, the design these docs described before rev B |
 
 ## The editions
 
