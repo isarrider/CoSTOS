@@ -13,19 +13,19 @@
 //! speed controller, anti-seize timer and the latched alarms carry on,
 //! and the new limits apply from the next decision (a lowered store
 //! maximum stops the pump in that second, a raised ΔT on waits for the
-//! new difference). Settings that would change the hardware (output
-//! assignment, PWM profile; ARCHITECTURE 7.3) are not in the document
-//! yet; when they come, applying them has to switch the outputs off
-//! first.
+//! new difference). The installation section (addresses, the 1-Wire
+//! map, the PWM frequency) is the exception: read only at the start, so a
+//! revision that changes it makes the daemon restart itself (`main.rs`,
+//! `install.rs`), which also switches the outputs off meanwhile.
 //!
 //! **Checking every second** costs one directory listing of the store
 //! (at most [`KEEP_REVISIONS`] small files, in the page cache): nothing
 //! is read unless the newest number changed. A damaged newest revision is
 //! reported once and skipped; the daemon keeps what it has.
 //!
-//! **Changing them, until the web interface exists**: the commands of
-//! [`command`], run as a second `costosd` process on the same state
-//! directory (in Docker: `docker exec costos /costosd --state-dir /data
+//! **Changing them**: on the web interface (Settings → Installation and
+//! Sensors, W2; `costos_web::doc`), or with the commands of [`command`],
+//! run as a second `costosd` process on the same state directory (in Docker: `docker exec costos /costosd --state-dir /data
 //! …`). The store's atomic writes make that safe while the daemon runs.
 //!
 //! | Command | What it does |

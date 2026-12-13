@@ -130,20 +130,27 @@ expected differences to the BX: [ARCHITECTURE 9](docs/ARCHITECTURE.md#running-sh
 docker volume create costos   # once: the state (settings, counters, alarms)
 docker run -d --name costos --restart unless-stopped --network host \
   -v costos:/data -e TZ=Europe/Berlin \
-  ghcr.io/isarrider/costos --shadow http://localhost:11110/ \
-  --metrics http://localhost:8428 --web 0.0.0.0:8080
+  ghcr.io/isarrider/costos --shadow http://localhost:11110/
 ```
 
-Then open `http://<pi>:8080/` for the live overview (read-only for now);
-`http://<pi>:8080/history` shows charts of the last hours from CoSTOS's
-own memory (7 days kept by default, packed to about 0.1–0.5 MB a day,
-`--history DAYS`), and
-`/api/history?seconds=3600` gives the same data as JSON.
+Then open `http://<pi>:8080/` for the live overview, readable without a
+login; `http://<pi>:8080/history` shows charts of the last hours from
+CoSTOS's own memory (7 days kept by default, packed to about 0.1–0.5 MB
+a day), and `/api/history?seconds=3600` gives the same data as JSON. The
+header switches between light, dark and auto.
 
-`/data` must be mounted (settings, counters, latched alarms). vbus2influx elsewhere:
-its address in the URL. `--metrics` pushes the `costos_*` series to
-VictoriaMetrics, next to the `vbus2influx_*` ones
-([ARCHITECTURE 6.5](docs/ARCHITECTURE.md#65-victoriametrics-push-and-buffering)).
+**Settings** (login; the first user is made with a setup code from
+`docker logs costos 2>&1 | grep setup`): **Installation** holds the web
+address, the history days, the VictoriaMetrics address and its token
+(pushing the `costos_*` series next to the `vbus2influx_*` ones,
+[ARCHITECTURE 6.5](docs/ARCHITECTURE.md#65-victoriametrics-push-and-buffering))
+and the PWM frequency; **Sensors** says which 1-Wire probe is which,
+with its offset and a genuine-or-clone check. Every change is saved as a
+draft, reviewed and applied as a numbered revision; one that CoSTOS can
+only read at a start makes it restart by itself.
+
+`/data` must be mounted (settings, counters, latched alarms, users).
+vbus2influx elsewhere: its address in the URL.
 
 CI also builds `costos-core`, `costos-safety` and `costos-cycle` for a
 bare-metal RISC-V target, so they stay free of `std`.

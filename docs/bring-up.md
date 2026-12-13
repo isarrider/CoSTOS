@@ -247,19 +247,24 @@ sensor.
 | 🟡 clone | a test fails; the family and what it is known for (offset, noise) in the "Why" column | calibrate it (ice water, near boiling) or keep it away from S2–S5, which the control uses |
 
 Most probes sold on marketplaces carry clones; probes with a genuine chip
-come from authorised distributors (DigiKey, Mouser, TME). The tool ends
-with a skeleton of the map:
+come from authorised distributors (DigiKey, Mouser, TME).
+
+**Which probe is which** is set on the web interface once CoSTOS runs:
+**Settings → Sensors** lists every probe on the buses with its value and
+the same clone check, and gives each a slot (S2 store bottom, required:
+without it the pump stays off; S3 store top, S4 solar flow, S5 solar
+return; S6–S8 measured only; S9 cold water in, S10 hot water out;
+HAT-development 4.3) and, if it needs one, an offset. Warming one probe
+at a time in the hand tells them apart. Saved as a draft, reviewed,
+applied; a new assignment restarts CoSTOS by itself (ARCHITECTURE 10.2
+W2). The map is part of the settings, with every revision kept.
+
+For a bring-up run without the web interface, the tool also prints the
+map in the form of costosd's `--onewire` option (until W4):
 
 ```
---onewire S?=28-…,S?=28-…
-{"onewire": {"S?": "28-…", "S?": "28-…"}}
+costosd --onewire S?=28-…,S?=28-…
 ```
-
-Replace each `S?` with its slot (S2 store bottom, required; S3 store top,
-S4 solar flow, S5 solar return; S6–S8 measured only; S9 cold water in,
-S10 hot water out; HAT-development 4.3) and save it as `hat.json` in the
-state directory, e.g. `/mnt/dietpi_userdata/docker-data/volumes/costos/_data/hat.json` (DietPi with
-Docker: the volume `costos`, section 6) or `/var/lib/costos/hat.json` (native, section 5).
 
 ## 4. CoSTOS on the HAT
 
@@ -353,7 +358,7 @@ costosd -p costos-bringup`, or cross-compiled as in the Dockerfile:
 | Sandbox | read-only system except `/var/lib/costos` and the API file systems (`/sys` must stay writable), only the GPIO chips among the devices, no namespaces, no new privileges, the usual system-service syscalls plus `adjtimex` (to *read* whether the clock is synchronized; changing the clock needs `CAP_SYS_TIME`, which the service doesn't have, so `ProtectClock=` is left off because it would block the read too). `systemd-analyze security`: exposure 2.7, "OK" (2.4 with `ProtectClock=yes`; the 0.3 is that rule of thumb, not a real way to set the clock) | 🟢 |
 | `Type=notify`, `WatchdogSec=30` | "started" means the first control second ran; a hung control loop is restarted by systemd after 30 s. The HAT's own watchdog has switched the pump off long before (≈ 7 s): systemd's brings the daemon back, the HAT's protects the pump | 🟢 |
 | `Restart=always`, `TimeoutStopSec=20` | a crash restarts after 5 s; a stop gets time to save the counters and the latched alarms | 🟢 |
-| State in `/var/lib/costos` | counters, alarms, settings and `hat.json` (the 1-Wire map) | 🟢 |
+| State in `/var/lib/costos` | counters, alarms, settings (with the 1-Wire map), users, the metrics token | 🟢 |
 | Log | the daemon's output goes to the journal (`journalctl -u costosd`). Lines carry their priority: errors (watchdog self-test, PWM readback), warnings (alarms, sensor-side problems), notices (safety interventions), the rest info; `journalctl -u costosd -p warning` shows only what's worth a look | 🟢 |
 
 **After a boot** the Pi's clock runs on the time saved at the last
@@ -365,7 +370,7 @@ start: "clock: the kernel reports it synchronized"), then shifts them to real ti
 "metrics: … holding samples …", "clock synchronized: the held samples
 move …"). The same in Docker: the container shares the host's kernel, no
 mount needed. Held samples wait as long as it takes, compressed like any
-other, up to `--metrics-buffer-mb` (over a year); nothing is sent with a
+other, up to the buffer's size (Settings → Installation, 512 MB: over a year); nothing is sent with a
 wrong time.
 
 | Clock not synchronized for | What you see | What to do |
@@ -399,7 +404,7 @@ and SD card:
 | Stage | Where | What gets installed | Leaves behind | Effort |
 |---|---|---|---|---|
 | 6.1 Base system | anywhere | DietPi, Docker, the `config.txt` lines | everything here stays | 🟢 1 h |
-| 6.2 Bench test | the desk: Pi + HAT, test resistors, no installation | optionally two small diagnostic packages | nothing but `hat.json` if the sensors were there (containers run with `--rm`) | 🟢 1–2 h |
+| 6.2 Bench test | the desk: Pi + HAT, test resistors, no installation | optionally two small diagnostic packages | nothing (containers run with `--rm`) | 🟢 1–2 h |
 | 6.3 Final run | at the store, beside the BX | **nothing new** | the running container | 🟢 30 min, then days of shadow mode |
 
 **Docker or systemd?** Two ways to run CoSTOS, pick one: Docker (this
@@ -419,7 +424,7 @@ metrics wait for NTP after a boot without any mount.
 | 3 | Update | `dietpi-update`, then `apt update && apt full-upgrade` | any current kernel (≥ 5.10 has the 1-Wire bulk read) |
 | 4 | `config.txt`: 1-Wire, outputs low, PWM | `nano /boot/firmware/config.txt`, the lines of section 2; **don't** switch 1-Wire on in `dietpi-config` (it adds a `w1-gpio` on GPIO 4 a second time); leave I²C and SPI off; `reboot` | `ls /sys/bus/w1/devices/` → `w1_bus_master1`, `w1_bus_master2`; `ls /sys/class/pwm/` → a chip |
 | 5 | Docker | `dietpi-software install 162` (Docker Compose is 134, Portainer 185 if wanted) | `docker run --rm hello-world` |
-| 6 | The image and the state directory, a named Docker volume | `docker pull ghcr.io/isarrider/costos`; `docker volume create costos` | `docker volume inspect costos --format '{{.Mountpoint}}'` → `/mnt/dietpi_userdata/docker-data/volumes/costos/_data` (DietPi keeps Docker's data in `/mnt/dietpi_userdata/docker-data`); that is where `hat.json` and `clock-set` go |
+| 6 | The image and the state directory, a named Docker volume | `docker pull ghcr.io/isarrider/costos`; `docker volume create costos` | `docker volume inspect costos --format '{{.Mountpoint}}'` → `/mnt/dietpi_userdata/docker-data/volumes/costos/_data` (DietPi keeps Docker's data in `/mnt/dietpi_userdata/docker-data`); that is where `clock-set` goes |
 
 **Time sync, the ways** (step 2). costosd looks at the kernel's
 "synchronized" status when it starts. The kernel keeps an estimate of
@@ -465,11 +470,11 @@ from the same image as CoSTOS (`--entrypoint /costos-bringup`) with
 | 4 | Relay *(only if REL1 is fitted; not on the reference order)* | … `relay` | it clicks (3.3) |
 | 5 | S1 | … `s1 --ohms 1100`, then 1385.1 and 1758.6 Ω; under load once (3.4) | 🟢 at 1100 Ω |
 | 6 | 1-Wire | … `onewire --rounds 20` with the sensors on their terminals (3.5); if they are already mounted at the store, do this in 6.3 instead | every sensor answers |
-| 7 | *(if 6 was done)* the map | the skeleton into `/mnt/dietpi_userdata/docker-data/volumes/costos/_data/hat.json`, warming one sensor at a time (3.5) | |
+| 7 | *(if 6 was done)* note the ROM IDs | which probe is which, warming one at a time (3.5); they are assigned on the web interface in 6.3 | |
 | 8 | *(optional)* current draw | a USB-C power meter between the supply and the Pi: once without the HAT, once with it (idle, then `pwm --duty 100` and `relay`) | the HAT's share as estimated in HAT-1wire 4.9: ≈ 0.25 W (REL1 not fitted), ≈ 0.55 W with REL1 and a relay coil |
 | 9 | Clean up | `apt purge gpiod raspi-utils-core && apt autoremove` if step 1 was done (or keep them: a few hundred KB) | `docker ps -a` shows no test container |
 
-After 6.2 the Pi is exactly the base system of 6.1, plus `hat.json`.
+After 6.2 the Pi is exactly the base system of 6.1.
 
 ### 6.3 Final run (in the installation)
 
@@ -484,11 +489,11 @@ from 2, 6.1 and 6.2 (details there):
 | 4 | The HAT's lines in `/boot/firmware/config.txt` (section 2), then `reboot`; 1-Wire **not** via `dietpi-config` | `nano /boot/firmware/config.txt` | `ls /sys/bus/w1/devices/` → `w1_bus_master1`, `w1_bus_master2`; `ls /sys/class/pwm/` → a chip | the HAT |
 | 4a | *(optional)* The SoC watchdog, armed by the host's systemd (DietPi runs systemd as PID 1; Docker changes nothing here) | a drop-in, so system updates leave it alone: `mkdir -p /etc/systemd/system.conf.d && printf '[Manager]\nRuntimeWatchdogSec=15\n' > /etc/systemd/system.conf.d/costos-watchdog.conf` (`RuntimeWatchdogSec=15` (the Pi's watchdog allows at most about 15 s), then `reboot` | `ls /dev/watchdog*` → `/dev/watchdog0`; `systemctl show -p RuntimeWatchdogUSec` → `15s` | a hung kernel reboots the Pi (the HAT's watchdog has stopped the pump long before) |
 | 5 | Docker | `dietpi-software install 162` | `docker run --rm hello-world` | running CoSTOS |
-| 6 | The image and the state directory (a named volume) | `docker pull ghcr.io/isarrider/costos`, `docker volume create costos` | `docker volume inspect costos --format '{{.Mountpoint}}'` → `/mnt/dietpi_userdata/docker-data/volumes/costos/_data` | the counters, settings, `hat.json` |
+| 6 | The image and the state directory (a named volume) | `docker pull ghcr.io/isarrider/costos`, `docker volume create costos` | `docker volume inspect costos --format '{{.Mountpoint}}'` → `/mnt/dietpi_userdata/docker-data/volumes/costos/_data` | the counters, settings (with the 1-Wire map), users |
 | 7 | Reachable from the Pi: vbus2influx (the BX's data, `--shadow`) and VictoriaMetrics **v1.114.0 or later** | `curl -s http://localhost:11110/ \| head`; `curl -s http://victoriametrics:8428/metrics \| grep vm_app_version` | an answer each | shadow mode, metrics |
 | — | The bench tests of 6.2 (watchdog, pump output, relay, S1) | | | **not** needed for shadow mode: the changeover switch stays on the BX, the HAT drives nothing. Needed **before the changeover** at the latest. At the store with the switch on BX they reach nothing but the HAT's own terminals: the pump output into a dummy load or scope, the S1 test with its resistors on the HAT's S1 input; the relay test only while nothing is wired to the relay's contact |
 
-The 1-Wire map (`hat.json`) comes in step 2 below if 6.2 didn't make it.
+The 1-Wire probes are assigned on the web interface after the start (step 5 below).
 
 Nothing to install. The Pi with the HAT goes to the store, the
 DS18B20s are mounted next to the BX's sensors (installation.md), the
@@ -498,10 +503,12 @@ measures S2–S10 itself and decides alongside (section 4).
 | # | Step | Command / action | Check |
 |---|---|---|---|
 | 1 | Wire S2–S10 to the HAT (1W-A: S2–S5, 1W-B: S6–S10), the changeover switch on BX | HAT-development 4.3 | |
-| 2 | *(if not done in 6.2)* the 1-Wire map | `docker run --rm --privileged --entrypoint /costos-bringup ghcr.io/isarrider/costos onewire --rounds 30`, warm one sensor at a time, write `/mnt/dietpi_userdata/docker-data/volumes/costos/_data/hat.json` | every sensor answers, none at 85 °C |
-| 3 | Start CoSTOS beside the BX | the command below, vbus2influx running | `docker logs -f costos`: "HAT: first readings after …", "HAT + shadow: S1 from the BX", "clock: the kernel reports it synchronized", the status lines; after about a minute `docker ps` shows `(healthy)` (the image's check of the control loop, `costos-bringup health`; it expects the web interface on port 8080) |
+| 2 | *(optional)* the buses | `docker run --rm --privileged --entrypoint /costos-bringup ghcr.io/isarrider/costos onewire --rounds 30` | every sensor answers, none at 85 °C |
+| 3 | Start CoSTOS beside the BX | the command below, vbus2influx running | `docker logs -f costos`: "HAT: first readings after …", "HAT + shadow: S1 from the BX", "clock: the kernel reports it synchronized", the status lines; after about a minute `docker ps` shows `(healthy)` (the image's check of the control loop, `costos-bringup health`; it asks at the web address in the settings, port 8080 by default) |
 | 4 | Look at it | web interface on port 8080: S1–S10 plausible, the shadow card; Grafana: `costos_*` beside `vbus2influx_*` | S2–S5 within about 1 K of the BX's sensors |
 | 5 | The first user | "Settings" → `/setup`; the setup code: `docker logs costos 2>&1 \| grep setup`. Lost password later: delete `/mnt/dietpi_userdata/docker-data/volumes/costos/_data/users.json`, `docker restart costos`, new code in the log | logged in: your name top right |
+| 5a | Assign the probes | **Settings → Sensors**: every probe found, with its value and the clone check; warm one at a time to tell them apart, give each its slot (S2 first), save, review, apply. CoSTOS restarts by itself (about half a minute) and reads them | S2–S10 with values on the overview |
+| 5b | Metrics and the rest | **Settings → Installation**: the VictoriaMetrics address (and its token, kept outside the settings), history days, the web address, the PWM frequency (500 Hz; higher is not better); review, apply, CoSTOS restarts | `costos_*` series arriving |
 | 6 | Let it run | days, sunny ones among them; `costos_shadow_agree_today_percent` and the differences (ARCHITECTURE 9) | agreement as expected |
 
 ```
@@ -509,16 +516,22 @@ docker run -d --name costos --restart unless-stopped --network host \
   --privileged --stop-timeout 20 \
   -v costos:/data \
   -e TZ=Europe/Berlin \
-  ghcr.io/isarrider/costos --hat --shadow http://localhost:11110/ \
-  --web 0.0.0.0:8080 --metrics http://victoriametrics:8428
+  ghcr.io/isarrider/costos --hat --shadow http://localhost:11110/
 ```
+
+The web interface comes up on port 8080 by default; everything else of
+the installation (metrics, history, PWM frequency, the 1-Wire map) is
+set on the web interface (steps 5a, 5b), saved in the settings and kept
+across updates. The old options (`--web`, `--metrics`, `--onewire` …)
+still work and override the settings until W4 removes them; the log
+says when one does.
 
 `--stop-timeout 20` gives the daemon time to save the counters, the
 alarms and the unsent metrics at a `docker stop` or a reboot (Docker's
 default is 10 s, then it kills). While VictoriaMetrics is unreachable
 the samples wait: 1 h uncompressed, then compressed losslessly (about
 1.1 MB a day), up to 512 MB (well over a year)
-(`--metrics-raw-hours`, `--metrics-buffer-mb`; ARCHITECTURE 6.5).
+(Settings → Installation; ARCHITECTURE 6.5).
 
 **VictoriaMetrics v1.114.0 or later** (LTS line: v1.110.4 or later) is
 required: the compressed backlog is sent with `Content-Encoding: zstd`,
@@ -540,7 +553,7 @@ but the backlog after an outage would not.
 
 **Updating**: `docker pull ghcr.io/isarrider/costos`, then `docker stop
 costos && docker rm costos` and the same `docker run` (the state directory keeps counters,
-alarms, settings, `hat.json`, the unsent metrics and the web page's
+alarms, settings (with the 1-Wire map), users, the unsent metrics and the web page's
 history, all saved at the stop). **`docker stop` first, never `docker
 rm -f`**: `rm -f` kills at once (SIGKILL) and loses what the stop would
 have saved, like a power cut (6.5).
@@ -585,7 +598,7 @@ default). What brings CoSTOS back, and so ends the lost yield:
 
 | Part | Brings back CoSTOS after | Without it | Status |
 |---|---|---|---|
-| `--restart unless-stopped` | the stall guard's exit, a crash, **a reboot or a power cut** | CoSTOS stays off after any of these, and the pump with it, until someone notices | 🟢 **required**, in every `docker run` here |
+| `--restart unless-stopped` | the stall guard's exit, a crash, **a reboot or a power cut**, and CoSTOS's own restart after a settings change that needs one (exit 75) | CoSTOS stays off after any of these, and the pump with it, until someone notices | 🟢 **required**, in every `docker run` here |
 | the stall guard (always on in costosd) | a hung control loop: 30 s (needs the restart policy) | CoSTOS stays hung until you restart it | 🟢 built in, nothing to do |
 | the SoC watchdog (`RuntimeWatchdogSec=15`) | a hung kernel or Pi: the Pi reboots | the Pi stays hung until you power-cycle it | 🟡 optional, rare |
 
@@ -613,8 +626,7 @@ systemctl show -p RuntimeWatchdogUSec      # → RuntimeWatchdogUSec=15s
 #    after a reboot or power cut, and the stall guard needs it):
 docker run -d --name costos --restart unless-stopped --network host \
   --privileged --stop-timeout 20 -v costos:/data -e TZ=Europe/Berlin \
-  ghcr.io/isarrider/costos --hat --web 0.0.0.0:8080 \
-  --metrics http://victoriametrics:8428
+  ghcr.io/isarrider/costos --hat
 
 # 4. Check:
 docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' costos   # → unless-stopped
@@ -623,8 +635,10 @@ docker logs costos 2>&1 | grep watchdog    # → self-test ok; next morning: nig
 
 The HAT's watchdog and the stall guard need nothing more: they are on by
 default (only `--no-watchdog-test` turns the tests off, so it never goes
-into this command). After W4 the `docker run` keeps only the volume; the
-rest moves into the settings.
+into this command). The installation (web address, metrics, PWM
+frequency, the 1-Wire map) is in the settings (Settings → Installation
+and Sensors); after W4 the old options are gone too, and the `docker
+run` keeps only the volume and the Docker options.
 
 Step by step:
 
@@ -668,7 +682,7 @@ supply, the pump on its own mains plug, usually the same circuit):
 
 | | After a power cut | Why | Rating |
 |---|---|---|---|
-| Settings, revisions, users, `hat.json` | kept | written atomically when they change (temporary file, fsync, rename) | 🟢 |
+| Settings (with the 1-Wire map), revisions, users, the metrics token | kept | written atomically when they change (temporary file, fsync, rename) | 🟢 |
 | Latched alarms and the pump inhibit | kept | written at every change | 🟢 |
 | Counters (heat, pump hours, starts, energy) | **up to the last 10 minutes lost** | saved every 10 minutes and at a clean stop | 🟡 a few Wh |
 | Metrics of the minutes without power | a gap in Grafana | nothing ran | 🟢 expected |

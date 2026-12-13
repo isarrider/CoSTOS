@@ -1,20 +1,32 @@
 //! `costos-web`: the CoSTOS web interface (ARCHITECTURE 7).
 //!
-//! **Slice 1 (this crate today): the live overview, read-only.**
+//! **Open to everyone** (looking needs no login, ARCHITECTURE 7.5):
 //!
 //! | Route | What |
 //! |---|---|
-//! | `GET /history` | Charts of the in-memory history (`assets/history.js`): temperatures, pump speed, heat output on one time axis, alarm periods shaded |
 //! | `GET /` | The overview page ([`page`]): banners, system diagram ([`diagram`]), pump, control, shadow comparison, counters |
+//! | `GET /history` | Charts of the in-memory history (`assets/history.js`): temperatures, pump speed, heat output on one time axis, alarm periods shaded |
 //! | `GET /events` | Server-Sent Events: event `live` with the rendered `#live` fragment after every control second; htmx swaps it in |
-//! | `GET /api/status` | The latest [`Snapshot`] as JSON, for scripts and Home Assistant |
+//! | `GET /api/status` | The latest [`Snapshot`] as JSON (with the 1-Wire probes on the HAT), for scripts and Home Assistant |
 //! | `GET /api/history` | CoSTOS's own short-term history ([`history`]), averaged down: `?seconds=3600` (the last hour; default: all kept) or `?from=MS&to=MS` (Unix ms), and `&points=N` (default 720, at most 5000). Columnar JSON |
 //! | `GET /healthz` | for monitors (Docker's `HEALTHCHECK` via `costos-bringup health`, Uptime Kuma …): `ok` while control seconds arrive; 503 `starting` before the first, 503 `stalled` when none came for [`STALE_AFTER`] |
-//! | `GET /assets/…` | htmx, its SSE extension and the stylesheet, embedded in the binary |
+//! | `GET /assets/…` | htmx, its SSE extension, the stylesheet, the history charts and the theme switch, embedded in the binary |
+//! | `GET/POST /login`, `/setup`, `POST /logout` | The login ([`auth`]); the first user with the setup code from the log |
 //!
-//! Nothing can be changed through the interface yet, so it needs no login
-//! (ARCHITECTURE 7.5: status pages are readable without one). Settings,
-//! manual mode and the login come in later slices.
+//! **Behind the login** (every POST also checks the session's form
+//! token):
+//!
+//! | Route | What |
+//! |---|---|
+//! | `GET /settings` | The settings home: the revision in use, a waiting draft, the sections |
+//! | `GET/POST /settings/installation`, `POST …/token` | Web address, history, metrics, PWM frequency ([`doc`], W2); the metrics token (a file of its own) |
+//! | `GET/POST /settings/sensors` | Which 1-Wire probe is which, offsets, the clone check (W2) |
+//! | `GET /settings/review`, `POST /settings/apply`, `POST /settings/discard` | The draft's changes against the revision in use, apply or discard |
+//! | `/settings/users…` | Users and passwords |
+//!
+//! The settings pages never change the settings in use directly: they
+//! save a draft into the same revision store `costosd` reads ([`doc`]),
+//! and only an applied draft becomes the next revision.
 //!
 //! **How it is wired into the daemon.** [`Web::start`] binds the address
 //! right away (so a busy port is an error at start-up, not a silent

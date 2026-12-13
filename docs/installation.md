@@ -96,7 +96,7 @@ be BX Plus inputs S1–S8.
     silicone cable (like S4/S5), and one Pt1000 for the collector (S1).
     A dead probe is then swapped in minutes: the ROM ID only tells CoSTOS
     which probe is which slot, so the new one is just assigned to the old
-    one's slot (today in `hat.json`, with W2 in the web interface).
+    one's slot on the web interface (Settings → Sensors; its old entry can then be forgotten). The new probe starts without the old one's offset.
   - The new sensors read slightly differently from the old Pt1000s (about
     ±0.5 K, different seat in the sleeve). Per-sensor calibration
     offsets, set against the BX Plus during shadow mode, keep the
