@@ -96,7 +96,7 @@ Run them as root, or as a user in the `gpio` group with write access to
 
 Before any test, with the HAT on the Pi, CoSTOS stopped, nothing on the
 terminals. Black probe on **TP5 (AGND)** or any GND; the values are rev
-B's (Gemini's simulation; the board shows only the pad names TP1–TP5):
+B's (Gemini's simulation, also printed on the board's back):
 
 | What | Where | Expected | If not |
 |---|---|---|---|

@@ -638,13 +638,33 @@ Two findings on the board:
 | No DS2482 | D4's unfitted DS2482 fallback isn't on rev B (no U10, pins 3/5 unconnected). The 5 V buses reach ≈ 90 m in simulation, so it isn't needed here | 🟢 accepted, D4 noted |
 | Decoupling far from the comparators | No 100 nF next to any LM393 supply pin: nearest capacitor to U1 8.7 mm (C104), to U3 ≈ 10 mm (C21), to U4 ≈ 13 mm (C301). For slow comparators with hysteresis this works; good practice is ≤ 2–3 mm, most of all at U3, which switches at 60 kHz. Moving C104, C21 and C301 next to pin 8 of U1, U3 and U4 costs nothing | 🟡 cheap to fix in the next upload |
 
+**Order:** superseded by the upload of 13 Dec (below), which only adds
+silkscreen.
+
+**Check of the upload of 13 Dec 2026 — silkscreen** (branch
+`CoSTOS_Hats_2026_12_13`, based on main of 13 Dec). Asked of Gemini: the
+back reference from B.Fab onto B.SilkS, and LED names next to the LEDs.
+
+| Point | Found | Rating |
+|---|---|---|
+| Netlist, BOM, both boards | unchanged except the date | 🟢 |
+| Copper and placement | no footprint moved; tracks (4077) and vias (515) the same on the onewire board, likewise on the all-Pt1000 board | 🟢 |
+| Back silkscreen | 14 lines, 1.0 mm text with a 0.15 mm line (JLCPCB's guideline): board name, URL, J6 and J2 pinouts with levels, every GPIO, TP1–TP5 with their values, every LED. Rendered with the solder mask: no text on a pad | 🟢 |
+| LED names (top) | PWR, WD, FAULT, V_DRV, PUMP, 1W-A, 1W-B, each 2.25 mm right of its LED (D2, D3, D36, D33, D12, D34, D35), 0.8 mm like the pin names | 🟢 |
+| HAT check, onewire board | DRC clean; REL1 left off, **163 placements** (run 49109859231, 2nd attempt; the 1st failed installing KiCad, see below) | 🟢 |
+| HAT check, all-Pt1000 board | **1 × silk_over_copper**: its "FAULT" label touches a pad, so JLCPCB would clip part of the text. Not ordered (D31), cosmetic; the check fails for the branch because of it | 🟡 fix at the next all-Pt1000 change |
+| Gemini's DRC report in the bundle | still dated 10 Dec, so not made from this upload; the HAT check is what counts | 🟡 |
+| Decoupling (recheck above) | not in this upload's request; unchanged | 🟡 open, optional |
+
+The first HAT check attempt failed before KiCad was installed: the
+runner's extra Microsoft apt source answered 403. Both KiCad workflows
+now drop that source before `apt-get update`.
+
 **Order:** 2 × the onewire edition from `CoSTOS_HAT_RevB` on branch
-`CoSTOS_Hats_2026_12_12` (D31), with the files of HAT check run
-48987985390 (`hat-fab` download) or `python3 tools/fab/fab.py` on the
-branch; lead-free HASL or ENIG and lead-free assembly (D32). Optional
-before ordering: move the back reference from B.Fab to B.SilkS and add
-LED names (PWR, V_DRV, WD, FAULT, PUMP, 1W-A, 1W-B) next to the LEDs;
-silkscreen costs nothing and needs no new check beyond the HAT check.
+`CoSTOS_Hats_2026_12_13` (D31): the order files from `python3
+tools/fab/fab.py` on the branch (the HAT check run's `hat-fab`
+download is not kept when the job fails on the other board); lead-free
+HASL or ENIG and lead-free assembly (D32).
 
 **REL1 left off this order** (11 Dec 2026, owner): the reference
 installation doesn't use REL1, so `fab.py` drops its driver from the

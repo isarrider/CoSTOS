@@ -1,7 +1,7 @@
 # CoSTOS HAT: 1-Wire edition
 
 Status: **rev B, ready to order** (Gemini's KiCad project, upload of
-12 Dec 2026, `CoSTOS_HAT_RevB` on branch `CoSTOS_Hats_2026_12_12`; checked in
+13 Dec 2026, `CoSTOS_HAT_RevB` on branch `CoSTOS_Hats_2026_12_13`; checked in
 [HAT-development 4.2](HAT-development.md#42-review-of-geminis-discrete-front-end-branch-costos_hats-d28-d29)).
 Not built or tested yet: the [bring-up guide](bring-up.md) tests every
 block before the pump is connected. This page describes the 1-Wire
@@ -598,20 +598,15 @@ without the docs open. Silkscreen is free on both sides at JLCPCB, so this
 costs nothing. Rules: text at least 1 mm high with a 0.15 mm line (most of
 it 1.2–1.4 mm), nothing printed over pads or under terminal bodies.
 
-**What rev B prints** (upload of 12 Dec 2026, rendered from the board
+**What rev B prints** (upload of 13 Dec 2026, rendered from the board
 file's silkscreen layers; HAT-development 4.2):
 
 | Where | What is printed | Read when | Readability |
 |---|---|---|---|
 | Top, at each terminal | Pin names at every pin (PT1+ PT1−, 5V DQ GND twice, PWM GND FB, +5V REL) and the block names PT1, 1W-A, 1W-B | while wiring, HAT on the Pi | 🟢 the most useful text |
-| Top, everywhere | The reference of every part (D2, D3, D36, TP1–TP5, JP1, …); the LEDs carry only their reference, so 4.8 says which is which | bring-up, fault finding | 🟡 small, needs the docs |
-| Bottom | **nothing** | | 🔴 a free side left empty |
-
-Gemini's board file also holds a full reference text (every terminal pin
-with its level, every GPIO with its use, TP1–TP5 with their expected
-values, the LED meanings, the repository URL) and the J1/J6 notes, but
-on the **Fab layers** (F.Fab / B.Fab), which JLCPCB doesn't print. They
-show in KiCad and in the exported drawings only.
+| Top, at the LEDs | PWR, WD, FAULT, V_DRV, PUMP, 1W-A, 1W-B next to each LED (4.8) | any time, HAT on the Pi | 🟢 |
+| Top, everywhere | The reference of every part (D2, R31, TP1–TP5, JP1, …), small | bring-up, fault finding, with section 12 | 🟡 small |
+| Bottom | Board name and URL, the J6 and J2 pinouts with levels, every GPIO with its use, TP1–TP5 with their expected values, what each LED means (1.0 mm text) | before mounting, or with the HAT off | 🟡 hidden once on the Pi |
 
 The plan these docs made before rev B (D21) printed more:
 
