@@ -225,6 +225,7 @@ version = "0.1.0"
 dependencies = [
  "argon2",
  "axum",
+ "costos-config",
  "getrandom 0.4.4",
  "http-body-util",
  "maud",

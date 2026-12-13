@@ -28,6 +28,7 @@
 
 pub mod auth;
 pub mod diagram;
+pub mod doc;
 pub mod history;
 pub mod page;
 pub mod snapshot;
@@ -72,6 +73,8 @@ pub struct AppState {
     pub auth: Arc<Auth>,
     /// When the last control second arrived (monotonic), for `/healthz`.
     pub beat: Beat,
+    /// The settings document (the settings pages).
+    pub doc: Arc<doc::Doc>,
 }
 
 /// When the last control second arrived; `None` before the first.
@@ -84,6 +87,12 @@ pub const STALE_AFTER: Duration = Duration::from_secs(10);
 impl FromRef<AppState> for Beat {
     fn from_ref(s: &AppState) -> Self {
         Arc::clone(&s.beat)
+    }
+}
+
+impl FromRef<AppState> for Arc<doc::Doc> {
+    fn from_ref(s: &AppState) -> Self {
+        Arc::clone(&s.doc)
     }
 }
 
@@ -117,8 +126,13 @@ impl Web {
     /// Binds `addr` and starts serving in a background thread, keeping
     /// `history_seconds` of history in memory (0 = none).
     /// `auth` holds the users and sessions (`Auth::open` on the state
-    /// directory).
-    pub fn start(addr: SocketAddr, history_seconds: u64, auth: Arc<Auth>) -> io::Result<Self> {
+    /// directory), `doc` the settings document (`doc::Doc::open` on it).
+    pub fn start(
+        addr: SocketAddr,
+        history_seconds: u64,
+        auth: Arc<Auth>,
+        doc: Arc<doc::Doc>,
+    ) -> io::Result<Self> {
         let std_listener = std::net::TcpListener::bind(addr)?;
         std_listener.set_nonblocking(true)?;
         let bound = std_listener.local_addr()?;
@@ -130,6 +144,7 @@ impl Web {
             history: Arc::clone(&history),
             auth,
             beat: Arc::clone(&beat),
+            doc,
         };
         std::thread::Builder::new()
             .name("costos-web".into())
@@ -237,6 +252,14 @@ pub fn router(state: AppState) -> Router {
         .route("/logout", post(logout_post))
         .route("/setup", get(setup_page).post(setup_post))
         .route("/settings", get(settings_page))
+        .route(
+            "/settings/installation",
+            get(installation_page).post(installation_post),
+        )
+        .route("/settings/installation/token", post(token_post))
+        .route("/settings/review", get(review_page))
+        .route("/settings/apply", post(apply_post))
+        .route("/settings/discard", post(discard_post))
         .route("/settings/users", get(users_page))
         .route("/settings/users/add", post(users_add))
         .route("/settings/users/remove", post(users_remove))
@@ -466,16 +489,260 @@ fn to_login(next: &str) -> Response {
     Redirect::to(&format!("/login?next={next}")).into_response()
 }
 
-async fn settings_page(State(auth): State<Arc<Auth>>, headers: HeaderMap) -> Response {
-    match current(&auth, &headers) {
-        Some((_, s)) => {
-            let who = page::Who {
-                user: &s.user,
-                csrf: &s.csrf,
-            };
-            Html(page::settings(who).into_string()).into_response()
+/// What the settings home says after an apply: `?applied=N&restart=1`.
+#[derive(serde::Deserialize)]
+struct AppliedQuery {
+    applied: Option<u64>,
+    #[serde(default)]
+    restart: bool,
+}
+
+async fn settings_page(
+    State(auth): State<Arc<Auth>>,
+    State(doc): State<Arc<doc::Doc>>,
+    Query(q): Query<AppliedQuery>,
+    headers: HeaderMap,
+) -> Response {
+    let Some((_, s)) = current(&auth, &headers) else {
+        return to_login("/settings");
+    };
+    let who = page::Who {
+        user: &s.user,
+        csrf: &s.csrf,
+    };
+    let Some(status) = blocking(move || page::DocStatus {
+        active: doc.active_label(),
+        draft: doc.draft().is_some(),
+    })
+    .await
+    else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let applied = q.applied.map(|n| {
+        if q.restart {
+            format!(
+                "Revision {n} applied. CoSTOS restarts by itself to use it (about half a minute; \
+                 this page may not answer meanwhile)."
+            )
+        } else {
+            format!("Revision {n} applied: in use from the next control second.")
         }
-        None => to_login("/settings"),
+    });
+    Html(page::settings(who, &status, applied.as_deref().map(|m| (true, m))).into_string())
+        .into_response()
+}
+
+/// The installation page for a session: the form's values (the
+/// document's, or what was typed), and a message.
+async fn installation_view(
+    doc: Arc<doc::Doc>,
+    s: &Session,
+    form: Option<page::InstallationForm>,
+    msg: Option<(bool, String)>,
+) -> Response {
+    let r = blocking(move || {
+        let f = match form {
+            Some(f) => Ok(f),
+            None => doc.editing().map(|(st, _)| doc::form_of(&st.installation)),
+        };
+        (f, doc.token_set())
+    })
+    .await;
+    let Some((f, token_set)) = r else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let who = page::Who {
+        user: &s.user,
+        csrf: &s.csrf,
+    };
+    match f {
+        Ok(f) => Html(
+            page::installation(
+                who,
+                &f,
+                token_set,
+                msg.as_ref().map(|(ok, m)| (*ok, m.as_str())),
+            )
+            .into_string(),
+        )
+        .into_response(),
+        Err(e) => (StatusCode::SERVICE_UNAVAILABLE, e).into_response(),
+    }
+}
+
+async fn installation_page(
+    State(auth): State<Arc<Auth>>,
+    State(doc): State<Arc<doc::Doc>>,
+    headers: HeaderMap,
+) -> Response {
+    match current(&auth, &headers) {
+        Some((_, s)) => installation_view(doc, &s, None, None).await,
+        None => to_login("/settings/installation"),
+    }
+}
+
+async fn installation_post(
+    State(auth): State<Arc<Auth>>,
+    State(doc): State<Arc<doc::Doc>>,
+    headers: HeaderMap,
+    Form(f): Form<page::InstallationForm>,
+) -> Response {
+    let s = match check_post(&auth, &headers, &f.csrf) {
+        Ok((_, s)) => s,
+        Err(r) => return r,
+    };
+    let d = Arc::clone(&doc);
+    let user = s.user.clone();
+    let form = f.clone();
+    let r = blocking(move || {
+        let (mut st, base) = d.editing()?;
+        st.installation = doc::installation_from(&form, &st.installation)?;
+        d.save_draft(&st, base, &user)
+    })
+    .await;
+    match r {
+        Some(Ok(())) => {
+            eprintln!("web: {} saved a draft (installation)", s.user);
+            Redirect::to("/settings/review").into_response()
+        }
+        // Not saved: the form again, with what was typed and why.
+        Some(Err(e)) => installation_view(doc, &s, Some(f), Some((false, e))).await,
+        None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct TokenForm {
+    #[serde(default)]
+    csrf: String,
+    #[serde(default)]
+    token: String,
+    #[serde(default)]
+    remove: Option<String>,
+}
+
+async fn token_post(
+    State(auth): State<Arc<Auth>>,
+    State(doc): State<Arc<doc::Doc>>,
+    headers: HeaderMap,
+    Form(f): Form<TokenForm>,
+) -> Response {
+    let s = match check_post(&auth, &headers, &f.csrf) {
+        Ok((_, s)) => s,
+        Err(r) => return r,
+    };
+    let remove = f.remove.is_some();
+    if !remove && f.token.trim().is_empty() {
+        return installation_view(doc, &s, None, Some((false, "the token is empty".into()))).await;
+    }
+    let d = Arc::clone(&doc);
+    let r = blocking(move || d.set_token((!remove).then_some(f.token.as_str()))).await;
+    match r {
+        Some(Ok(())) => {
+            // Never the token itself in the log.
+            eprintln!(
+                "web: {} {} the metrics token",
+                s.user,
+                if remove { "removed" } else { "set" }
+            );
+            let m = if remove {
+                "Token removed; used from the next start of CoSTOS."
+            } else {
+                "Token set; used from the next start of CoSTOS."
+            };
+            installation_view(doc, &s, None, Some((true, m.into()))).await
+        }
+        Some(Err(e)) => installation_view(doc, &s, None, Some((false, e))).await,
+        None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// The review page for a session, with a message.
+async fn review_view(doc: Arc<doc::Doc>, s: &Session, msg: Option<(bool, String)>) -> Response {
+    let Some(r) = blocking(move || doc.review()).await else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let who = page::Who {
+        user: &s.user,
+        csrf: &s.csrf,
+    };
+    match r {
+        Ok(r) => Html(
+            page::review(
+                who,
+                r.as_ref(),
+                msg.as_ref().map(|(ok, m)| (*ok, m.as_str())),
+            )
+            .into_string(),
+        )
+        .into_response(),
+        Err(e) => (StatusCode::SERVICE_UNAVAILABLE, e).into_response(),
+    }
+}
+
+async fn review_page(
+    State(auth): State<Arc<Auth>>,
+    State(doc): State<Arc<doc::Doc>>,
+    headers: HeaderMap,
+) -> Response {
+    match current(&auth, &headers) {
+        Some((_, s)) => review_view(doc, &s, None).await,
+        None => to_login("/settings/review"),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct ApplyForm {
+    #[serde(default)]
+    csrf: String,
+    #[serde(default)]
+    note: String,
+}
+
+async fn apply_post(
+    State(auth): State<Arc<Auth>>,
+    State(doc): State<Arc<doc::Doc>>,
+    headers: HeaderMap,
+    Form(f): Form<ApplyForm>,
+) -> Response {
+    let s = match check_post(&auth, &headers, &f.csrf) {
+        Ok((_, s)) => s,
+        Err(r) => return r,
+    };
+    let d = Arc::clone(&doc);
+    let user = s.user.clone();
+    match blocking(move || d.apply(&user, &f.note)).await {
+        Some(Ok((n, restart))) => {
+            eprintln!("web: {} applied settings revision {n}", s.user);
+            Redirect::to(&format!(
+                "/settings?applied={n}{}",
+                if restart { "&restart=true" } else { "" }
+            ))
+            .into_response()
+        }
+        Some(Err(e)) => review_view(doc, &s, Some((false, e))).await,
+        None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+async fn discard_post(
+    State(auth): State<Arc<Auth>>,
+    State(doc): State<Arc<doc::Doc>>,
+    headers: HeaderMap,
+    Form(f): Form<CsrfForm>,
+) -> Response {
+    let s = match check_post(&auth, &headers, &f.csrf) {
+        Ok((_, s)) => s,
+        Err(r) => return r,
+    };
+    let d = Arc::clone(&doc);
+    match blocking(move || d.discard()).await {
+        Some(Ok(())) => {
+            eprintln!("web: {} discarded the settings draft", s.user);
+            review_view(doc, &s, Some((true, "Draft discarded.".into()))).await
+        }
+        Some(Err(e)) => review_view(doc, &s, Some((false, e))).await,
+        None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
 
@@ -789,10 +1056,36 @@ mod tests {
     #[test]
     fn start_binds_and_reports_busy_port() {
         let auth = Arc::new(Auth::in_memory());
-        let web = Web::start("127.0.0.1:0".parse().unwrap(), 60, Arc::clone(&auth)).unwrap();
-        assert!(Web::start(web.addr(), 0, auth).is_err());
+        let doc = test_doc("start");
+        let web = Web::start(
+            "127.0.0.1:0".parse().unwrap(),
+            60,
+            Arc::clone(&auth),
+            Arc::clone(&doc),
+        )
+        .unwrap();
+        assert!(Web::start(web.addr(), 0, auth, doc).is_err());
         web.publish(Snapshot::example(), 1000);
         assert_eq!(web.history_len(), (1, 60));
+    }
+
+    /// A settings store in a fresh temporary directory, with the
+    /// reference installation as revision 1 (as costosd's first start).
+    fn test_doc(name: &str) -> Arc<doc::Doc> {
+        let d = std::env::temp_dir().join(format!("costos-web-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        costos_config::store::Store::open(d.join("settings"), 10)
+            .unwrap()
+            .save(
+                &costos_config::Settings::reference(),
+                0,
+                "costosd",
+                "first",
+                1,
+            )
+            .unwrap();
+        Arc::new(doc::Doc::open(&d, 10).unwrap())
     }
 
     fn state(rx: watch::Receiver<Latest>, seconds: u64) -> AppState {
@@ -801,6 +1094,10 @@ mod tests {
             history: Arc::new(RwLock::new(History::new(seconds))),
             auth: Arc::new(Auth::in_memory()),
             beat: Arc::new(Mutex::new(None)),
+            doc: test_doc(&format!(
+                "state-{seconds}-{:?}",
+                std::thread::current().id()
+            )),
         }
     }
 
@@ -867,6 +1164,163 @@ mod tests {
             set,
             String::from_utf8_lossy(&bytes).into_owned(),
         )
+    }
+
+    /// Logs a first user in and returns the session cookie's token and
+    /// its form token.
+    async fn logged_in(st: &AppState, app: &Router) -> (String, String) {
+        let code = st.auth.setup_code().unwrap();
+        let r = send(
+            app.clone(),
+            "POST",
+            "/setup",
+            None,
+            Some(&format!(
+                "code={code}&name=alex&password=longenough&password2=longenough"
+            )),
+        )
+        .await;
+        let token =
+            r.2.split(';')
+                .next()
+                .unwrap()
+                .split_once('=')
+                .unwrap()
+                .1
+                .to_owned();
+        let csrf = st.auth.session(&token).unwrap().csrf;
+        (token, csrf)
+    }
+
+    /// The installation page over HTTP: login needed, the form token
+    /// checked, a bad value shown again with the reason, a good one saved
+    /// as a draft, reviewed (the PWM marked "restart"), applied as the
+    /// next revision by the user; the token set without ever being shown.
+    #[tokio::test]
+    async fn installation_draft_review_apply() {
+        let (_tx, rx) = watch::channel::<Latest>(None);
+        let st = state(rx, 1);
+        let app = router(st.clone());
+        let r = send(app.clone(), "GET", "/settings/installation", None, None).await;
+        assert_eq!(r.1, "/login?next=/settings/installation");
+        let (cookie, csrf) = logged_in(&st, &app).await;
+
+        let r = send(
+            app.clone(),
+            "GET",
+            "/settings/installation",
+            Some(&cookie),
+            None,
+        )
+        .await;
+        assert_eq!(r.0, StatusCode::OK);
+        assert!(r.3.contains("Higher is not better") && r.3.contains("Which frequency?"));
+        assert!(
+            r.3.contains(r#"value="500""#),
+            "the document's PWM frequency"
+        );
+
+        let form = |hz: &str, csrf: &str| {
+            format!(
+                "csrf={csrf}&web=0.0.0.0%3A8080&history_days=7&metrics_url=&raw_hours=1\
+                 &buffer_mb=512&clock_wait=on&pwm_hz={hz}"
+            )
+        };
+        // Wrong form token: refused.
+        let r = send(
+            app.clone(),
+            "POST",
+            "/settings/installation",
+            Some(&cookie),
+            Some(&form("1000", "x")),
+        )
+        .await;
+        assert_eq!(r.0, StatusCode::FORBIDDEN);
+        // Out of range: the form again, with the reason and what was typed.
+        let r = send(
+            app.clone(),
+            "POST",
+            "/settings/installation",
+            Some(&cookie),
+            Some(&form("5000", &csrf)),
+        )
+        .await;
+        assert_eq!(r.0, StatusCode::OK);
+        assert!(
+            r.3.contains("installation.pwm_hz") && r.3.contains(r#"value="5000""#),
+            "{}",
+            r.3
+        );
+        assert!(st.doc.draft().is_none());
+        // Good: a draft, then the review.
+        let r = send(
+            app.clone(),
+            "POST",
+            "/settings/installation",
+            Some(&cookie),
+            Some(&form("1000", &csrf)),
+        )
+        .await;
+        assert_eq!(
+            (r.0, r.1.as_str()),
+            (StatusCode::SEE_OTHER, "/settings/review")
+        );
+        let r = send(app.clone(), "GET", "/settings/review", Some(&cookie), None).await;
+        assert!(
+            r.3.contains("installation.pwm_hz") && r.3.contains(">restart<"),
+            "{}",
+            r.3
+        );
+        // Apply with a note.
+        let r = send(
+            app.clone(),
+            "POST",
+            "/settings/apply",
+            Some(&cookie),
+            Some(&format!("csrf={csrf}&note=pump+asks+for+1+kHz")),
+        )
+        .await;
+        assert_eq!(
+            (r.0, r.1.as_str()),
+            (StatusCode::SEE_OTHER, "/settings?applied=2&restart=true")
+        );
+        let rev = st.doc.active().unwrap();
+        assert_eq!((rev.revision, rev.settings.installation.pwm_hz), (2, 1000));
+        assert_eq!(
+            (rev.author.as_str(), rev.note.as_str()),
+            ("alex", "pump asks for 1 kHz")
+        );
+        let r = send(
+            app.clone(),
+            "GET",
+            "/settings?applied=2&restart=true",
+            Some(&cookie),
+            None,
+        )
+        .await;
+        assert!(r.3.contains("restarts by itself"));
+
+        // The token: set, then the page says so but never shows it.
+        let r = send(
+            app.clone(),
+            "POST",
+            "/settings/installation/token",
+            Some(&cookie),
+            Some(&format!("csrf={csrf}&token=s3cr3t-value")),
+        )
+        .await;
+        assert!(r.3.contains("Token set") && !r.3.contains("s3cr3t-value"));
+        assert!(st.doc.token_set());
+        let r = send(
+            app.clone(),
+            "POST",
+            "/settings/installation/token",
+            Some(&cookie),
+            Some(&format!("csrf={csrf}&remove=1")),
+        )
+        .await;
+        assert!(r.3.contains("Token removed"));
+        assert!(!st.doc.token_set());
     }
 
     /// The whole login flow over HTTP: setup with the code, the cookie,

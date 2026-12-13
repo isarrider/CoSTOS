@@ -303,18 +303,278 @@ pub fn setup(error: Option<&str>) -> Markup {
     )
 }
 
-/// The settings home: one link per section.
+/// The settings home: the revision in use, a waiting draft, one link per
+/// section.
 #[must_use]
-pub fn settings(who: Who<'_>) -> Markup {
+pub fn settings(who: Who<'_>, doc: &DocStatus, msg: Option<(bool, &str)>) -> Markup {
     frame(
         "settings",
         Page::Settings,
         Some(who),
         &html! {
+            (message(msg))
             section class="card form" {
                 h2 { "Settings" }
+                p class="hint" { "In use: " (doc.active) }
+                @if doc.draft {
+                    p class="msg ok" { "A draft waits: " a href="/settings/review" { "review and apply it" } }
+                }
                 ul class="sections" {
+                    li { a href="/settings/installation" { "Installation" } span class="hint" { " web address, history, metrics, PWM frequency" } }
                     li { a href="/settings/users" { "Users" } span class="hint" { " who may change settings, passwords" } }
+                }
+            }
+        },
+    )
+}
+
+/// What the settings home says about the document: the revision in use
+/// and whether a draft waits.
+#[derive(Clone, Debug, Default)]
+pub struct DocStatus {
+    /// `revision N (note, author)` in use.
+    pub active: String,
+    /// A draft waits for review.
+    pub draft: bool,
+}
+
+/// The installation section as the form shows and returns it (W2): the
+/// document's values, or what was typed when saving failed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+pub struct InstallationForm {
+    /// The session's form token.
+    #[serde(default)]
+    pub csrf: String,
+    /// `HOST:PORT`, empty = off.
+    #[serde(default)]
+    pub web: String,
+    /// Days, 1-31.
+    #[serde(default)]
+    pub history_days: String,
+    /// `http://HOST:PORT`, empty = off.
+    #[serde(default)]
+    pub metrics_url: String,
+    /// Hours, 1-24.
+    #[serde(default)]
+    pub raw_hours: String,
+    /// MB, 1-4096.
+    #[serde(default)]
+    pub buffer_mb: String,
+    /// The checkbox: present (`on`) when ticked.
+    #[serde(default)]
+    pub clock_wait: Option<String>,
+    /// Hz, 100-4000.
+    #[serde(default)]
+    pub pwm_hz: String,
+}
+
+/// The frequency guide behind "Which frequency?" (ARCHITECTURE 5.3).
+const PWM_GUIDE: [(&str, &str, &str); 5] = [
+    (
+        "500 Hz (default)",
+        "every listed solar pump; what the RESOL controller uses",
+        "🟢 recommended",
+    ),
+    (
+        "1000 Hz",
+        "the pump's datasheet names 1 kHz as nominal (some Wilo)",
+        "🟢",
+    ),
+    ("200 Hz", "a slow optocoupler in the signal path", "🟡"),
+    ("100 Hz", "the bottom of the range; nothing needs it", "🟡"),
+    (
+        "2000–4000 Hz",
+        "only a load that asks for it (0–10 V converter, fan); the readback is least exact there",
+        "🟡",
+    ),
+];
+
+/// The installation page: addresses, recording, metrics, the PWM
+/// frequency (with its "higher is not better" note) and the metrics
+/// token, which is a file of its own and never part of a revision.
+#[must_use]
+pub fn installation(
+    who: Who<'_>,
+    f: &InstallationForm,
+    token_set: bool,
+    msg: Option<(bool, &str)>,
+) -> Markup {
+    frame(
+        "settings · installation",
+        Page::Settings,
+        Some(who),
+        &html! {
+            p class="crumbs" { a href="/settings" { "Settings" } " › Installation" }
+            (message(msg))
+            form method="post" action="/settings/installation" {
+                (csrf_field(who))
+                section class="card form" {
+                    h2 { "Web interface" }
+                    label { "Address (HOST:PORT; 0.0.0.0:8080 = port 8080 on every interface)"
+                        input name="web" value=(f.web) placeholder="0.0.0.0:8080" autocomplete="off"; }
+                    p class="hint" { "Empty turns the web interface off; the settings can then only be changed on the command line." }
+                    label { "History kept for the charts, days (1–31)"
+                        input name="history_days" type="number" min="1" max="31" required value=(f.history_days); }
+                    p class="hint" { "About 0.35 MB a day with the HAT. Kept in memory, saved at a clean stop." }
+                }
+                section class="card form" {
+                    h2 { "Metrics (VictoriaMetrics)" }
+                    label { "Address (http://HOST:PORT; empty = no metrics)"
+                        input name="metrics_url" value=(f.metrics_url) placeholder="http://victoriametrics:8428" autocomplete="off"; }
+                    p class="hint" { "VictoriaMetrics v1.114.0 or later (the samples are sent zstd-compressed). The token is set below, outside the settings." }
+                    label { "While it can't be reached: hours kept uncompressed (1–24)"
+                        input name="raw_hours" type="number" min="1" max="24" required value=(f.raw_hours); }
+                    label { "All waiting samples together at most, MB (1–4096)"
+                        input name="buffer_mb" type="number" min="1" max="4096" required value=(f.buffer_mb); }
+                    label class="check" {
+                        input type="checkbox" name="clock_wait" checked[f.clock_wait.is_some()];
+                        " Hold samples until the clock is synchronized (recommended: never sends a wrong time)"
+                    }
+                }
+                section class="card form" {
+                    h2 { "Pump output" }
+                    label { "PWM frequency, Hz (100–4000)"
+                        input name="pwm_hz" type="number" min="100" max="4000" required value=(f.pwm_hz); }
+                    p class="note" {
+                        strong { "Higher is not better. " }
+                        "The pump only reads the duty. 500 Hz suits every listed solar pump (the RESOL uses 512 Hz); "
+                        "choose 1000 Hz only if the pump's datasheet names it as nominal, and more only for a load that asks for it."
+                    }
+                    details class="guide" {
+                        summary { "Which frequency?" }
+                        table {
+                            thead { tr { th { "Frequency" } th { "When" } th { "Rating" } } }
+                            tbody {
+                                @for (hz, when, rating) in PWM_GUIDE {
+                                    tr { td { (hz) } td { (when) } td { (rating) } }
+                                }
+                            }
+                        }
+                        p class="hint" { "A higher frequency also radiates more edges from the cable (500 Hz: 8 times fewer than 4 kHz)." }
+                    }
+                }
+                section class="card form" {
+                    p class="hint" {
+                        "Saving makes a draft; nothing changes before you apply it on the review page. "
+                        "These values are read when CoSTOS starts, so applying them restarts it by itself "
+                        "(about half a minute; the pump is off meanwhile)."
+                    }
+                    button type="submit" { "Save as draft and review" }
+                }
+            }
+            section class="card form" {
+                h2 { "Metrics token" }
+                p class="hint" {
+                    "Sent to VictoriaMetrics as a bearer token. Kept in its own file in the state directory, "
+                    "never in a settings revision, and never shown here. "
+                    @if token_set { strong { "A token is set." } } @else { "No token is set." }
+                    " Used from the next start of CoSTOS."
+                }
+                form method="post" action="/settings/installation/token" {
+                    (csrf_field(who))
+                    label { "New token"
+                        input type="password" name="token" autocomplete="off"; }
+                    button type="submit" { "Set" }
+                }
+                @if token_set {
+                    form method="post" action="/settings/installation/token" {
+                        (csrf_field(who))
+                        input type="hidden" name="remove" value="1";
+                        button type="submit" class="link danger" { "Remove the token" }
+                    }
+                }
+            }
+        },
+    )
+}
+
+/// One changed field on the review page.
+#[derive(Clone, Debug)]
+pub struct ReviewRow {
+    /// The field's path (`installation.pwm_hz`).
+    pub field: String,
+    /// Before.
+    pub from: String,
+    /// After.
+    pub to: String,
+    /// Only applies at a restart.
+    pub restart: bool,
+}
+
+/// What the review page shows.
+#[derive(Clone, Debug)]
+pub struct Review {
+    /// The draft's author and when it was saved (text).
+    pub by: String,
+    /// The revision it was made from, and the newest one now.
+    pub based_on: u64,
+    /// The newest revision.
+    pub newest: u64,
+    /// The changes.
+    pub rows: Vec<ReviewRow>,
+}
+
+/// The review page: the draft's changes against the settings in use,
+/// a note, apply or discard. `None`: there is no draft.
+#[must_use]
+pub fn review(who: Who<'_>, r: Option<&Review>, msg: Option<(bool, &str)>) -> Markup {
+    frame(
+        "settings · review",
+        Page::Settings,
+        Some(who),
+        &html! {
+            p class="crumbs" { a href="/settings" { "Settings" } " › Review" }
+            (message(msg))
+            @if let Some(r) = r {
+                section class="card form" {
+                    h2 { "Review the draft" }
+                    p class="hint" { "Draft by " (r.by) ", made from revision " (r.based_on) "." }
+                    @if r.based_on != r.newest {
+                        p class="msg err" role="alert" {
+                            "Revision " (r.newest) " was applied since this draft was made. "
+                            "Applying it would overwrite that change, so it is refused: discard the draft and edit again."
+                        }
+                    }
+                    @if r.rows.is_empty() {
+                        p { "The draft changes nothing." }
+                    } @else {
+                        table class="changes" {
+                            thead { tr { th { "Setting" } th { "Now" } th { "After" } } }
+                            tbody {
+                                @for row in &r.rows {
+                                    tr {
+                                        td { code { (row.field) } @if row.restart { " " span class="chip" title="read at the start" { "restart" } } }
+                                        td { (row.from) }
+                                        td { (row.to) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    @if r.rows.iter().any(|x| x.restart) {
+                        p class="note" {
+                            "Changes marked " span class="chip" { "restart" } " are read when CoSTOS starts. "
+                            "Applying saves everything and restarts CoSTOS by itself: about half a minute, the pump is off meanwhile. "
+                            "The other changes apply from the next control second."
+                        }
+                    } @else if !r.rows.is_empty() {
+                        p class="hint" { "Applies from the next control second, without a restart." }
+                    }
+                    form method="post" action="/settings/apply" {
+                        (csrf_field(who))
+                        label { "Note: what it changes and why (kept with the revision)"
+                            input name="note" maxlength="200" autocomplete="off"; }
+                        button type="submit" disabled[r.based_on != r.newest] { "Apply" }
+                    }
+                    form method="post" action="/settings/discard" {
+                        (csrf_field(who))
+                        button type="submit" class="link danger" { "Discard the draft" }
+                    }
+                }
+            } @else {
+                section class="card form" {
+                    h2 { "Review" }
+                    p { "There is no draft. Changes made on a settings page are saved as a draft and reviewed here before they apply." }
                 }
             }
         },

@@ -8,6 +8,8 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+# The settings document and its revision store (the settings pages, W2).
+costos-config.workspace = true
 argon2 = "0.6.0"
 axum = "0.8"
 getrandom = "0.4.4"

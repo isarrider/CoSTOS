@@ -721,10 +721,16 @@ fn run(o: &Options) -> Result<Ended, String> {
                     "web: no users yet: open /setup and make the first user with the setup code {code}"
                 );
             }
+            // The settings pages edit the same revision store as the
+            // settings commands; this loop picks up what they apply at
+            // its next second (settings::Live).
+            let doc = costos_web::doc::Doc::open(&o.state_dir, settings::KEEP_REVISIONS)
+                .map_err(|e| format!("web: settings: {e}"))?;
             let w = costos_web::Web::start(
                 addr,
                 u64::from(inst.history_days).saturating_mul(86_400),
                 std::sync::Arc::new(auth),
+                std::sync::Arc::new(doc),
             )
             .map_err(|e| format!("web {addr}: {e}"))?;
             if inst.history_days > 0 {
