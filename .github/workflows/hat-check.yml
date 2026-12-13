@@ -52,6 +52,11 @@ jobs:
           mkdir -p tools && rm -rf tools/fab && cp -r /tmp/fab tools/fab
       - name: Install KiCad 7
         run: |
+          # The runner image ships extra apt sources (Microsoft's, among
+          # others) that KiCad doesn't need. When one of them answers 403,
+          # "apt-get update" fails the whole job (seen on 13 Dec 2026), so
+          # drop them; Ubuntu's own archive and the KiCad PPA are enough.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
           sudo apt-get update -qq
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends kicad
           kicad-cli version
