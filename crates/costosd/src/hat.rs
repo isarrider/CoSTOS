@@ -736,6 +736,30 @@ impl Backend for Hat {
         self.tripped.is_some()
     }
 
+    fn probes(&self) -> Vec<costos_web::snapshot::Probe> {
+        self.w1
+            .probes()
+            .into_iter()
+            .map(|p| {
+                let (celsius, fault) = match p.reading {
+                    Some(Ok(c)) => (Some(c.get()), None),
+                    Some(Err(f)) => (None, Some(format!("{f:?}"))),
+                    None => (None, None),
+                };
+                costos_web::snapshot::Probe {
+                    rom: p.rom,
+                    slot: p.slot,
+                    celsius,
+                    fault,
+                    verdict: p.check.as_ref().map(|c| c.verdict.to_string()),
+                    family: p.check.as_ref().and_then(|c| c.family.map(str::to_owned)),
+                    notes: p.check.map(|c| c.notes).unwrap_or_default(),
+                    present: p.present,
+                }
+            })
+            .collect()
+    }
+
     fn problems(&self) -> Vec<String> {
         let now = Instant::now();
         let mut out = Vec::new();

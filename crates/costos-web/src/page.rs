@@ -320,6 +320,7 @@ pub fn settings(who: Who<'_>, doc: &DocStatus, msg: Option<(bool, &str)>) -> Mar
                     p class="msg ok" { "A draft waits: " a href="/settings/review" { "review and apply it" } }
                 }
                 ul class="sections" {
+                    li { a href="/settings/sensors" { "Sensors" } span class="hint" { " which 1-Wire probe is which, offsets, genuine or clone" } }
                     li { a href="/settings/installation" { "Installation" } span class="hint" { " web address, history, metrics, PWM frequency" } }
                     li { a href="/settings/users" { "Users" } span class="hint" { " who may change settings, passwords" } }
                 }
@@ -482,6 +483,188 @@ pub fn installation(
                         input type="hidden" name="remove" value="1";
                         button type="submit" class="link danger" { "Remove the token" }
                     }
+                }
+            }
+        },
+    )
+}
+
+/// The slots of the 1-Wire probes and what each measures.
+pub const SLOT_NAMES: [(u8, &str); 9] = [
+    (2, "store bottom"),
+    (3, "store top"),
+    (4, "flow"),
+    (5, "return"),
+    (6, "to store (heat pump)"),
+    (7, "to house"),
+    (8, "house return"),
+    (9, "cold water in"),
+    (10, "hot water out"),
+];
+
+/// One probe on the sensors page: what the document (or the form being
+/// corrected) says, and what the buses show.
+#[derive(Clone, Debug)]
+pub struct ProbeRow {
+    /// ROM ID.
+    pub rom: String,
+    /// The slot in the document or the form; `None` = not assigned.
+    pub slot: Option<u8>,
+    /// The offset as written in the form, K.
+    pub offset: String,
+    /// What the buses show, if the probe is seen (HAT only).
+    pub live: Option<crate::snapshot::Probe>,
+    /// In the settings already (else only found on a bus).
+    pub known: bool,
+}
+
+/// The verdict chip: genuine green, suspect amber, clone or not a
+/// DS18B20 red, not checked yet grey.
+fn verdict_chip(p: Option<&crate::snapshot::Probe>) -> Markup {
+    let (class, text) = match p.and_then(|p| p.verdict.as_deref()) {
+        Some("likely genuine") => ("chip ok", "likely genuine".to_owned()),
+        Some("suspect") => ("chip warn", "suspect".to_owned()),
+        Some(v) => ("chip bad", v.to_owned()),
+        None if p.is_some_and(|p| !p.present) => ("chip off", "missing".to_owned()),
+        None => ("chip off", "not checked yet".to_owned()),
+    };
+    let title = p.map(|p| {
+        let mut t = p.notes.join("; ");
+        if let Some(f) = &p.family {
+            t = format!("family {f}: {t}");
+        }
+        t
+    });
+    html! { span class=(class) title=[title] { (text) } }
+}
+
+/// A probe's value: °C, the fault, or "missing".
+fn probe_value(p: Option<&crate::snapshot::Probe>) -> String {
+    match p {
+        None => "–".into(),
+        Some(p) if !p.present => "missing".into(),
+        Some(p) => p.celsius.map_or_else(
+            || p.fault.clone().unwrap_or_else(|| "–".into()),
+            |c| format!("{c:.2} °C"),
+        ),
+    }
+}
+
+/// The sensors page: every probe known or found, its value and clone
+/// check, the slot it is assigned to and its offset; probes found but not
+/// assigned first, highlighted, so swapping one is "fit the new probe,
+/// give it the slot". `hat`: the daemon runs the HAT (else nothing is
+/// seen on a bus and probes can only be entered by ROM ID).
+#[must_use]
+pub fn sensors(
+    who: Who<'_>,
+    rows: &[ProbeRow],
+    s1_offset: &str,
+    hat: bool,
+    msg: Option<(bool, &str)>,
+) -> Markup {
+    let found: Vec<&ProbeRow> = rows
+        .iter()
+        .filter(|r| r.slot.is_none() && r.live.as_ref().is_some_and(|l| l.present))
+        .collect();
+    let select = |r: &ProbeRow| {
+        html! {
+            select name=(format!("slot_{}", r.rom)) aria-label=(format!("slot of {}", r.rom)) {
+                option value="" selected[r.slot.is_none()] { "– not used" }
+                @for (n, what) in SLOT_NAMES {
+                    option value=(n) selected[r.slot == Some(n)] { "S" (n) " " (what) }
+                }
+            }
+        }
+    };
+    frame(
+        "settings · sensors",
+        Page::Settings,
+        Some(who),
+        &html! {
+            p class="crumbs" { a href="/settings" { "Settings" } " › Sensors" }
+            (message(msg))
+            @if !found.is_empty() {
+                section class="card form found" {
+                    h2 { "Found, not assigned" }
+                    @for r in &found {
+                        p { code { (r.rom) } " now " strong { (probe_value(r.live.as_ref())) } " " (verdict_chip(r.live.as_ref())) }
+                    }
+                    p class="hint" { "Give it a slot in the table below. Swapping a dead probe: fit the new one, give it the old one's slot, and forget the old one." }
+                }
+            }
+            form method="post" action="/settings/sensors" {
+                (csrf_field(who))
+                section class="card form wide" {
+                    h2 { "1-Wire probes (S2–S10)" }
+                    @if !hat {
+                        p class="hint" { "CoSTOS runs without the HAT here (shadow mode or simulator), so no probe is seen on a bus. Probes can still be entered by their ROM ID." }
+                    }
+                    @if rows.is_empty() {
+                        p { "No probes yet." }
+                    } @else {
+                        div class="twrap" {
+                            table class="probes" {
+                                thead { tr { th { "Slot" } th { "ROM ID" } th { "Now" } th { "Check" } th { "Offset, K" } th { "Forget" } } }
+                                tbody {
+                                    @for r in rows {
+                                        tr class=[(!r.known).then_some("new")] {
+                                            td { (select(r)) }
+                                            td { code { (r.rom) } }
+                                            td { (probe_value(r.live.as_ref())) }
+                                            td { (verdict_chip(r.live.as_ref())) }
+                                            td { input name=(format!("offset_{}", r.rom)) value=(r.offset) inputmode="decimal" size="5" aria-label=(format!("offset of {}", r.rom)); }
+                                            td {
+                                                @if r.known && !r.live.as_ref().is_some_and(|l| l.present) {
+                                                    input type="checkbox" name=(format!("forget_{}", r.rom)) aria-label=(format!("forget {}", r.rom));
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    p class="hint" {
+                        "The offset is added to the probe's readings (positive = it reads low), at most ±20 K. "
+                        "It stays with the probe, not the slot: a new probe in an old slot starts at 0. "
+                        "Offsets apply from the next second; a changed slot is read when CoSTOS starts, so applying it restarts CoSTOS by itself. "
+                        "Without a probe in S2 (store bottom) the pump stays off."
+                    }
+                    details class="guide" {
+                        summary { "Add a probe by its ROM ID" }
+                        label { "ROM ID" input name="new_rom" placeholder="28-0123456789ab" autocomplete="off"; }
+                        label { "Slot"
+                            select name="new_slot" {
+                                option value="" { "– not used" }
+                                @for (n, what) in SLOT_NAMES { option value=(n) { "S" (n) " " (what) } }
+                            }
+                        }
+                        p class="hint" { code { "costos-bringup onewire" } " lists the ROM IDs on the buses." }
+                    }
+                    button type="submit" { "Save as draft and review" }
+                }
+                section class="card form" {
+                    h2 { "S1 collector (Pt1000)" }
+                    label { "Offset, K (positive = it reads low; the reference installation's sits in the insulation and reads about 8 K low)"
+                        input name="s1_offset" value=(s1_offset) inputmode="decimal" size="5"; }
+                    p class="hint" { "Saved with the probes above, as one draft." }
+                }
+            }
+            section class="card form" {
+                h2 { "The check: genuine or clone?" }
+                p {
+                    "Most DS18B20 probes sold online carry clones of very different quality: offsets of several kelvin, noise, "
+                    "a stuck power-on value. Chris Petrich surveyed them and documented how to tell the families apart: "
+                    a href="https://github.com/cpetrich/counterfeit_DS18B20" rel="noopener" { "counterfeit_DS18B20" } "."
+                }
+                p class="hint" {
+                    "CoSTOS applies the part that needs only harmless reads (the ROM ID and the scratchpad). "
+                    span class="chip ok" { "likely genuine" } " everything checked matches the genuine part; "
+                    span class="chip warn" { "suspect" } " it passes, but in a way a known clone imitates, or couldn't be checked; "
+                    span class="chip bad" { "clone" } " a test fails (hover for the family and why). "
+                    "Harmless reads can't prove a probe genuine; buying from an authorised distributor does. "
+                    "A clone can still serve with an offset from an ice-water check."
                 }
             }
         },

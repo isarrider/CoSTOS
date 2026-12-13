@@ -97,9 +97,46 @@ pub struct SensorStats {
     pub last_fault: Option<SensorFault>,
 }
 
+/// A probe on a bus, assigned or not, as the sensors page lists it
+/// ([`OneWireReader::probes`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProbeSeen {
+    /// Its ROM ID.
+    pub rom: String,
+    /// The slot it is assigned to; `None` when found but not assigned.
+    pub slot: Option<Slot>,
+    /// Its newest value: an assigned probe's as the control sees it, an
+    /// unassigned one's from the last scan. `None` before the first.
+    pub reading: Option<Reading>,
+    /// The clone check (`crate::ds18b20`); `None` until it has run.
+    pub check: Option<crate::ds18b20::Check>,
+    /// Found on a bus at the last scan (an assigned probe that isn't is
+    /// missing: unplugged, or dead).
+    pub present: bool,
+}
+
+/// An unassigned probe from the last scan.
+#[derive(Clone, Debug)]
+struct Spare {
+    reading: Reading,
+}
+
+/// How often all buses are listed for probes that aren't assigned (and
+/// assigned ones that went missing). Listing is cheap; the reads of the
+/// unassigned probes cost 750 ms each without the bulk conversion.
+const SCAN_EVERY: Duration = Duration::from_secs(30);
+
 #[derive(Default)]
 struct State {
     tracks: BTreeMap<Slot, Track>,
+    /// ROM IDs on the buses at the last scan.
+    present: Vec<String>,
+    /// Unassigned probes and their values, from the last scan.
+    spares: BTreeMap<String, Spare>,
+    /// The clone check per ROM ID, done once each (module docs).
+    checks: BTreeMap<String, crate::ds18b20::Check>,
+    /// When the buses were last listed.
+    last_scan: Option<Instant>,
     stats: BTreeMap<Slot, SensorStats>,
     rounds: u64,
     bulk: Option<bool>,
@@ -236,6 +273,43 @@ impl OneWireReader {
         let s = lock(&self.state);
         (s.rounds, s.bulk)
     }
+
+    /// Every probe: the assigned ones (by slot, present or not) and the
+    /// ones found but not assigned (by ROM ID), with value and clone
+    /// check, for the sensors page (W2).
+    #[must_use]
+    pub fn probes(&self) -> Vec<ProbeSeen> {
+        // The assigned probes' readings first: `reading` takes the lock
+        // itself, so it can't be called while it is held below.
+        let readings: BTreeMap<Slot, Option<Reading>> =
+            self.map.keys().map(|s| (*s, self.reading(*s))).collect();
+        let s = lock(&self.state);
+        let scanned = s.last_scan.is_some();
+        let mut out: Vec<ProbeSeen> = self
+            .map
+            .iter()
+            .map(|(slot, rom)| ProbeSeen {
+                rom: rom.clone(),
+                slot: Some(*slot),
+                reading: readings.get(slot).copied().flatten(),
+                check: s.checks.get(rom).cloned(),
+                // Before the first scan, trust the reading.
+                present: if scanned {
+                    s.present.contains(rom)
+                } else {
+                    matches!(s.tracks.get(slot).and_then(|t| t.reading), Some((Ok(_), _)))
+                },
+            })
+            .collect();
+        out.extend(s.spares.iter().map(|(rom, sp)| ProbeSeen {
+            rom: rom.clone(),
+            slot: None,
+            reading: Some(sp.reading),
+            check: s.checks.get(rom).cloned(),
+            present: true,
+        }));
+        out
+    }
 }
 
 impl Drop for OneWireReader {
@@ -291,9 +365,57 @@ fn round(
             }
         }
     }
+    scan(bus, map, state);
     let mut s = lock(state);
     s.rounds = s.rounds.saturating_add(1);
     s.bulk = Some(bulk);
+}
+
+/// The sensors page's part of a round (W2), after the assigned probes are
+/// read so they never wait for it:
+///
+/// - every [`SCAN_EVERY`] (and in the first round), list the buses and
+///   read the probes that aren't assigned, so a new probe shows up with
+///   its value and can be given a slot;
+/// - then at most **one** clone check per round, for a probe that has
+///   none yet. Reading the scratchpad converts again (about 750 ms), so
+///   one per round keeps a round under two seconds while the checks run,
+///   inside the stale limit, which is stretched to twice the round time
+///   anyway.
+fn scan(bus: &mut dyn OneWire, map: &BTreeMap<Slot, String>, state: &Mutex<State>) {
+    let due = lock(state)
+        .last_scan
+        .is_none_or(|t| t.elapsed() >= SCAN_EVERY);
+    if due {
+        // A failed listing keeps the last one (the bus may recover).
+        if let Ok(found) = bus.devices() {
+            let mut spares = BTreeMap::new();
+            for rom in found.iter().filter(|r| !map.values().any(|m| m == *r)) {
+                // The same fault rules as for an assigned probe, but each
+                // scan on its own (no history: a jump can't be judged).
+                let reading = judge(&mut Track::default(), bus.read_millicelsius(rom));
+                spares.insert(rom.clone(), Spare { reading });
+            }
+            let mut s = lock(state);
+            s.present = found;
+            s.spares = spares;
+        }
+        lock(state).last_scan = Some(Instant::now());
+    }
+    let next = {
+        let s = lock(state);
+        s.present
+            .iter()
+            .find(|r| !s.checks.contains_key(*r))
+            .cloned()
+    };
+    if let Some(rom) = next {
+        // An unreadable scratchpad still gets a verdict (Suspect): the
+        // ROM ID alone is checked then.
+        let sp = bus.scratchpad(&rom).ok();
+        let c = crate::ds18b20::check(&rom, sp.as_ref());
+        lock(state).checks.insert(rom, c);
+    }
 }
 
 /// Parses a sensor map such as `S2=28-0123456789ab,S4=28-…`, the form of
@@ -428,6 +550,47 @@ mod tests {
             st.get(&3).map(|s| s.last_fault),
             Some(Some(SensorFault::PowerOnValue))
         );
+    }
+
+    /// The sensors page's list: an assigned probe with its value, one on
+    /// the bus but not assigned (found by the scan, with its value), an
+    /// assigned one that isn't on the bus; every present probe gets its
+    /// clone check, one per round.
+    #[test]
+    fn probes_found_and_checked() {
+        let (hat, lines) = SimHat::new(SimParams::default());
+        hat.set_onewire("28-000000000002", SimSensor::Value(45_000));
+        hat.set_onewire("28-0000071a2b3c", SimSensor::Value(30_500));
+        let map = parse_map("S2=28-000000000002,S4=28-000000000004").unwrap();
+        let cfg = OneWireConfig {
+            period: Duration::from_millis(20),
+            conversion: Duration::from_millis(5),
+            stale_after: Duration::from_secs(1),
+            hold: Duration::from_millis(300),
+        };
+        let r = OneWireReader::start(lines.onewire, map, cfg).unwrap();
+        let t0 = Instant::now();
+        while r.rounds().0 < 4 && t0.elapsed() < Duration::from_secs(5) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let p = r.probes();
+        let by = |rom: &str| p.iter().find(|x| x.rom == rom).unwrap().clone();
+        let s2 = by("28-000000000002");
+        assert_eq!(
+            (s2.slot, s2.present, s2.reading),
+            (Some(2), true, Some(c(45.0)))
+        );
+        assert!(s2.check.is_some(), "checked");
+        let spare = by("28-0000071a2b3c");
+        assert_eq!(
+            (spare.slot, spare.present, spare.reading),
+            (None, true, Some(c(30.5)))
+        );
+        assert!(spare.check.is_some(), "checked too");
+        let gone = by("28-000000000004");
+        assert_eq!((gone.slot, gone.present), (Some(4), false));
+        assert!(gone.check.is_none(), "can't check what isn't there");
+        assert_eq!(p.len(), 3);
     }
 
     /// A glitch keeps the last good value for `hold`, then the fault is

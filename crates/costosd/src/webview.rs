@@ -41,6 +41,8 @@ pub struct Context<'a> {
     pub hot_water: Option<(bool, u32, f64)>,
     /// The daemon's own problems ([`problems`]).
     pub problems: Vec<String>,
+    /// The 1-Wire probes (`Backend::probes`), for the sensors page.
+    pub probes: Vec<costos_web::snapshot::Probe>,
 }
 
 /// A duration in words a person reads at a glance: "45 s", "7 min",
@@ -268,6 +270,7 @@ pub fn snapshot(out: &CycleOutput, ctx: Context<'_>) -> Snapshot {
         settings: ctx.settings.to_owned(),
         metrics: ctx.metrics,
         problems: ctx.problems,
+        probes: ctx.probes,
     }
 }
 
@@ -309,6 +312,7 @@ mod tests {
                 upper_coil_dt: None,
                 hot_water: Some((true, 2, 5.25)),
                 problems: vec!["Clock not synchronized".into()],
+                probes: Vec::new(),
             },
         );
         assert_eq!(s.sensors[0].celsius, Some(60.0));

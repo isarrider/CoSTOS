@@ -921,6 +921,7 @@ fn run(o: &Options) -> Result<Ended, String> {
                                 metrics.as_ref().and_then(metrics::Metrics::health).as_ref(),
                             ))
                             .collect(),
+                        probes: backend.probes(),
                     },
                 ),
                 i64::try_from(ts).unwrap_or(i64::MAX),

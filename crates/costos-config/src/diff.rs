@@ -31,12 +31,45 @@ impl std::fmt::Display for Change {
 }
 
 /// A leaf value as written in the document; `-` for a missing one.
+///
+/// The document's decimals are `f32`; JSON widens them to `f64`, where
+/// 0.3 becomes 0.30000001192092896. Shown as the `f32` they are (0.3),
+/// with one decimal for whole numbers (5.0), as the document reads.
 fn show(v: Option<&Value>) -> String {
-    v.map_or_else(|| "-".to_owned(), Value::to_string)
+    match v {
+        None => "-".to_owned(),
+        Some(Value::Number(n)) if n.is_f64() => n.as_f64().map_or_else(
+            || n.to_string(),
+            |f| {
+                #[allow(clippy::cast_possible_truncation)] // the value was an f32
+                let g = f as f32;
+                // Exact on purpose: is it exactly that f32? (Else it is a
+                // number this function doesn't know, shown as it is.)
+                #[allow(clippy::float_cmp)]
+                if f64::from(g) != f {
+                    n.to_string()
+                } else if g.fract() == 0.0 {
+                    format!("{g:.1}")
+                } else {
+                    g.to_string()
+                }
+            },
+        ),
+        Some(v) => v.to_string(),
+    }
 }
 
 /// Walks both values at `path`, collecting the leaves that differ.
 fn walk(path: &str, a: Option<&Value>, b: Option<&Value>, out: &mut Vec<Change>) {
+    // A section that exists on one side only (a 1-Wire probe added or
+    // removed) is walked against an empty one, so its fields show one by
+    // one ("…slot: - → 3") instead of as one block of JSON.
+    let empty = Value::Object(serde_json::Map::new());
+    let (a, b) = match (a, b) {
+        (None, Some(Value::Object(_))) => (Some(&empty), b),
+        (Some(Value::Object(_)), None) => (a, Some(&empty)),
+        _ => (a, b),
+    };
     match (a, b) {
         (Some(Value::Object(x)), Some(Value::Object(y))) => {
             // Every key of either side; serde_json's map (without its
@@ -101,6 +134,34 @@ mod tests {
         assert_eq!((d[0].from.as_str(), d[0].to.as_str()), ("5.0", "6.0"));
         assert_eq!(d[1].field, "store.volume_l");
         assert_eq!(d[0].to_string(), "delta_t.on_k: 5.0 → 6.0");
+    }
+
+    /// A probe added shows field by field, with its decimals as written.
+    #[test]
+    fn added_probe_and_decimals() {
+        let old = Settings::reference();
+        let mut new = old.clone();
+        new.installation.onewire.insert(
+            "28-0000071a0003".into(),
+            crate::installation::Probe {
+                slot: Some(3),
+                offset_k: 0.3,
+            },
+        );
+        let d = diff(&old, &new);
+        let shown: Vec<String> = d.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            shown,
+            [
+                "installation.onewire.28-0000071a0003.offset_k: - → 0.3",
+                "installation.onewire.28-0000071a0003.slot: - → 3",
+            ]
+        );
+        // And removed again.
+        assert_eq!(
+            diff(&new, &old)[1].to_string(),
+            "installation.onewire.28-0000071a0003.slot: 3 → -"
+        );
     }
 
     /// The reference and the generic installation differ in several

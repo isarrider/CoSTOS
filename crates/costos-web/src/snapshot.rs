@@ -126,6 +126,33 @@ pub struct Shadow {
 /// Measured-only sensors: S6 … S10.
 pub const EXTRA: usize = 5;
 
+/// A 1-Wire probe on the HAT's buses, assigned or not, for the sensors
+/// page (W2) and `/api/status`.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Probe {
+    /// ROM ID, `28-0123456789ab`.
+    pub rom: String,
+    /// The slot the running daemon reads it as (2 … 10), `None` if found
+    /// but not assigned. A new assignment shows here after the restart
+    /// that applies it.
+    pub slot: Option<u8>,
+    /// Its newest value, °C, as read (before its offset); `None` on a
+    /// fault.
+    pub celsius: Option<f32>,
+    /// The fault, if any.
+    pub fault: Option<String>,
+    /// The clone check's verdict (`likely genuine`, `suspect`, `clone`,
+    /// `not a DS18B20`); `None` until it has run.
+    pub verdict: Option<String>,
+    /// The clone family of Chris Petrich's survey, if recognised.
+    pub family: Option<String>,
+    /// The check's reasons.
+    pub notes: Vec<String>,
+    /// On a bus at the last scan (an assigned probe that isn't is
+    /// missing).
+    pub present: bool,
+}
+
 /// All temperatures of a second: S1 … S5 and the measured-only S6 … S10.
 pub const TEMPS: usize = 5 + EXTRA;
 
@@ -164,6 +191,8 @@ pub struct Snapshot {
     /// not synchronized, VictoriaMetrics unreachable for a day), in words;
     /// shown as large banners above everything else. Empty = none.
     pub problems: Vec<String>,
+    /// The 1-Wire probes (HAT only; empty otherwise).
+    pub probes: Vec<Probe>,
 }
 
 impl Snapshot {
@@ -227,6 +256,7 @@ impl Snapshot {
             settings: "revision 1 (first start: reference installation)".into(),
             metrics: None,
             problems: Vec::new(),
+            probes: Vec::new(),
         }
     }
 }

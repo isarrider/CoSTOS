@@ -216,6 +216,24 @@ ul.sections a { color: var(--ink); font-weight: 600; }
 table.changes code { word-break: break-all; }
 /* A small marker in a table cell ("restart"). */
 .chip { display: inline-block; font-size: 0.75rem; padding: 0.05rem 0.45rem; border-radius: 1rem; border: 1px solid var(--safety); color: var(--safety); white-space: nowrap; }
+/* The 1-Wire probes' clone check: genuine, suspect, clone, missing or not
+   checked yet. The text says it too, so the colour is never alone. */
+.chip.ok { border-color: var(--accent); color: var(--accent); }
+.chip.warn { border-color: var(--safety); color: var(--safety); }
+.chip.bad { border-color: var(--alarm); color: var(--alarm); }
+.chip.off { border-color: var(--fault); color: var(--muted); }
+/* The sensors table scrolls sideways on a phone rather than squeezing
+   (and without the history table's height limit). The grid's cells may
+   shrink below the table's width, or the page itself would scroll. */
+main.narrow > * { min-width: 0; }
+.card.form .twrap { overflow-x: auto; max-height: none; }
+table.probes { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
+table.probes th, table.probes td { text-align: left; padding: 0.4rem 0.45rem; border-bottom: 1px solid var(--line); white-space: nowrap; vertical-align: middle; }
+table.probes input:not([type="checkbox"]) { width: 4.5rem; }
+/* A probe found on a bus but not in the settings yet. */
+table.probes tr.new { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.card.form select { font: inherit; padding: 0.35rem 0.4rem; border: 1px solid var(--line); border-radius: 0.35rem; background: var(--card); color: inherit; }
+.card.found { border-left: 3px solid var(--accent); }
 
 /* ---- History charts (history.js) ---------------------------------------- */
 

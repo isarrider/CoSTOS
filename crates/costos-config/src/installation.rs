@@ -263,19 +263,12 @@ fn valid_metrics_url(url: &str) -> bool {
 /// this isn't empty (module docs, "What applies when").
 #[must_use]
 pub fn restart_changes(old: &crate::Settings, new: &crate::Settings) -> Vec<Change> {
-    // Compare the two installation sections with the offsets taken out:
-    // whatever differs then is a field read at the start.
-    let strip = |s: &crate::Settings| {
-        let mut s = s.clone();
-        for p in s.installation.onewire.values_mut() {
-            p.offset_k = 0.0;
-        }
-        s
-    };
-    let (a, b) = (strip(old), strip(new));
-    diff(&a, &b)
+    // Every installation field that differs, except the probes' offsets
+    // (`installation.onewire.<rom>.offset_k`), which apply live. A probe
+    // added or removed shows as its slot field too, so it still counts.
+    diff(old, new)
         .into_iter()
-        .filter(|c| c.field.starts_with("installation."))
+        .filter(|c| c.field.starts_with("installation.") && !c.field.ends_with(".offset_k"))
         .collect()
 }
 

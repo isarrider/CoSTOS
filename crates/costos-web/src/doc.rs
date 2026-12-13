@@ -28,7 +28,7 @@ use costos_config::diff::diff;
 use costos_config::installation::{self, Installation};
 use costos_config::store::{Draft, Revision, Store, StoreError};
 
-use crate::page::{InstallationForm, Review, ReviewRow};
+use crate::page::{InstallationForm, ProbeRow, Review, ReviewRow};
 
 /// The settings store of the state directory.
 pub struct Doc {
@@ -221,6 +221,116 @@ pub fn installation_from(
     Ok(i)
 }
 
+/// The sensors page's rows: every probe in the document and every one
+/// seen on a bus, found-but-unassigned ones first, then by slot, then
+/// the rest by ROM ID.
+#[must_use]
+pub fn probe_rows(i: &Installation, live: &[crate::snapshot::Probe]) -> Vec<ProbeRow> {
+    let mut rows: Vec<ProbeRow> = i
+        .onewire
+        .iter()
+        .map(|(rom, p)| ProbeRow {
+            rom: rom.clone(),
+            slot: p.slot,
+            offset: offset_text(p.offset_k),
+            live: live.iter().find(|l| &l.rom == rom).cloned(),
+            known: true,
+        })
+        .collect();
+    for l in live {
+        if !i.onewire.contains_key(&l.rom) {
+            rows.push(ProbeRow {
+                rom: l.rom.clone(),
+                slot: None,
+                offset: "0".into(),
+                live: Some(l.clone()),
+                known: false,
+            });
+        }
+    }
+    let new_first = |r: &ProbeRow| (r.known, r.slot.is_none(), r.slot, r.rom.clone());
+    rows.sort_by_key(new_first);
+    rows
+}
+
+/// An offset as the form shows it: `0`, `0.3`, `-8` (no trailing zeros).
+fn offset_text(k: f32) -> String {
+    let t = format!("{k:.2}");
+    let t = t.trim_end_matches('0').trim_end_matches('.');
+    if t == "-0" { "0".into() } else { t.to_owned() }
+}
+
+/// A decimal from a form field (`0.3`, `-8`, also `0,3`), or a message.
+fn decimal(v: &str, what: &str) -> Result<f32, String> {
+    let t = v.trim().replace(',', ".");
+    if t.is_empty() {
+        return Ok(0.0);
+    }
+    t.parse::<f32>()
+        .ok()
+        .filter(|x| x.is_finite())
+        .ok_or_else(|| format!("{what}: \"{}\" is not a number", v.trim()))
+}
+
+/// The posted sensors form applied to the document: each probe's slot
+/// and offset, the ones ticked "forget" removed, a probe added by ROM ID,
+/// and S1's offset. Returns the new probes and S1's offset; the document's
+/// own validation then checks the ranges and that no slot is taken twice.
+pub fn probes_from(
+    fields: &[(String, String)],
+    base: &Installation,
+) -> Result<(Installation, f32), String> {
+    let get = |k: &str| fields.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+    let mut i = base.clone();
+    // Every probe that has a field on the page (known or found).
+    let roms: Vec<String> = fields
+        .iter()
+        .filter_map(|(n, _)| n.strip_prefix("slot_").map(str::to_owned))
+        .collect();
+    for rom in roms {
+        if get(&format!("forget_{rom}")).is_some() {
+            i.onewire.remove(&rom);
+            continue;
+        }
+        let slot = match get(&format!("slot_{rom}")).unwrap_or("") {
+            "" => None,
+            v => Some(
+                v.parse::<u8>()
+                    .map_err(|_| format!("{rom}: slot \"{v}\""))?,
+            ),
+        };
+        let offset_k = decimal(
+            get(&format!("offset_{rom}")).unwrap_or(""),
+            &format!("{rom} offset"),
+        )?;
+        // A probe only found on a bus joins the document once it has a
+        // slot or an offset; otherwise it stays just "found".
+        if !i.onewire.contains_key(&rom) && slot.is_none() && offset_k == 0.0 {
+            continue;
+        }
+        i.onewire
+            .insert(rom, installation::Probe { slot, offset_k });
+    }
+    let new_rom = get("new_rom").unwrap_or("").trim().to_ascii_lowercase();
+    if !new_rom.is_empty() {
+        if !installation::is_rom_id(&new_rom) {
+            return Err(format!(
+                "\"{new_rom}\" is not a ROM ID like 28-0123456789ab"
+            ));
+        }
+        let slot = match get("new_slot").unwrap_or("") {
+            "" => None,
+            v => Some(v.parse::<u8>().map_err(|_| format!("slot \"{v}\""))?),
+        };
+        i.onewire.entry(new_rom).or_insert(installation::Probe {
+            slot,
+            offset_k: 0.0,
+        });
+    }
+    let s1 = decimal(get("s1_offset").unwrap_or("0"), "S1 offset")?;
+    Ok((i, s1))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -322,6 +432,109 @@ mod tests {
                 .contains("History")
         );
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    fn live(rom: &str, slot: Option<u8>, c: f32) -> crate::snapshot::Probe {
+        crate::snapshot::Probe {
+            rom: rom.into(),
+            slot,
+            celsius: Some(c),
+            fault: None,
+            verdict: Some("likely genuine".into()),
+            family: None,
+            notes: Vec::new(),
+            present: true,
+        }
+    }
+
+    fn pairs(v: &[(&str, &str)]) -> Vec<(String, String)> {
+        v.iter()
+            .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
+            .collect()
+    }
+
+    /// Swapping a dead S3: the new probe (found on the bus) gets S3, the
+    /// old one is forgotten; the new one starts without the old offset.
+    #[test]
+    fn swap_a_probe() {
+        let (old, new) = ("28-0000071a0003", "28-0000071a00ff");
+        let mut i = Installation::default();
+        i.onewire.insert(
+            old.into(),
+            installation::Probe {
+                slot: Some(3),
+                offset_k: 0.4,
+            },
+        );
+        // The old one is gone from the bus, the new one is found.
+        let seen = [live(new, None, 54.3)];
+        let rows = probe_rows(&i, &seen);
+        assert_eq!(rows[0].rom, new, "found, not assigned first");
+        assert!(!rows[0].known && rows[0].live.is_some());
+        assert_eq!((rows[1].slot, rows[1].offset.as_str()), (Some(3), "0.4"));
+
+        let f = pairs(&[
+            (&format!("slot_{old}"), ""),
+            (&format!("offset_{old}"), "0.4"),
+            (&format!("forget_{old}"), "on"),
+            (&format!("slot_{new}"), "3"),
+            (&format!("offset_{new}"), ""),
+            ("s1_offset", "8"),
+        ]);
+        let (j, s1) = probes_from(&f, &i).unwrap();
+        assert!(!j.onewire.contains_key(old));
+        assert_eq!(
+            j.onewire[new],
+            installation::Probe {
+                slot: Some(3),
+                offset_k: 0.0
+            }
+        );
+        assert!((s1 - 8.0).abs() < 1e-6);
+    }
+
+    /// A found probe left as "not used" doesn't enter the document; one
+    /// added by ROM ID does (lower-cased); bad input names the field; a
+    /// slot given twice is caught by the document's own validation.
+    #[test]
+    fn sensors_form_edges() {
+        let i = Installation::default();
+        let f = pairs(&[("slot_28-0000071a0001", ""), ("offset_28-0000071a0001", "")]);
+        assert!(probes_from(&f, &i).unwrap().0.onewire.is_empty());
+
+        let f = pairs(&[
+            ("new_rom", " 28-0000071A0002 "),
+            ("new_slot", "2"),
+            ("s1_offset", "0,5"),
+        ]);
+        let (j, s1) = probes_from(&f, &i).unwrap();
+        assert_eq!(j.onewire["28-0000071a0002"].slot, Some(2));
+        assert!((s1 - 0.5).abs() < 1e-6);
+
+        assert!(
+            probes_from(&pairs(&[("new_rom", "28-xyz")]), &i)
+                .unwrap_err()
+                .contains("not a ROM ID")
+        );
+        let e = probes_from(
+            &pairs(&[
+                ("slot_28-0000071a0001", "2"),
+                ("offset_28-0000071a0001", "warm"),
+            ]),
+            &i,
+        );
+        assert!(e.unwrap_err().contains("offset"));
+
+        let f = pairs(&[("slot_28-0000071a0001", "2"), ("slot_28-0000071a0002", "2")]);
+        let (j, _) = probes_from(&f, &i).unwrap();
+        let mut s = Settings::reference();
+        s.installation = j;
+        assert!(
+            s.to_cycle_config()
+                .unwrap_err()
+                .to_string()
+                .contains("S2 is given to both")
+        );
     }
 
     #[test]

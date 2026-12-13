@@ -257,6 +257,7 @@ pub fn router(state: AppState) -> Router {
             get(installation_page).post(installation_post),
         )
         .route("/settings/installation/token", post(token_post))
+        .route("/settings/sensors", get(sensors_page).post(sensors_post))
         .route("/settings/review", get(review_page))
         .route("/settings/apply", post(apply_post))
         .route("/settings/discard", post(discard_post))
@@ -653,6 +654,117 @@ async fn token_post(
             installation_view(doc, &s, None, Some((true, m.into()))).await
         }
         Some(Err(e)) => installation_view(doc, &s, None, Some((false, e))).await,
+        None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// The probes the daemon sees right now (the latest snapshot), and
+/// whether it runs the HAT at all.
+fn live_probes(latest: &watch::Receiver<Latest>) -> (Vec<snapshot::Probe>, bool) {
+    latest.borrow().as_ref().map_or((Vec::new(), false), |s| {
+        (
+            s.probes.clone(),
+            matches!(s.mode, snapshot::Mode::Hat { .. }),
+        )
+    })
+}
+
+/// The sensors page for a session. `posted`: the form as sent, when
+/// saving failed, so what was typed is shown again with the reason.
+async fn sensors_view(
+    doc: Arc<doc::Doc>,
+    latest: &watch::Receiver<Latest>,
+    s: &Session,
+    posted: Option<Vec<(String, String)>>,
+    msg: Option<(bool, String)>,
+) -> Response {
+    let (seen, hat) = live_probes(latest);
+    let r = blocking(move || -> Result<(Vec<page::ProbeRow>, String), String> {
+        let (st, _) = doc.editing()?;
+        let (inst, s1) = match &posted {
+            // Unvalidated on purpose: the rows as typed.
+            Some(f) => doc::probes_from(f, &st.installation)
+                .unwrap_or_else(|_| (st.installation.clone(), st.offsets.collector_k)),
+            None => (st.installation.clone(), st.offsets.collector_k),
+        };
+        let s1 = posted
+            .as_ref()
+            .and_then(|f| {
+                f.iter()
+                    .find(|(k, _)| k == "s1_offset")
+                    .map(|(_, v)| v.clone())
+            })
+            .unwrap_or_else(|| format!("{s1}"));
+        Ok((doc::probe_rows(&inst, &seen), s1))
+    })
+    .await;
+    let Some(r) = r else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let who = page::Who {
+        user: &s.user,
+        csrf: &s.csrf,
+    };
+    match r {
+        Ok((rows, s1)) => Html(
+            page::sensors(
+                who,
+                &rows,
+                &s1,
+                hat,
+                msg.as_ref().map(|(ok, m)| (*ok, m.as_str())),
+            )
+            .into_string(),
+        )
+        .into_response(),
+        Err(e) => (StatusCode::SERVICE_UNAVAILABLE, e).into_response(),
+    }
+}
+
+async fn sensors_page(
+    State(auth): State<Arc<Auth>>,
+    State(doc): State<Arc<doc::Doc>>,
+    State(latest): State<watch::Receiver<Latest>>,
+    headers: HeaderMap,
+) -> Response {
+    match current(&auth, &headers) {
+        Some((_, s)) => sensors_view(doc, &latest, &s, None, None).await,
+        None => to_login("/settings/sensors"),
+    }
+}
+
+async fn sensors_post(
+    State(auth): State<Arc<Auth>>,
+    State(doc): State<Arc<doc::Doc>>,
+    State(latest): State<watch::Receiver<Latest>>,
+    headers: HeaderMap,
+    Form(f): Form<Vec<(String, String)>>,
+) -> Response {
+    let csrf = f
+        .iter()
+        .find(|(k, _)| k == "csrf")
+        .map_or("", |(_, v)| v.as_str());
+    let s = match check_post(&auth, &headers, csrf) {
+        Ok((_, s)) => s,
+        Err(r) => return r,
+    };
+    let d = Arc::clone(&doc);
+    let user = s.user.clone();
+    let fields = f.clone();
+    let r = blocking(move || {
+        let (mut st, base) = d.editing()?;
+        let (inst, s1) = doc::probes_from(&fields, &st.installation)?;
+        st.installation = inst;
+        st.offsets.collector_k = s1;
+        d.save_draft(&st, base, &user)
+    })
+    .await;
+    match r {
+        Some(Ok(())) => {
+            eprintln!("web: {} saved a draft (sensors)", s.user);
+            Redirect::to("/settings/review").into_response()
+        }
+        Some(Err(e)) => sensors_view(doc, &latest, &s, Some(f), Some((false, e))).await,
         None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
@@ -1321,6 +1433,85 @@ mod tests {
         .await;
         assert!(r.3.contains("Token removed"));
         assert!(!st.doc.token_set());
+    }
+
+    /// The sensors page over HTTP: a probe the daemon sees but the
+    /// settings don't know is listed as found, with its value and check;
+    /// giving it a slot makes a draft whose review marks the slot
+    /// "restart"; two probes in one slot are refused with the reason.
+    #[tokio::test]
+    async fn sensors_assign_a_found_probe() {
+        let (tx, rx) = watch::channel::<Latest>(None);
+        let st = state(rx, 2);
+        let app = router(st.clone());
+        let (cookie, csrf) = logged_in(&st, &app).await;
+        let mut snap = Snapshot::example();
+        snap.mode = snapshot::Mode::Hat {
+            drive: true,
+            sim: true,
+        };
+        let probe = |rom: &str| snapshot::Probe {
+            rom: rom.into(),
+            slot: None,
+            celsius: Some(54.3),
+            fault: None,
+            verdict: Some("clone".into()),
+            family: Some("D".into()),
+            notes: vec!["byte 7 is 0x66".into()],
+            present: true,
+        };
+        snap.probes = vec![probe("28-0000071a00ff"), probe("28-0000071a00fe")];
+        tx.send_replace(Some(Arc::new(snap)));
+
+        let r = send(app.clone(), "GET", "/settings/sensors", Some(&cookie), None).await;
+        assert_eq!(r.0, StatusCode::OK);
+        assert!(r.3.contains("Found, not assigned") && r.3.contains("28-0000071a00ff"));
+        assert!(
+            r.3.contains("54.30 °C") && r.3.contains(">clone<"),
+            "value and check"
+        );
+        assert!(r.3.contains("counterfeit_DS18B20"), "the survey is linked");
+
+        let r = send(
+            app.clone(),
+            "POST",
+            "/settings/sensors",
+            Some(&cookie),
+            Some(&format!(
+                "csrf={csrf}&slot_28-0000071a00ff=3&offset_28-0000071a00ff=0.2\
+                 &slot_28-0000071a00fe=3&offset_28-0000071a00fe=&s1_offset=8"
+            )),
+        )
+        .await;
+        assert_eq!(r.0, StatusCode::OK, "refused, shown again");
+        assert!(r.3.contains("S3 is given to both"), "{}", r.3);
+        assert!(st.doc.draft().is_none());
+
+        let r = send(
+            app.clone(),
+            "POST",
+            "/settings/sensors",
+            Some(&cookie),
+            Some(&format!(
+                "csrf={csrf}&slot_28-0000071a00ff=3&offset_28-0000071a00ff=0.2\
+                 &slot_28-0000071a00fe=&offset_28-0000071a00fe=&s1_offset=8"
+            )),
+        )
+        .await;
+        assert_eq!(r.1, "/settings/review");
+        let d = st.doc.draft().unwrap();
+        let p = &d.settings.installation.onewire["28-0000071a00ff"];
+        assert_eq!(p.slot, Some(3));
+        assert!(
+            !d.settings
+                .installation
+                .onewire
+                .contains_key("28-0000071a00fe"),
+            "left as found"
+        );
+        let r = send(app.clone(), "GET", "/settings/review", Some(&cookie), None).await;
+        assert!(r.3.contains("28-0000071a00ff.slot") && r.3.contains(">restart<"));
+        assert!(r.3.contains("0.2"), "the offset as written");
     }
 
     /// The whole login flow over HTTP: setup with the code, the cookie,

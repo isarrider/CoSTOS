@@ -157,6 +157,11 @@ pub trait Backend {
     fn problems(&self) -> Vec<String> {
         Vec::new()
     }
+    /// The 1-Wire probes on the buses, assigned or not, with value and
+    /// clone check (the sensors page, W2). Only the HAT has any.
+    fn probes(&self) -> Vec<costos_web::snapshot::Probe> {
+        Vec::new()
+    }
 }
 
 /// A temperature as a reading. The model always has a value; a NaN (which
