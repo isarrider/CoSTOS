@@ -124,7 +124,8 @@ sheet numbers are its schematic sheets):
 **[CoSTOS_HAT_RevB-schematic.pdf](hardware/CoSTOS_HAT_RevB-schematic.pdf)**
 is exported from Gemini's KiCad project by the CI job "HAT schematics"
 (KiCad 9, `tools/hw/export_schematics.sh`; every sheet also as SVG on the
-branch `hat-schematics`). It is the reference for every part and net.
+branch `hat-schematics`). It is the reference for every part and net;
+what each part is for: [section 12](#12-every-part-and-what-it-is-for).
 Gemini draws each part on its own with net labels rather than wired
 together, so the sections below sketch how each block is connected. The
 Gemini also drew an all-Pt1000 variant on the same blocks, not ordered (D31):
@@ -792,3 +793,158 @@ From the Pi pin to the pump terminal (4.1, sheet 05):
 The pump signal of the earlier design (H3, transistor doubler) is
 described with it in [HAT-development 11](HAT-development.md#11-the-documented-design-until-11-dec-2026).
 
+## 12. Every part and what it is for
+
+Every entry of rev B's netlist (upload of 12 Dec 2026, 189 entries:
+173 parts, the not-fitted footprints and the board features), grouped by
+block. "Not fitted" means JLCPCB doesn't place it; **(REL1)** marks the
+parts left off the reference order (4.5). Values as in the BOM; the
+reasoning behind each block is in section 4.
+
+### 12.1 Pi connection and power (sheet 06)
+
+| Part | Value | What it is for |
+|---|---|---|
+| J1 | 2 × 20 female header, 8.5 mm (C2977589) | The connection to the Pi: 5 V (pins 2/4), 3.3 V (1/17), GND, AGND (9/14) and the 14 GPIOs of section 5 |
+| H1–H4 | M2.5 × 11 mm nylon standoffs | Hold the HAT 11 mm above the Pi at the four HAT holes; nylon, so they don't connect anything |
+| C2A, C2B | 22 µF each | Bulk capacitance on +5V_HAT: cover the charge pump's current pulses so the Pi's 5 V isn't disturbed |
+| C601 | 100 nF | High-frequency decoupling of +5V_HAT near the header |
+| C602 | 100 nF | Decoupling of the Pi's +3V3 on the HAT |
+| D9, R605, R606 | TL431; 4.7 kΩ, 10 kΩ | Clamp on +3V3 at 3.67 V: whatever the clamp diodes (D8, D17, D18, D23) push into the 3.3 V rail from the field goes into D9, not into the Pi |
+| R604 | 4.7 kΩ | A small permanent load on +3V3 (0.7 mA). Gemini's reports don't say why; our reading: with D9 it gives currents pushed in by the clamp diodes a path, also when the Pi's regulator is off |
+| R602, C604, C603 | 10 Ω; 10 µF, 100 nF | RC filter that makes **+3V3_ANA**, a quiet 3.3 V for the S1 divider and the comparators' thresholds (−36 dB at 100 kHz) |
+| NT1 | star point (copper) | The one place where AGND (S1 front end) meets GND, so pump and LED currents don't flow through the measurement's ground |
+| D2, R1 | green LED; 2.2 kΩ | "PWR": the HAT has 5 V |
+| TP1, TP5 | test pads | +5V_HAT and AGND for the multimeter (bring-up 3.0) |
+| FID1–FID3 | fiducials | Optical marks for JLCPCB's placement machine |
+
+### 12.2 Pump supply: the charge pump (sheet 02)
+
+| Part | Value | What it is for |
+|---|---|---|
+| U3 | LM393 | U3A is an oscillator (≈ 60 kHz); U3B is unused, its inputs tied so it stays quiet |
+| R54, R55 | 100 kΩ, 47 kΩ | Divider from 5 V: U3A's switching threshold |
+| R56 | 100 kΩ | Feedback from the output: the hysteresis that makes U3A oscillate (thresholds 1.21 / 2.42 V) |
+| R58, C20 | 15 kΩ, 1 nF | The RC that sets the frequency |
+| R59 | 1.5 kΩ | Pull-up for U3A's open-collector output |
+| C21 | 100 nF | Decoupling of +5V_HAT for the charge pump and U3 |
+| Q17, Q18 | AO3401A, AO3400A | A CMOS inverter: drives the bottom of C22 between 0 V and 5 V at 60 kHz |
+| R60A, R60B | 100 Ω each (50 Ω) | In Q17's supply: limit the current pulses into C22, so the 5 V rail stays clean |
+| C22 | 4.7 µF | The "flying" capacitor that carries charge up |
+| D21 | SS14 | Charges C22 from 5 V while the inverter is low |
+| D22 | SS14 | Passes the lifted charge into C23 while the inverter is high |
+| C23 | 10 µF | Reservoir: **+V_DRV ≈ 9.2 V** |
+| D33, R61 | green LED; 10 kΩ | "V_DRV": the charge pump runs |
+| TP2 | test pad | +V_DRV |
+| Q25 | AO3401A | Switches +V_DRV to **+V_DRV_WD**, the pump stage's supply, only while the watchdog is on (D33) |
+| R62 | 100 kΩ | Holds Q25 off by default |
+| Q26, R63 | AO3400A; 1 kΩ | WD_OK turns Q26 on, which turns Q25 on |
+
+### 12.3 Pump output and feedback (sheet 05)
+
+| Part | Value | What it is for |
+|---|---|---|
+| R7 | 100 kΩ | Holds GPIO 18 (PWM) low while the Pi boots |
+| R33 | 10 kΩ | Base resistor of Q4 |
+| Q4 | MMBT3904 | The PWM switch: conducts while GPIO 18 is high |
+| Q5 | AO3400A | The watchdog switch, in series with Q4: conducts only while WD_OK is up (the "AND") |
+| R35 | 4.7 kΩ | Carries Q4/Q5's current into Q8's base |
+| R36 | 4.7 kΩ | Holds Q8 off when Q4/Q5 don't conduct |
+| Q8 | S8550 | Pre-driver: lifts the drive node to +V_DRV_WD |
+| R37 | 2.2 kΩ | Pulls the drive node to ground when Q8 is off |
+| Q6 | MMBT3904 | Upper half of the push-pull pair: drives the terminal high (≈ 7.6 V) |
+| Q7 | S8550 | Lower half: drives the terminal low, actively |
+| D4, D5 | 1N4148W | Clamp what comes back on the cable into +V_DRV_WD and GND |
+| R9A, R9B | 100 Ω each, 1206 (200 Ω) | Limit a shorted pump cable to ≈ 46 mA; two in series share the heat |
+| R38 | 4.7 kΩ | Defines the terminal (low) with no pump connected |
+| D12, R22 | green LED; 2.2 kΩ | "PUMP": on the terminal itself, brighter = faster |
+| R31, R32 | 10 kΩ, 10 kΩ | Readback divider: halves the terminal voltage for GPIO 6 (3.7 V high, clamped) |
+| D18 | 1N4148W | Clamps the readback to 3.3 V |
+| R12A, R12B | 4.7 kΩ each (2.35 kΩ) | Series resistance from the pump's FB wire to GPIO 23: limits the current of a wrong wire |
+| R11 | 22 kΩ | Pull-up of FB to 3.3 V (the pump's open collector pulls it down) |
+| C9 | 10 nF | Filters FB (corner ≈ 720 Hz, the pump sends 75 Hz) |
+| D17, D30 | 1N4148W | Clamp FB to 3.3 V and GND |
+| J2 | KF350 3-pole (C474893) | PUMP1: PWM, GND, FB |
+
+### 12.4 Relay output REL1 (sheet 05)
+
+| Part | Value | What it is for |
+|---|---|---|
+| Q12 **(REL1)** | AO3401A | Switches 5 V to **+5V_REL** only while the watchdog's first stage (U4A) is on |
+| R15 **(REL1)** | 10 kΩ | Gate resistor of Q10 from GPIO 25 |
+| R16 | 100 kΩ | Holds GPIO 25 low while the Pi boots (stays on the reference order) |
+| Q10 **(REL1)** | AO3400A | Low-side switch of the relay or SSR |
+| R501A, R501B **(REL1)** | 10 Ω each (5 Ω) | Current sense under Q10 |
+| Q11 **(REL1)** | MMBT3904 | Current limit: at 0.65 V across R501 (≈ 130 mA) it pulls Q10's gate down |
+| D6 **(REL1)** | SS14 | Catches a relay coil's flyback |
+| D7, R17 **(REL1)** | green LED; 2.2 kΩ | "REL1": the output is on |
+| J4 **(REL1)** | KF350 2-pole (C474892) | +5V (switched) and the switched low side |
+| R19 | 100 kΩ | Holds GPIO 5 (REL2, no circuit) low |
+
+### 12.5 Hardware watchdog (sheet 03)
+
+| Part | Value | What it is for |
+|---|---|---|
+| R301, C16 | 4.7 kΩ, 100 nF | Low-pass (≈ 340 Hz) on the heartbeat: a 1 kHz runaway loop arrives too weak |
+| C17, C19 | 1 µF each, in series | Couple only the heartbeat's edges: a stuck high or low passes nothing. Two in series, so one shorted capacitor doesn't pass DC |
+| D20, D19 | 1N4148W | The diode pump: each edge pushes a little charge into C18 |
+| C18A, C18B | 22 µF each (≈ 38 µF under DC bias) | Store the charge: their voltage is the watchdog's state |
+| R49, R50 | 470 kΩ each (235 kΩ) | Drain C18 all the time: without a heartbeat it falls below the thresholds in 6–7 s |
+| U4 | LM393 | Two comparators with hysteresis watching C18 |
+| R320, R321, R325 | 100 kΩ, 47 kΩ, 220 kΩ | U4A's thresholds: on at 1.53 V, off at 0.92 V |
+| R310 | 10 kΩ | Pull-up of U4A's output to 5 V: high = Q12 off (relay supply off) |
+| R323, R322, R324 | 100 kΩ, 47 kΩ, 100 kΩ | U4B's thresholds: on at 1.54 V, off at 0.80 V (so the pump goes off after the relay) |
+| R311 | 10 kΩ | Pull-up of U4B's output to 3.3 V: **WD_RB**, read on GPIO 20, low = on |
+| C301 | 100 nF | Decoupling of +5V_HAT for U4 |
+| R312, Q15 | 10 kΩ; S8550 | Invert WD_RB into **WD_OK** (≈ 3.3 V = outputs allowed) |
+| R313 | 100 kΩ | Pulls WD_OK to 0 V when Q15 is off |
+| D3, R305 | green LED; 1.5 kΩ | "WD": lit while the watchdog is on |
+| Q23, D36, R314 | AO3400A; red LED; 2.2 kΩ | "FAULT": lit while the watchdog is off |
+| JP1 | two pads, open | Bench only: bridged, it holds C18 at 3.3 V and forces the outputs on |
+| TP4 | test pad | WD_VCAP, C18's voltage |
+
+### 12.6 1-Wire buses (sheet 04)
+
+Bus A / bus B; the parts are the same twice.
+
+| Part (A / B) | Value | What it is for |
+|---|---|---|
+| R408 / R409 | 10 kΩ | Pull-up on the Pi side to 3.3 V (GPIO 4 / 17) |
+| Q19 / Q20 | 2N7002 | Level shifter: passes a low both ways, keeps the bus's 5 V away from the Pi |
+| R405, D23, C24 (shared) | 1.5 kΩ, 1N4148W, 100 nF | The level shifters' gate voltage, ≈ 3.9 V (3.3 V plus one diode) |
+| R406 / R407 | 2.2 kΩ | Pull-up of DQ to the bus's 5 V: strong enough for long cables |
+| R401 / R403 | 100 Ω, 1206 | In series with DQ: limits a shorted or wrongly wired data line |
+| D24, D25 / D27, D28 | 1N4148W | Clamp DQ to the bus's 5 V and GND |
+| D26 / D29 | SS14 | Feed the bus's 5 V from +5V_HAT; block anything pushed back from the field |
+| D31 / D32 | TL431 | Clamp the bus's 5 V at 5.36 V |
+| R412A, R412B, R413 / R414A, R414B, R415 | 10 kΩ, 1.5 kΩ, 10 kΩ | Set the TL431's clamp voltage |
+| R402 / R404 | 100 Ω, 1206 | In series with the sensors' 5 V: limit a shorted supply wire to ≈ 50 mA |
+| C25 / C26 | 100 nF | Decoupling of the sensors' supply at the terminal |
+| D34, R410 / D35, R411 | green LED; 4.7 kΩ | "1W-A" / "1W-B": the bus has its 5 V (dark: shorted or clamped) |
+| J6 pins 3–5 / 6–8 | (part of J6) | 5V, DQ, GND of each bus |
+
+### 12.7 Pt1000 input S1 (sheet 01)
+
+| Part | Value | What it is for |
+|---|---|---|
+| J6 | DORABO DB125 8-pole (C5184954) | PT1+, PT1− and both 1-Wire buses |
+| R101A–R101D | 1.00 kΩ each (4 kΩ) | Upper half of the divider from +3V3_ANA (4 kΩ); 1 % parts, their error is calibrated out against the 0.1 % references |
+| C106, C105 | 100 nF | Filter at PT1+ and PT1− against noise from the cable |
+| R105A, R105B | 100 Ω each, 1206 (50 Ω) | In the sensor's return: limit the current if PT1− touches a supply; subtracted in software |
+| Q1, R112 | AO3400A; 10 kΩ | Selects the sensor path (GPIO 27); R112 holds it off at boot |
+| R102 | 1.00 kΩ, 0.1 % | Reference 1.0 kΩ |
+| Q2, R113 | AO3400A; 10 kΩ | Selects the 1.0 kΩ reference (GPIO 12) |
+| R116A, R116B, R116C | 1.00 kΩ each, 0.1 % | Reference 1.5 kΩ (1 kΩ + 1 kΩ ∥ 1 kΩ) |
+| Q24, R115 | AO3400A; 10 kΩ | Selects the 1.5 kΩ reference (GPIO 16) |
+| R103A, R103B | 1.00 kΩ each, 0.1 % | Reference 2.0 kΩ |
+| Q3, R114 | AO3400A; 10 kΩ | Selects the 2.0 kΩ reference (GPIO 13) |
+| R104, C103 | 10 kΩ, 100 nF | Filter and current limit between the divider and the comparator |
+| D8, D8B | 1N4148W | Clamp the comparator input to +3V3 and AGND |
+| U1 | LM393 | U1A compares the divider with the ramp; U1B makes the ramp |
+| R110 | 4.7 kΩ | Pull-up of U1A's output to +3V3_ANA: the duty signal on GPIO 22 |
+| R106, C101, C102 | 390 kΩ; 10 nF each | The ramp: C101 ∥ C102 charge and discharge through R106 |
+| R107, R108, R109 | 390 kΩ, 100 kΩ, 150 kΩ | U1B's thresholds with hysteresis: the ramp runs between 0.44 and 1.58 V (72 Hz) |
+| R111 | 4.7 kΩ | Pull-up of U1B's output |
+| C104 | 100 nF | Decoupling of U1's supply (+5V_HAT to AGND) |
+| TP3 | test pad | The ramp, for a scope |
+| D101A, D101B | PESD24VL1BA, not fitted | TVS footprints for PT1+ / PT1− (D29), for long or outdoor sensor cables |
