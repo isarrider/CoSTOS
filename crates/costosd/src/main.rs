@@ -890,6 +890,57 @@ fn run(o: &Options) -> Result<Ended, String> {
                 eprintln!("alarms: {who} acknowledged, but nothing was latched");
             }
         }
+        // Counters from a restored backup (Settings → Backup): this
+        // mode's go into the running state and are saved at once; the
+        // other mode's file is written as it is.
+        if let Some(r) = costos_web::doc::take_counters(&o.state_dir) {
+            let shadow_mode = o.vbus.is_some();
+            let (mine, other, other_path) = match r {
+                Ok(c) if shadow_mode => (c.shadow, c.normal, o.state_dir.join("counters.json")),
+                Ok(c) => (c.normal, c.shadow, o.state_dir.join("counters-shadow.json")),
+                Err(e) => {
+                    log_warn!("counters: restore request not used: {e}");
+                    (None, None, std::path::PathBuf::new())
+                }
+            };
+            if let Some(v) = mine {
+                match persist::counters_from(&v) {
+                    Ok(c) => {
+                        state = state.with_counters(c);
+                        persist::save(&counters_path, c).map_err(|e| format!("counters: {e}"))?;
+                        log_notice!(
+                            "counters: restored from a backup: {} Wh, {} starts, {} h pump",
+                            c.heat_wh,
+                            c.starts,
+                            c.pump_seconds / 3600
+                        );
+                        event(
+                            web.as_ref(),
+                            ts,
+                            costos_web::events::Kind::System,
+                            costos_web::events::Level::Info,
+                            format!(
+                                "Counters restored from a backup: {:.1} kWh, {} starts, {} h pump",
+                                c.heat_wh as f64 / 1000.0,
+                                c.starts,
+                                c.pump_seconds / 3600
+                            ),
+                        );
+                    }
+                    Err(e) => log_warn!("counters: {e}"),
+                }
+            }
+            if let Some(v) = other {
+                match persist::counters_from(&v) {
+                    Ok(c) => {
+                        if let Err(e) = persist::save(&other_path, c) {
+                            log_warn!("counters: {}: {e}", other_path.display());
+                        }
+                    }
+                    Err(e) => log_warn!("counters: {e}"),
+                }
+            }
+        }
         let config = &active.config;
         // A tripped HAT (hat.rs) holds the output off: the control asks
         // for 0 % too, so page, metrics and counters match the pump.
@@ -1412,6 +1463,45 @@ mod tests {
         assert_eq!(ended, Ended::Restart);
         // It stopped as at any stop: the counters are saved.
         assert!(dir.join("counters.json").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Counters from a restored backup (Settings → Backup) are taken in
+    /// the first second: the simulated day counts on from them, and the
+    /// other mode's file is written as it came.
+    #[test]
+    fn restored_counters_are_taken() {
+        let dir = std::env::temp_dir().join(format!("costosd-restore-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let saved = |wh: u64| {
+            let c = costos_core::heat::Counters {
+                heat_wh: wh,
+                starts: 500,
+                ..costos_core::heat::Counters::default()
+            };
+            serde_json::to_value(persist::Saved::from(c)).unwrap()
+        };
+        let req = serde_json::json!({ "normal": saved(1_000_000), "shadow": saved(7) });
+        std::fs::write(
+            dir.join(costos_web::backup::COUNTERS_REQUEST),
+            req.to_string(),
+        )
+        .unwrap();
+        run(&sim(&dir, "")).unwrap();
+        assert!(
+            !dir.join(costos_web::backup::COUNTERS_REQUEST).exists(),
+            "taken"
+        );
+        let c = persist::load(&dir.join("counters.json")).unwrap();
+        assert!(c.heat_wh > 1_005_000 && c.starts > 500, "counted on: {c:?}");
+        let shadow = persist::load(&dir.join("counters-shadow.json")).unwrap();
+        assert_eq!(shadow.heat_wh, 7);
+        let log = std::fs::read_to_string(dir.join(costos_web::events::FILE)).unwrap();
+        assert!(
+            log.contains("Counters restored from a backup: 1000.0 kWh"),
+            "{log}"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

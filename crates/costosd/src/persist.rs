@@ -179,6 +179,13 @@ pub fn load(path: &Path) -> Result<Counters, String> {
     }
 }
 
+/// Counters from a backup (`costos_web::backup`), checked like a file.
+pub fn counters_from(v: &serde_json::Value) -> Result<Counters, String> {
+    serde_json::from_value::<Saved>(v.clone())
+        .map(Counters::from)
+        .map_err(|e| format!("the backup's counters: {e}"))
+}
+
 /// Saves the counters.
 pub fn save(path: &Path, counters: Counters) -> io::Result<()> {
     let mut text =
