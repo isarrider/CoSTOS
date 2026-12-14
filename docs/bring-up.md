@@ -559,6 +559,12 @@ history, all saved at the stop). **`docker stop` first, never `docker
 rm -f`**: `rm -f` kills at once (SIGKILL) and loses what the stop would
 have saved, like a power cut (6.5).
 
+**A new SD card or a new device**: Settings → Backup → Download (tick
+the secrets box if the metrics token and mail password should come
+along) before, and on the new installation, after making a first user
+with the setup code, Settings → Backup → Restore; then review and apply
+the settings draft, and log in again with the old users.
+
 **DietPi specifics worth knowing:**
 
 | Topic | DietPi | Consequence for CoSTOS | Rating |

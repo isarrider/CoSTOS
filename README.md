@@ -156,7 +156,9 @@ control: when the pump runs (ΔT), its speed and start profile, the store
 maximum, the anti-seize run, the emergency limits and the plausibility
 checks, each with its unit, range and the reference value, and the
 store's size and shape, which the overview draws; **Integrations** sends
-alarm mails (off by default; a test-mail button checks the server). Every change is saved as a
+alarm mails (off by default; a test-mail button checks the server);
+**Backup** downloads one file with the settings, users, API tokens and
+counters, and restores it on a new SD card. Every change is saved as a
 draft, reviewed and applied as a numbered revision; one that CoSTOS can
 only read at a start makes it restart by itself.
 
