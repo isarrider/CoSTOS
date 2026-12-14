@@ -23,6 +23,9 @@ case (about 10 mA).
 Not a circuit simulation: a lumped thermal model of the reference
 installation's solar loop (collector, pipes, lower coil, two-node store)
 with a BX-like control, driven by hourly PVGIS irradiance. It answers
-"which ΔTset (and ΔTon/ΔToff) gives the most solar heat?" Assumptions,
-results and limits: [ARCHITECTURE 8.2](../../docs/ARCHITECTURE.md#82-yield-simulation-first-pass).
+"which ΔTset (and ΔTon/ΔToff, minimum speed) gives the most solar heat?"
+Since SW10 it carries the same calibration as `costos-sim` (`check`
+compares it with the recording, `sw10` runs every sweep on it); the first
+pass's modes are kept. Assumptions, results and limits:
+[ARCHITECTURE 8.2](../../docs/ARCHITECTURE.md#82-yield-simulation-first-pass-recalibrated-in-sw10).
 How to run it: see the header of `yield_sim.py`.

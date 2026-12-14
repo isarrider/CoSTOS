@@ -2,8 +2,10 @@
 
     python3 tools/sim/plots.py pvgis-components.csv   # with &components=1
 
-Runs the cases it needs from yield_sim.py (about a minute) and draws six
-static SVG charts. Colours: the categorical order of the CoSTOS docs
+Runs the cases it needs from yield_sim.py (a few minutes) on the
+calibrated model of SW10 (90 % of the data sheet, the coil's
+surroundings 7 K below S2, 40 kJ/K collector, CoSTOS's corrected S1,
+incidence angle and the trees) and draws eight static SVG charts. Colours: the categorical order of the CoSTOS docs
 (blue, orange, aqua), one hue per series, thin marks, recessive grid, one
 y-axis per chart (two measures of different scale get two panels, never a
 second axis).
@@ -36,9 +38,13 @@ plt.rcParams.update({
 })
 
 
-def case(g, ta, mo, hr, dtset, fmax=2.66, ua=650.0, pipe=25.0, don=5.0, doff=2.0, pmin=30.0):
+def case(g, ta, mo, hr, dtset, fmax=2.66, ua=650.0, pipe=25.0, don=5.0, doff=2.0, pmin=30.0,
+         sink=ys.SINK):
+    """One calibrated run (SW10), per year; g already with incidence angle
+    and trees where wanted."""
     out = np.zeros((13, 4))
-    ys.run(g, ta, mo, hr, float(dtset), fmax, ua, 15000.0, pipe, out, don, doff, pmin)
+    ys.run(g, ta, mo, hr, float(dtset), fmax, ua, ys.C_COL, pipe, out, don, doff, pmin,
+           0.0, ys.P0_FACTOR, sink)
     return out / 4.0
 
 
@@ -49,7 +55,10 @@ def save(fig, name):
 
 
 def main():
-    g, ta, mo, hr, ts, beam = ys.load_pvgis(sys.argv[1])
+    graw, ta, mo, hr, ts, beam = ys.load_pvgis(sys.argv[1])
+    if beam is None:
+        sys.exit("needs a PVGIS file with &components=1 (incidence angle and trees)")
+    g = ys.calibrated(graw, ta, mo, hr, ts, beam)
     base = {s: case(g, ta, mo, hr, s) for s in SETS}
     heat = np.array([base[s][:, 0].sum() for s in SETS])
     el = np.array([base[s][:, 2].sum() for s in SETS])
@@ -65,7 +74,7 @@ def main():
     ax[1].set_title("Pump electricity [kWh/year]", loc="left", fontsize=10)
     ax[2].bar(SETS, net, width=1.4, color=[AQUA if v >= -0.5 else "#b9b8b0" for v in net])
     ax[2].axhline(0, color=INK2, lw=0.8)
-    ax[2].set_ylim(min(net) * 1.2, 3)
+    ax[2].set_ylim(min(net) * 1.25, max(net) * 1.5 + 1)
     ax[2].set_title("Net vs 10 K [kWh el/year]", loc="left", fontsize=10)
     for a in ax:
         a.set_xlabel("ΔTset [K]")
@@ -73,37 +82,55 @@ def main():
     for x, v in zip(SETS, net):
         ax[2].annotate(f"{v:+.1f}", (x, v), textcoords="offset points",
                        xytext=(0, 4 if v >= -0.5 else -12), ha="center", fontsize=8, color=INK2)
-    fig.suptitle("ΔTset: slightly more heat when lower, but the pump eats it "
-                 "(base case; net = extra heat / COP 3.5 − extra pump electricity)",
+    fig.suptitle("ΔTset at 30 % minimum speed: lower gives more heat than the pump uses up\n"
+                 "(calibrated model; net = extra heat / COP 3.5 − extra pump electricity)",
                  x=0.01, y=1.04, ha="left", fontsize=11)
     save(fig, "sim-dtset.svg")
 
-    # 2. Monthly heat at 10 K: unshaded vs with the trees (needs components).
-    m10 = base[10][1:13, 0]
+    # 1b. ΔTset × minimum speed: one heat map of the net result.
+    dts = [4, 6, 8, 10, 12, 14]
+    mins_g = [30, 40, 50, 60]
+    grid = np.zeros((len(dts), len(mins_g)))
+    for i, d in enumerate(dts):
+        for j, p in enumerate(mins_g):
+            o = base[d] if p == 30 and d in base else case(g, ta, mo, hr, d, pmin=float(p))
+            grid[i, j] = (o[:, 0].sum() - heat[i10]) / COP - (o[:, 2].sum() - el[i10])
+    fig, ax = plt.subplots(figsize=(6.4, 3.8))
+    lim = max(abs(grid.min()), abs(grid.max()))
+    im = ax.imshow(grid, cmap="RdBu", vmin=-lim, vmax=lim, aspect="auto")
+    ax.set_xticks(range(len(mins_g)), [f"{p} %" for p in mins_g])
+    ax.set_yticks(range(len(dts)), [f"{d} K" for d in dts])
+    ax.grid(False)
+    for i in range(len(dts)):
+        for j in range(len(mins_g)):
+            ax.text(j, i, f"{grid[i, j]:+.1f}", ha="center", va="center", fontsize=9,
+                    color="white" if abs(grid[i, j]) > 0.6 * lim else INK)
+    ax.set_xlabel("Minimum pump speed")
+    ax.set_ylabel("ΔTset")
+    ax.set_title("Net vs 10 K / 30 % [kWh el/year]: a flat optimum at 6–10 K and 40–50 %",
+                 loc="left", fontsize=11)
+    save(fig, "sim-grid.svg")
+
+    # 2. Monthly heat at 10 K: no trees vs with the trees.
     fig, ax = plt.subplots(figsize=(9, 3.4))
     x = np.arange(12)
-    if beam is not None:
-        gi = g * ys.iam_factor(ts, beam_share=beam)
-        f, _ = ys.shade_factor(ts, beam)
-        mi = case(gi, ta, mo, hr, 10)[1:13, 0]
-        mt = case(gi * f, ta, mo, hr, 10)[1:13, 0]
-        ax.bar(x - 0.2, mi, width=0.38, color="#9ec5f4", label=f"no shading ({mi.sum():.0f} kWh/year)")
-        ax.bar(x + 0.2, mt, width=0.38, color=BLUE,
-               label=f"trees 30° high to the south ({mt.sum():.0f} kWh/year)")
-        ax.legend(frameon=False, fontsize=8, loc="upper right")
-        title = "Heat into store per month at ΔTset 10 K [kWh], with incidence angle, mean 2020–2023"
-    else:
-        ax.bar(x, m10, color=BLUE, width=0.7)
-        title = "Heat into store per month at ΔTset 10 K [kWh], mean 2020–2023"
+    gi = graw * ys.iam_factor(ts, beam_share=beam)
+    mi = case(gi, ta, mo, hr, 10)[1:13, 0]
+    mt = base[10][1:13, 0]
+    ax.bar(x - 0.2, mi, width=0.38, color="#9ec5f4", label=f"no shading ({mi.sum():.0f} kWh/year)")
+    ax.bar(x + 0.2, mt, width=0.38, color=BLUE,
+           label=f"trees 30° high to the south ({mt.sum():.0f} kWh/year)")
+    ax.legend(frameon=False, fontsize=8, loc="upper right")
     ax.set_xticks(x, MONTHS)
-    ax.set_title(title, loc="left", fontsize=11)
+    ax.set_title("Heat into store per month at ΔTset 10 K [kWh], calibrated, mean weather 2020–2023",
+                 loc="left", fontsize=11)
     save(fig, "sim-monthly.svg")
 
     # 3. Sensitivity of the net result to the flow estimate.
     fig, ax = plt.subplots(figsize=(8, 3.6))
     for name, fmax, col in [("flow −40 %", 1.6, ORANGE), ("base flow", 2.66, BLUE),
                             ("flow +50 %", 4.0, AQUA)]:
-        r = {s: case(g, ta, mo, hr, s, fmax=fmax) for s in SETS}
+        r = base if fmax == 2.66 else {s: case(g, ta, mo, hr, s, fmax=fmax) for s in SETS}
         h = np.array([r[s][:, 0].sum() for s in SETS])
         e = np.array([r[s][:, 2].sum() for s in SETS])
         n = (h - h[i10]) / COP - (e - e[i10])
@@ -113,46 +140,40 @@ def main():
     ax.axhline(0, color=INK2, lw=0.8)
     ax.set_xticks(SETS)
     ax.set_xlabel("ΔTset [K]")
-    ax.set_title("Net vs 10 K [kWh el/year] for three flow estimates: best at 8–10 K in all",
+    ax.set_title("Net vs 10 K [kWh el/year] for three flow estimates (30 % minimum speed)",
                  loc="left", fontsize=11)
-    ax.legend(frameon=False, fontsize=8, loc="upper left")
+    ax.legend(frameon=False, fontsize=8, loc="lower left")
     save(fig, "sim-flow-sensitivity.svg")
 
     # 4. Variants at ΔTset 10 K.
-    variants = [("base (25 m pipe)", base[10][:, 0].sum())]
+    b0 = base[10][:, 0].sum()
+    variants = [("calibrated base", b0)]
+    variants.append(("no trees", mi.sum()))
+    variants.append(("coil surroundings = S2", case(g, ta, mo, hr, 10, sink=0.0)[:, 0].sum()))
+    variants.append(("coil surroundings 11 K below S2", case(g, ta, mo, hr, 10, sink=11.0)[:, 0].sum()))
     variants.append(("pipes 15 m", case(g, ta, mo, hr, 10, pipe=15.0)[:, 0].sum()))
     variants.append(("coil UA 400 W/K", case(g, ta, mo, hr, 10, ua=400.0)[:, 0].sum()))
     variants.append(("coil UA 1000 W/K", case(g, ta, mo, hr, 10, ua=1000.0)[:, 0].sum()))
     variants.append(("flow −40 %", case(g, ta, mo, hr, 10, fmax=1.6)[:, 0].sum()))
     variants.append(("flow +50 %", case(g, ta, mo, hr, 10, fmax=4.0)[:, 0].sum()))
-    for share in (0.5, 0.8):
-        gi = g * ys.iam_factor(ts, beam_share=share)
-        variants.append((f"incidence angle, beam {share:.0%}", case(gi, ta, mo, hr, 10)[:, 0].sum()))
-    if beam is not None:
-        gi = g * ys.iam_factor(ts, beam_share=beam)
-        variants.append(("incidence angle, PVGIS split", case(gi, ta, mo, hr, 10)[:, 0].sum()))
-        f, _ = ys.shade_factor(ts, beam)
-        variants.append(("incidence angle + trees 30° south", case(gi * f, ta, mo, hr, 10)[:, 0].sum()))
-    on = case(g, ta, mo, hr, 10, don=3.0, doff=1.0)[:, 0].sum()
-    variants.append(("ΔTon/ΔToff 3/1 K", on))
+    variants.append(("ΔTon/ΔToff 3/1 K", case(g, ta, mo, hr, 10, don=3.0, doff=1.0)[:, 0].sum()))
     variants.sort(key=lambda v: v[1])
-    fig, ax = plt.subplots(figsize=(8, 3.8))
+    fig, ax = plt.subplots(figsize=(8, 4.0))
     names = [v[0] for v in variants]
     vals = [v[1] for v in variants]
-    b0 = base[10][:, 0].sum()
-    ax.barh(names, vals, color=[BLUE if n.startswith("base") else "#9ec5f4" for n in names], height=0.6)
+    ax.barh(names, vals, color=[BLUE if n.startswith("calibrated") else "#9ec5f4" for n in names], height=0.6)
     for i, v in enumerate(vals):
         ax.annotate(f"{v:.0f} ({(v / b0 - 1) * 100:+.1f} %)", (v, i), textcoords="offset points",
                     xytext=(4, 0), va="center", fontsize=8, color=INK2)
-    ax.set_xlim(1700, max(vals) * 1.08)
-    ax.set_title("Heat into store at ΔTset 10 K [kWh/year] by variant: the trees and the pipe matter most",
+    ax.set_xlim(min(vals) * 0.85, max(vals) * 1.1)
+    ax.set_title("Heat into store at ΔTset 10 K [kWh/year] by variant: trees, pipe length and the coil's surroundings matter most",
                  loc="left", fontsize=11)
     ax.grid(axis="y", visible=False)
     save(fig, "sim-variants.svg")
 
     # 4b. Minimum pump speed at ΔTset 10 K: heat and net in two panels.
-    mins = [15, 20, 30, 40, 50, 60]
-    rm = {m: case(g, ta, mo, hr, 10, pmin=float(m)) for m in mins}
+    mins = [20, 30, 40, 50, 60]
+    rm = {m: (base[10] if m == 30 else case(g, ta, mo, hr, 10, pmin=float(m))) for m in mins}
     hm = np.array([rm[m][:, 0].sum() for m in mins])
     em = np.array([rm[m][:, 2].sum() for m in mins])
     i30 = mins.index(30)
@@ -171,7 +192,7 @@ def main():
     for a in ax:
         a.set_xlabel("Minimum pump speed [% PWM]")
         a.set_xticks(mins)
-    fig.suptitle("Minimum pump speed at ΔTset 10 K: 30–50 % are equal, below 30 % loses heat",
+    fig.suptitle("Minimum pump speed at ΔTset 10 K: 40–50 % a little better than 30 %, 20 % clearly worse",
                  x=0.01, y=1.04, ha="left", fontsize=11)
     save(fig, "sim-minspeed.svg")
 

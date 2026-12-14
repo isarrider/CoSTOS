@@ -1,5 +1,5 @@
-"""First-pass yield simulation for the CoSTOS reference installation
-(ARCHITECTURE 8.2, open work SW7).
+"""Yield simulation for the CoSTOS reference installation (ARCHITECTURE
+8.2; first pass SW7, recalibrated SW10).
 
 Run:
     pip install numba numpy
@@ -11,6 +11,8 @@ Run:
     python3 tools/sim/yield_sim.py pvgis.csv minspeed # minimum pump speed sweep
     python3 tools/sim/yield_sim.py pvgis.csv trees    # fit the tree shading
     python3 tools/sim/yield_sim.py pvgis.csv dynamic  # dynamic ΔTset rules
+    python3 tools/sim/yield_sim.py pvgis-components.csv check  # SW10: the calibrated model against the recording
+    python3 tools/sim/yield_sim.py pvgis-components.csv sw10   # SW10: all sweeps on the calibrated model
 
 The PVGIS file is not in the repository: it is the EU's data (PVGIS ©
 European Union) and one command fetches it.
@@ -19,7 +21,16 @@ Which ΔTset (target collector minus store-bottom difference of the speed
 control) gives the most solar heat? Lumped model, 5 s steps, PVGIS hourly
 irradiance on the collector plane (Munich, 30° tilt, azimuth 80°), 2020-2023.
 
-Model (all assumptions marked; to be calibrated once the flow table exists):
+Two models share this file. The first pass (SW7; the modes base, onoff,
+iam, minspeed, trees, dynamic) keeps the data-sheet collector, the coil
+seeing S2's temperature and 15 kJ/K, as published in 8.2. The calibrated
+model (SW10; the modes check and sw10, and plots.py) adds what the
+recording shows (ARCHITECTURE 8.4), the same as costos-sim: P0_FACTOR,
+SINK, C_COL, and the collector sensor reading S1_LOW low, which the BX
+sees and CoSTOS corrects; with the incidence angle and the trees always
+on.
+
+Model (all assumptions marked):
 - Collector: data-sheet output 2037/1853/1682 W per collector at 1000 W/m²
   and ΔT 0/30/50 K, scaled to 58 of 60 tubes. Heat pipes are thermal
   diodes, so without sun the manifold only loses a little (1 W/K).
@@ -49,9 +60,23 @@ RHO_C = 3650.0  # J/(l K), solar fluid
 
 # Flow in l/min at PWM 0, 10, ..., 100 % (ARCHITECTURE 8.4). 10 % stands for
 # the PWM2 minimum band (7-15 %): minimum speed.
-# Store water around the lower coil is colder than at S2 (ARCHITECTURE 8.4):
-# the coil exchanges with water SINK kelvin below the lower node.
-SINK = 0.0
+# The calibration of SW10, the same as costos-sim's Params::REFERENCE
+# (ARCHITECTURE 8.4):
+# - the store water around the lower coil is SINK kelvin colder than at the
+#   S2 sensor (S2 - S5 is about 7 K while running in the recording; the
+#   first-pass modes keep 0, as in 8.2, through run()'s default);
+SINK = 7.0
+# - the collector gives P0_FACTOR of the data sheet (dirt, the roof, the
+#   real sky; clear July days of the recording);
+P0_FACTOR = 0.9
+# - collector manifold and fluid, J/K (costos-sim: 40 kJ/K);
+C_COL = 40000.0
+# - the collector sensor S1 reads S1_LOW kelvin below the fluid leaving the
+#   collector (S4 - S1 is about +8 K while running). The BX decides on that
+#   reading; CoSTOS adds its +8 K offset back (SW4), so its control sees
+#   the real temperature. `run(..., s1_bias=...)` is what the control adds
+#   to the real collector temperature: -S1_LOW for the BX, 0 for CoSTOS.
+S1_LOW = 8.0
 
 FLOW_TABLE = np.array([0.0, 0.30, 0.34, 1.13, 1.44, 1.67, 1.80, 2.03, 2.30, 2.52, 2.66])
 DT = 5.0
@@ -190,10 +215,11 @@ def flow(pwm):
 
 
 @numba.njit(cache=False)
-def run(g, ta, months, hours, dtset, fmax, ua_coil, c_col, pipe_len, out_month, don=5.0, doff=2.0, pmin=30.0):
+def run(g, ta, months, hours, dtset, fmax, ua_coil, c_col, pipe_len, out_month, don=5.0, doff=2.0, pmin=30.0,
+        s1_bias=0.0, p0_factor=1.0, sink=0.0):
     # per-collector fit P = P0*G/1000 - k1*dT - k2*dT^2, k1=4.68 W/K, k2=0.0483 W/K²
     scale = 2.0 * 58.0 / 60.0
-    p0, k1, k2 = 2037.0 * scale, 4.68 * scale, 0.0483 * scale
+    p0, k1, k2 = p0_factor * 2037.0 * scale, 4.68 * scale, 0.0483 * scale
     c_pipe = (pipe_len * 0.20 * RHO_C) + pipe_len * 0.15 * 500.0
     ua_pipe = pipe_len * 0.22
     c_node = 400.0 * 4180.0
@@ -220,11 +246,13 @@ def run(g, ta, months, hours, dtset, fmax, ua_coil, c_col, pipe_len, out_month, 
             # control (sensors: S1 = tc, S2 = tlo, S4 = tf, S5 = coil outlet)
             if on:
                 w = flow(pwm) * fmax / FLOW_TABLE[10] / 60.0 * RHO_C
-                tout = (tlo - SINK) + (tf - (tlo - SINK)) * np.exp(-ua_coil / w)
+                tout = (tlo - sink) + (tf - (tlo - sink)) * np.exp(-ua_coil / w)
             else:
                 w = 0.0
                 tout = tr
-            d12 = tc - tlo
+            # What the control sees as S1 - S2: the BX the low-reading
+            # sensor, CoSTOS the corrected one (s1_bias, above).
+            d12 = tc + s1_bias - tlo
             if not on:
                 if d12 >= don:
                     on = True; pwm = pmin; tick = 0.0
@@ -252,7 +280,7 @@ def run(g, ta, months, hours, dtset, fmax, ua_coil, c_col, pipe_len, out_month, 
                             pwm -= 1.0
             if on:
                 w = flow(pwm) * fmax / FLOW_TABLE[10] / 60.0 * RHO_C
-                tout = (tlo - SINK) + (tf - (tlo - SINK)) * np.exp(-ua_coil / w)
+                tout = (tlo - sink) + (tf - (tlo - sink)) * np.exp(-ua_coil / w)
                 qcoil = w * (tf - tout)
                 run_s += DT
             else:
@@ -275,8 +303,97 @@ def run(g, ta, months, hours, dtset, fmax, ua_coil, c_col, pipe_len, out_month, 
     return run_s
 
 
+# The recording, July to November 2026 (ARCHITECTURE 8.1, 8.4): heat by the
+# calibrated flow table (the store balance agrees within about 6 %), pump
+# hours, mean PWM. November has 23 days of data.
+RECORDED = {7: (325, 237, 30), 8: (179, 202, 27), 9: (218, 182, 30), 10: (91, 110, 32), 11: (23, 45, 31)}
+RECORDED_DAYS = {7: 31, 8: 31, 9: 30, 10: 31, 11: 23}
+
+
+def calibrated(g, ta, months, hours, ts, beam, trees=TREES):
+    """G(i) with incidence angle and the trees, the input of every SW10 run."""
+    return g * iam_factor(ts, beam_share=beam) * shade_factor(ts, beam, trees)[0]
+
+
+def run_cal(gi, ta, months, hours, dtset, bx=False, don=5.0, doff=2.0, pmin=30.0, sink=None):
+    """One run of the calibrated model over the four years, per year.
+
+    bx: the BX's view of S1 (8 K low) instead of CoSTOS's corrected one."""
+    out = np.zeros((13, 4))
+    run(gi, ta, months, hours, dtset, 2.66, 650.0, C_COL, 25.0, out, don, doff, pmin,
+        -S1_LOW if bx else 0.0, P0_FACTOR, SINK if sink is None else sink)
+    return out / 4.0
+
+
+def net_el(o, ref):
+    """Net gain against ref in kWh of heat-pump electricity a year: the
+    extra heat at COP 3.5 minus the extra pump electricity (as in 8.2)."""
+    return (o[:, 0].sum() - ref[:, 0].sum()) / 3.5 - (o[:, 2].sum() - ref[:, 2].sum())
+
+
 def main():
     g, ta, months, hours, ts, beam = load_pvgis(sys.argv[1])
+    if len(sys.argv) > 2 and sys.argv[2] in ("check", "sw10"):
+        if beam is None:
+            sys.exit("SW10 needs a PVGIS file with &components=1")
+    if len(sys.argv) > 2 and sys.argv[2] == "check":
+        # The calibrated model with the BX's control (S1 8 K low, ΔTon 5,
+        # ΔToff 2, 30 % minimum; its ΔTset isn't known, 10-14 K tried)
+        # against the recording, per month. Weather: the 2020-2023 average,
+        # not 2026's, so single months may differ by ±30 %.
+        for h in (20.0, 25.0, 30.0):
+            gi = calibrated(g, ta, months, hours, ts, beam, (h, 135.0, 225.0))
+            for dts in (10.0, 12.0, 14.0):
+                o = run_cal(gi, ta, months, hours, dts, bx=True)
+                line = []
+                for m, (heat, hrs, pwm) in RECORDED.items():
+                    k = RECORDED_DAYS[m] / {7: 31, 8: 31, 9: 30, 10: 31, 11: 30}[m]
+                    line.append(f"{o[m,0]*k:4.0f}/{heat:3d} kWh {o[m,1]*k:3.0f}/{hrs:3d} h {o[m,3]/max(o[m,1],1e-9):3.0f}/{pwm} %")
+                tot = sum(o[m, 0] * RECORDED_DAYS[m] / {7: 31, 8: 31, 9: 30, 10: 31, 11: 30}[m] for m in RECORDED)
+                hrs = sum(o[m, 1] * RECORDED_DAYS[m] / {7: 31, 8: 31, 9: 30, 10: 31, 11: 30}[m] for m in RECORDED)
+                print(f"trees {h:2.0f}° BX dTset {dts:4.1f}: Jul-Nov {tot:4.0f}/836 kWh {hrs:4.0f}/776 h | "
+                      + " | ".join(line), flush=True)
+        return
+    if len(sys.argv) > 2 and sys.argv[2] == "sw10":
+        # Every sweep of 8.2 / 8.4 on the calibrated model, with CoSTOS's
+        # corrected S1 (the reference settings' +8 K).
+        gi = calibrated(g, ta, months, hours, ts, beam)
+        ref = run_cal(gi, ta, months, hours, 10.0)
+        print(f"reference (10 K, 30 %, on 5 / off 2): {ref[:,0].sum():5.0f} kWh/yr  pump {ref[:,1].sum():5.0f} h  "
+              f"{ref[:,2].sum():5.1f} kWh_el  mean pwm {ref[:,3].sum()/ref[:,1].sum():4.1f}  per month "
+              + " ".join(f"{ref[m,0]:4.0f}" for m in range(1, 13)), flush=True)
+        print("ΔTset:")
+        for d in (4, 6, 8, 10, 12, 14, 16):
+            o = run_cal(gi, ta, months, hours, float(d))
+            print(f"  {d:2d} K: {o[:,0].sum():5.0f} kWh/yr  pump {o[:,1].sum():5.0f} h  {o[:,2].sum():5.1f} kWh_el"
+                  f"  mean pwm {o[:,3].sum()/o[:,1].sum():4.1f}  net vs 10 K {net_el(o, ref):+5.1f} kWh el", flush=True)
+        print("minimum speed (ΔTset 10 K):")
+        for p in (20.0, 30.0, 40.0, 50.0, 60.0):
+            o = run_cal(gi, ta, months, hours, 10.0, pmin=p)
+            print(f"  {p:3.0f} %: {o[:,0].sum():5.0f} kWh/yr  pump {o[:,1].sum():5.0f} h  {o[:,2].sum():5.1f} kWh_el"
+                  f"  net vs 30 % {net_el(o, ref):+5.1f} kWh el", flush=True)
+        print("ΔTset × minimum speed, net vs 10 K / 30 % in kWh el (pump electricity a year):")
+        print("          " + "".join(f"{p:>8.0f} %" for p in (30.0, 40.0, 50.0, 60.0)))
+        for d in (4.0, 6.0, 8.0, 10.0, 12.0):
+            cells = []
+            for p in (30.0, 40.0, 50.0, 60.0):
+                o = run_cal(gi, ta, months, hours, d, pmin=p)
+                cells.append(f"{net_el(o, ref):+6.1f}/{o[:,2].sum():4.0f}")
+            print(f"  {d:4.0f} K " + " ".join(cells), flush=True)
+        print("ΔTon / ΔToff (ΔTset 10 K):")
+        for don, doff in [(3, 1), (4, 1.5), (5, 2), (6, 3), (8, 4)]:
+            o = run_cal(gi, ta, months, hours, 10.0, don=float(don), doff=float(doff))
+            print(f"  on {don} off {doff}: {o[:,0].sum():5.0f} kWh/yr  pump {o[:,1].sum():5.0f} h  starts n/a  "
+                  f"net vs 5/2 {net_el(o, ref):+5.1f} kWh el", flush=True)
+        print("how much the coil's colder surroundings matter (ΔTset 6 / 10 / 14 K, minimum 30 / 50 %):")
+        for sink in (0.0, 7.0, 11.0):
+            r10 = run_cal(gi, ta, months, hours, 10.0, sink=sink)
+            row = []
+            for d, p in ((6.0, 30.0), (14.0, 30.0), (10.0, 50.0)):
+                o = run_cal(gi, ta, months, hours, d, pmin=p, sink=sink)
+                row.append(f"{d:2.0f} K/{p:2.0f} %: {net_el(o, r10):+5.1f}")
+            print(f"  coil {sink:4.1f} K below S2: 10 K/30 % {r10[:,0].sum():5.0f} kWh/yr; vs it " + "  ".join(row), flush=True)
+        return
     if len(sys.argv) > 2 and sys.argv[2] == "trees":
         # Fit of the tree height to the recorded pump hours (needs components).
         if beam is None:
