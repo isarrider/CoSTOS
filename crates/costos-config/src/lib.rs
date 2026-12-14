@@ -36,6 +36,7 @@
 
 pub mod diff;
 pub mod installation;
+pub mod mail;
 pub mod store;
 
 use std::fmt;
@@ -55,7 +56,7 @@ use serde::{Deserialize, Serialize};
 
 /// Version of the document format. Raised when a field changes meaning;
 /// a document of another version is rejected rather than guessed at.
-pub const FORMAT: u32 = 4;
+pub const FORMAT: u32 = 5;
 
 /// The whole settings document.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -89,6 +90,8 @@ pub struct Settings {
     /// Addresses, recording, PWM frequency and the 1-Wire probes
     /// ([`installation`]).
     pub installation: installation::Installation,
+    /// Alarm mails ([`mail`], ARCHITECTURE 6.7); off by default.
+    pub mail: mail::Mail,
 }
 
 /// The store: its volume for the energy content, and its shape for the
@@ -460,6 +463,8 @@ pub enum ConfigError {
     /// The store section's shape is not plausible; the text names the
     /// field.
     Store(String),
+    /// The mail section is not usable; the text names the field.
+    Mail(String),
 }
 
 /// What the control's own check says, in words a settings page can show
@@ -531,7 +536,7 @@ impl fmt::Display for ConfigError {
             Self::Value(field) => write!(f, "{field}: not a valid value"),
             Self::TimeOfDay(field) => write!(f, "{field}: expected \"HH:MM\""),
             Self::Cycle(e) => f.write_str(cycle_message(*e)),
-            Self::Installation(msg) | Self::Store(msg) => f.write_str(msg),
+            Self::Installation(msg) | Self::Store(msg) | Self::Mail(msg) => f.write_str(msg),
         }
     }
 }
@@ -705,6 +710,7 @@ impl Settings {
             flow_return_switch_off: c.flow_return_switch_off,
             store: Store::default(),
             installation: installation::Installation::default(),
+            mail: mail::Mail::default(),
         }
     }
 
@@ -717,6 +723,7 @@ impl Settings {
             return Err(ConfigError::Format(self.format));
         }
         self.installation.validate()?;
+        self.mail.validate()?;
         self.store.validate()?;
         let d = &self.delta_t;
         let delta_t = DeltaTConfig {

@@ -1,5 +1,5 @@
 {
-  "format": 4,
+  "format": 5,
   "delta_t": {
     "on_k": 5.0,
     "off_k": 2.0,
@@ -114,5 +114,20 @@
     },
     "pwm_hz": 500,
     "onewire": {}
+  },
+  "mail": {
+    "enabled": false,
+    "server": "",
+    "port": 587,
+    "security": "starttls",
+    "user": "",
+    "from": "",
+    "to": [],
+    "link": "",
+    "gap_min": 15,
+    "alarms": true,
+    "safety": true,
+    "system": true,
+    "cleared": true
   }
 }

@@ -282,7 +282,19 @@ pub const TOKEN_FILE: &str = "metrics-token";
 /// The token, if one is set: the file's content without surrounding
 /// white space; a missing or empty file means none.
 pub fn read_token(state_dir: &Path) -> io::Result<Option<String>> {
-    match fs::read_to_string(state_dir.join(TOKEN_FILE)) {
+    read_secret(state_dir, TOKEN_FILE)
+}
+
+/// Sets the token (`Some`) or removes it (`None`) ([`write_secret`]).
+pub fn write_token(state_dir: &Path, token: Option<&str>) -> io::Result<()> {
+    write_secret(state_dir, TOKEN_FILE, token)
+}
+
+/// A secret kept in its own file in the state directory (the metrics
+/// token, the mail password): the file's content without surrounding
+/// white space; a missing or empty file means none.
+pub fn read_secret(state_dir: &Path, name: &str) -> io::Result<Option<String>> {
+    match fs::read_to_string(state_dir.join(name)) {
         Ok(t) => {
             let t = t.trim();
             Ok((!t.is_empty()).then(|| t.to_owned()))
@@ -292,27 +304,27 @@ pub fn read_token(state_dir: &Path) -> io::Result<Option<String>> {
     }
 }
 
-/// Sets the token (`Some`) or removes it (`None`). Written atomically
+/// Sets a secret (`Some`) or removes it (`None`). Written atomically
 /// (temporary file, `fsync`, rename) and readable by its owner only, so
 /// other users of the machine can't read it.
-pub fn write_token(state_dir: &Path, token: Option<&str>) -> io::Result<()> {
-    let path = state_dir.join(TOKEN_FILE);
-    let Some(token) = token else {
+pub fn write_secret(state_dir: &Path, name: &str, value: Option<&str>) -> io::Result<()> {
+    let path = state_dir.join(name);
+    let Some(value) = value else {
         return match fs::remove_file(&path) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
         };
     };
-    // A pasted token often brings a line break: surrounding white space
+    // A pasted secret often brings a line break: surrounding white space
     // goes, but a break inside it is a mistake (two lines pasted).
-    let token = token.trim();
-    if token.is_empty() || token.chars().any(char::is_control) {
+    let value = value.trim();
+    if value.is_empty() || value.chars().any(char::is_control) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "the token must be one line of visible characters",
+            "it must be one line of visible characters",
         ));
     }
-    let tmp = state_dir.join(format!(".{TOKEN_FILE}.tmp"));
+    let tmp = state_dir.join(format!(".{name}.tmp"));
     {
         let mut f = fs::OpenOptions::new()
             .write(true)
@@ -320,7 +332,7 @@ pub fn write_token(state_dir: &Path, token: Option<&str>) -> io::Result<()> {
             .truncate(true)
             .mode(0o600)
             .open(&tmp)?;
-        f.write_all(token.as_bytes())?;
+        f.write_all(value.as_bytes())?;
         f.sync_all()?;
     }
     fs::rename(&tmp, &path)?;
