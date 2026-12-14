@@ -24,6 +24,7 @@
 //! | `GET/POST /settings/installation`, `POST …/token` | Web address, history, metrics, PWM frequency ([`doc`], W2); the metrics token (a file of its own) |
 //! | `GET/POST /settings/sensors` | Which 1-Wire probe is which, offsets, the clone check (W2) |
 //! | `GET/POST /settings/system` | The control settings: ΔT, store maximum, speed, anti-seize, emergency limits, plausibility checks, heat quantity, store ([`system`], W5) |
+//! | `GET/POST /settings/integrations`, `POST …/password`, `POST …/test` | Alarm mails ([`mail`], ARCHITECTURE 6.7): the server, the recipients, what to mail; the password (a file of its own); a test mail |
 //! | `GET /settings/review`, `POST /settings/apply`, `POST /settings/discard` | The draft's changes against the revision in use, apply or discard |
 //! | `GET/POST /settings/alarms` | Active alarms; acknowledging leaves a request for `costosd` ([`doc::ACKNOWLEDGE_FILE`], W3) |
 //! | `GET/POST /settings/clock` | The device's time beside the browser's; confirming a clock set by hand (`clock-set`, W3) |
@@ -49,6 +50,7 @@ pub mod diagram;
 pub mod doc;
 pub mod events;
 pub mod history;
+pub mod mail;
 pub mod page;
 pub mod snapshot;
 pub mod system;
@@ -151,6 +153,8 @@ pub struct Web {
     tx: watch::Sender<Latest>,
     history: SharedHistory,
     events: SharedEvents,
+    /// Who else wants each new event (`costosd`'s mail thread).
+    listener: Mutex<Option<std::sync::mpsc::Sender<events::Event>>>,
     beat: Beat,
     addr: SocketAddr,
 }
@@ -219,6 +223,7 @@ impl Web {
             tx,
             history,
             events,
+            listener: Mutex::new(None),
             beat,
             addr: bound,
         })
@@ -266,14 +271,39 @@ impl Web {
         level: events::Level,
         text: impl Into<String>,
     ) {
-        let r = self
-            .events
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(t_ms, kind, level, text);
-        if let Err(e) = r {
-            eprintln!("events: {e}");
+        let newest = {
+            let mut log = self.events.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Err(e) = log.push(t_ms, kind, level, text) {
+                eprintln!("events: {e}");
+            }
+            log.page(None, None, 1).pop()
+        };
+        if let (Some(e), Some(tx)) = (
+            newest,
+            self.listener
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref(),
+        ) {
+            // A listener that has gone away just misses it.
+            let _ = tx.send(e);
         }
+    }
+
+    /// Every event from now on, as it is logged (one listener: the last
+    /// call wins). For `costosd`'s mail thread, which must never hold up
+    /// the control loop: sending into the channel doesn't wait.
+    pub fn subscribe(&self) -> std::sync::mpsc::Receiver<events::Event> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        *self.listener.lock().unwrap_or_else(PoisonError::into_inner) = Some(tx);
+        rx
+    }
+
+    /// The latest snapshot, readable from any thread (the mail thread puts
+    /// the current values into each mail).
+    pub fn latest(&self) -> impl Fn() -> Option<Arc<Snapshot>> + Send + Sync + 'static {
+        let rx = self.tx.subscribe();
+        move || rx.borrow().clone()
     }
 
     /// Samples in the history now, and at most (for the status line).
@@ -333,6 +363,12 @@ pub fn router(state: AppState) -> Router {
         .route("/settings/installation/token", post(token_post))
         .route("/settings/sensors", get(sensors_page).post(sensors_post))
         .route("/settings/system", get(system_page).post(system_post))
+        .route(
+            "/settings/integrations",
+            get(integrations_page).post(integrations_post),
+        )
+        .route("/settings/integrations/password", post(mail_password_post))
+        .route("/settings/integrations/test", post(mail_test_post))
         .route("/settings/alarms", get(alarms_page).post(alarms_post))
         .route("/settings/clock", get(clock_page).post(clock_post))
         .route("/settings/revisions", get(revisions_page))
@@ -936,6 +972,171 @@ async fn system_post(
             Redirect::to("/settings/review").into_response()
         }
         Some(Err(e)) => system_view(doc, &s, Some(f), Some((false, e))).await,
+        None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// The integrations page for a session. `form`: as posted, when saving
+/// failed, so what was typed is shown again with the reason.
+async fn integrations_view(
+    doc: Arc<doc::Doc>,
+    s: &Session,
+    form: Option<mail::MailForm>,
+    msg: Option<(bool, String)>,
+) -> Response {
+    let r = blocking(move || {
+        let f = match form {
+            Some(f) => Ok(f),
+            None => doc.editing().map(|(st, _)| mail::form_of(&st.mail)),
+        };
+        (f, doc.mail_password_set())
+    })
+    .await;
+    let Some((f, pw)) = r else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let who = page::Who {
+        user: &s.user,
+        csrf: &s.csrf,
+    };
+    match f {
+        Ok(f) => Html(
+            page::integrations(who, &f, pw, msg.as_ref().map(|(ok, m)| (*ok, m.as_str())))
+                .into_string(),
+        )
+        .into_response(),
+        Err(e) => (StatusCode::SERVICE_UNAVAILABLE, e).into_response(),
+    }
+}
+
+async fn integrations_page(
+    State(auth): State<Arc<Auth>>,
+    State(doc): State<Arc<doc::Doc>>,
+    headers: HeaderMap,
+) -> Response {
+    match current(&auth, &headers) {
+        Some((_, s)) => integrations_view(doc, &s, None, None).await,
+        None => to_login("/settings/integrations"),
+    }
+}
+
+async fn integrations_post(
+    State(auth): State<Arc<Auth>>,
+    State(doc): State<Arc<doc::Doc>>,
+    headers: HeaderMap,
+    Form(f): Form<mail::MailForm>,
+) -> Response {
+    let s = match check_post(&auth, &headers, &f.csrf) {
+        Ok((_, s)) => s,
+        Err(r) => return r,
+    };
+    let d = Arc::clone(&doc);
+    let user = s.user.clone();
+    let form = f.clone();
+    let r = blocking(move || {
+        let (mut st, base) = d.editing()?;
+        st.mail = mail::mail_from(&form)?;
+        d.save_draft(&st, base, &user)
+    })
+    .await;
+    match r {
+        Some(Ok(())) => {
+            eprintln!("web: {} saved a draft (integrations)", s.user);
+            Redirect::to("/settings/review").into_response()
+        }
+        Some(Err(e)) => integrations_view(doc, &s, Some(f), Some((false, e))).await,
+        None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct MailPasswordForm {
+    #[serde(default)]
+    csrf: String,
+    #[serde(default)]
+    password: String,
+    #[serde(default)]
+    remove: Option<String>,
+}
+
+async fn mail_password_post(
+    State(auth): State<Arc<Auth>>,
+    State(doc): State<Arc<doc::Doc>>,
+    headers: HeaderMap,
+    Form(f): Form<MailPasswordForm>,
+) -> Response {
+    let s = match check_post(&auth, &headers, &f.csrf) {
+        Ok((_, s)) => s,
+        Err(r) => return r,
+    };
+    let remove = f.remove.is_some();
+    if !remove && f.password.trim().is_empty() {
+        return integrations_view(doc, &s, None, Some((false, "the password is empty".into())))
+            .await;
+    }
+    let d = Arc::clone(&doc);
+    let r = blocking(move || d.set_mail_password((!remove).then_some(f.password.as_str()))).await;
+    match r {
+        Some(Ok(())) => {
+            // Never the password itself in the log.
+            eprintln!(
+                "web: {} {} the mail password",
+                s.user,
+                if remove { "removed" } else { "set" }
+            );
+            let m = if remove {
+                "Password removed."
+            } else {
+                "Password set."
+            };
+            integrations_view(doc, &s, None, Some((true, m.into()))).await
+        }
+        Some(Err(e)) => integrations_view(doc, &s, None, Some((false, e))).await,
+        None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+async fn mail_test_post(
+    State(auth): State<Arc<Auth>>,
+    State(doc): State<Arc<doc::Doc>>,
+    headers: HeaderMap,
+    Form(f): Form<CsrfForm>,
+) -> Response {
+    let s = match check_post(&auth, &headers, &f.csrf) {
+        Ok((_, s)) => s,
+        Err(r) => return r,
+    };
+    let d = Arc::clone(&doc);
+    let user = s.user.clone();
+    // The settings as saved, checked as if mails were on (a test of a
+    // switched-off section is still a useful test).
+    let r = blocking(move || -> Result<String, String> {
+        let (st, _) = d.editing()?;
+        let mut m = st.mail;
+        m.enabled = true;
+        m.validate().map_err(|e| e.to_string())?;
+        let (subject, body) = mail::test_message(&user);
+        mail::send(&m, d.mail_password().as_deref(), &subject, &body)?;
+        Ok(m.to.join(", "))
+    })
+    .await;
+    match r {
+        Some(Ok(to)) => {
+            eprintln!("web: {} sent a test mail to {to}", s.user);
+            integrations_view(
+                doc,
+                &s,
+                None,
+                Some((
+                    true,
+                    format!("Test mail sent to {to}. Check the inbox (and the spam folder)."),
+                )),
+            )
+            .await
+        }
+        Some(Err(e)) => {
+            integrations_view(doc, &s, None, Some((false, format!("Not sent: {e}")))).await
+        }
         None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
@@ -2073,6 +2274,90 @@ mod tests {
         // The page now shows the draft, and the reference beside it.
         let r = send(app.clone(), "GET", "/settings/system", Some(&cookie), None).await;
         assert!(r.3.contains(r#"value="48""#) && r.3.contains("reference: 24"));
+    }
+
+    /// Settings → Integrations: a wrong address is refused with its
+    /// field, a good form saves a draft, the password is set without ever
+    /// being shown, and the test mail reaches a server.
+    #[tokio::test]
+    async fn integrations_mail_settings_and_test() {
+        let (_tx, rx) = watch::channel::<Latest>(None);
+        let st = state(rx, 3);
+        let app = router(st.clone());
+        let (cookie, csrf) = logged_in(&st, &app).await;
+        let r = send(
+            app.clone(),
+            "GET",
+            "/settings/integrations",
+            Some(&cookie),
+            None,
+        )
+        .await;
+        assert_eq!(r.0, StatusCode::OK);
+        assert!(r.3.contains("Alarm mails") && r.3.contains("No password is set"));
+
+        let (port, got) = mail::fake_smtp::start();
+        let form = |to: &str| {
+            format!(
+                "csrf={csrf}&enabled=on&server=127.0.0.1&port={port}&security=none&user=\
+                 &from=costos%40example.com&to={to}&link=&gap_min=15&alarms=on&safety=on\
+                 &system=on&cleared=on"
+            )
+        };
+        let r = send(
+            app.clone(),
+            "POST",
+            "/settings/integrations",
+            Some(&cookie),
+            Some(&form("alex")),
+        )
+        .await;
+        assert_eq!(r.0, StatusCode::OK, "refused, shown again");
+        assert!(
+            r.3.contains("mail.to") && r.3.contains(r#"value="alex""#),
+            "{}",
+            r.3
+        );
+        assert!(st.doc.draft().is_none());
+        let r = send(
+            app.clone(),
+            "POST",
+            "/settings/integrations",
+            Some(&cookie),
+            Some(&form("alex%40example.com")),
+        )
+        .await;
+        assert_eq!(r.1, "/settings/review");
+        let d = st.doc.draft().unwrap();
+        assert!(d.settings.mail.enabled && d.settings.mail.port == port);
+
+        let r = send(
+            app.clone(),
+            "POST",
+            "/settings/integrations/password",
+            Some(&cookie),
+            Some(&format!("csrf={csrf}&password=s3cret-pw")),
+        )
+        .await;
+        assert!(r.3.contains("Password set") && !r.3.contains("s3cret-pw"));
+        assert!(st.doc.mail_password_set());
+
+        // The test mail uses the draft.
+        let r = send(
+            app.clone(),
+            "POST",
+            "/settings/integrations/test",
+            Some(&cookie),
+            Some(&format!("csrf={csrf}")),
+        )
+        .await;
+        assert!(
+            r.3.contains("Test mail sent to alex@example.com"),
+            "{}",
+            r.3
+        );
+        let (_, data) = got.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(data.contains("CoSTOS: test mail"));
     }
 
     #[tokio::test]

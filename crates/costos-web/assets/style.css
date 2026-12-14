@@ -378,3 +378,5 @@ table.events td.when { white-space: nowrap; font-variant-numeric: tabular-nums; 
   table.events td { display: inline-block; border: 0; padding: 0.1rem 0.4rem 0.1rem 0; }
   table.events td:last-child { display: block; }
 }
+/* Settings → Integrations: a choice list looks like the text fields. */
+.card.form select { font: inherit; padding: 0.45rem 0.5rem; border: 1px solid var(--line); border-radius: 0.35rem; background: var(--card); color: inherit; }

@@ -1062,8 +1062,10 @@ mod tests {
             .flat_map(|s| s.fields.iter().map(|f| f.path))
             .collect();
         for p in paths {
-            let elsewhere =
-                p == "format" || p.starts_with("installation.") || p.starts_with("offsets.");
+            let elsewhere = p == "format"
+                || p.starts_with("installation.")
+                || p.starts_with("offsets.")
+                || p.starts_with("mail.");
             assert!(
                 elsewhere || on_page.contains(&p.as_str()),
                 "{p} has no field on the page"

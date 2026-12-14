@@ -198,6 +198,26 @@ impl Doc {
     pub fn set_token(&self, token: Option<&str>) -> Result<(), String> {
         installation::write_token(&self.state_dir, token).map_err(|e| e.to_string())
     }
+
+    /// Whether a mail password is set (never what it is).
+    #[must_use]
+    pub fn mail_password_set(&self) -> bool {
+        self.mail_password().is_some()
+    }
+
+    /// The mail password, for sending ([`crate::mail::send`]).
+    #[must_use]
+    pub fn mail_password(&self) -> Option<String> {
+        installation::read_secret(&self.state_dir, costos_config::mail::PASSWORD_FILE)
+            .ok()
+            .flatten()
+    }
+
+    /// Sets (`Some`) or removes (`None`) the mail password.
+    pub fn set_mail_password(&self, pw: Option<&str>) -> Result<(), String> {
+        installation::write_secret(&self.state_dir, costos_config::mail::PASSWORD_FILE, pw)
+            .map_err(|e| format!("the password: {e}"))
+    }
 }
 
 /// The request file the web interface leaves for `costosd` when a user

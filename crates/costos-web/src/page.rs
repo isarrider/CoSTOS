@@ -360,6 +360,7 @@ pub fn settings(who: Who<'_>, doc: &DocStatus, msg: Option<(bool, &str)>) -> Mar
                     li { a href="/settings/system" { "System" } span class="hint" { " when the pump runs, its speed, store maximum, anti-seize, emergency limits, checks" } }
                     li { a href="/settings/sensors" { "Sensors" } span class="hint" { " which 1-Wire probe is which, offsets, genuine or clone" } }
                     li { a href="/settings/installation" { "Installation" } span class="hint" { " web address, history, metrics, PWM frequency" } }
+                    li { a href="/settings/integrations" { "Integrations" } span class="hint" { " alarm mails" } }
                     li { a href="/settings/users" { "Users" } span class="hint" { " who may change settings, passwords" } }
                 }
             }
@@ -521,6 +522,121 @@ pub fn installation(
                         input type="hidden" name="remove" value="1";
                         button type="submit" class="link danger" { "Remove the token" }
                     }
+                }
+            }
+        },
+    )
+}
+
+/// Settings → Integrations (ARCHITECTURE 6.7): the alarm mails. The
+/// section saves a draft like every settings page; the password is a file
+/// of its own (set or removed below the form, never shown), and "Send test
+/// mail" sends one with what the form holds after saving.
+#[must_use]
+pub fn integrations(
+    who: Who<'_>,
+    f: &crate::mail::MailForm,
+    password_set: bool,
+    msg: Option<(bool, &str)>,
+) -> Markup {
+    let check = |name: &str, on: bool, text: &str| {
+        html! {
+            label class="check" {
+                input type="checkbox" name=(name) checked[on];
+                " " (text)
+            }
+        }
+    };
+    let sec = |value: &str, text: &str| {
+        html! { option value=(value) selected[f.security == value] { (text) } }
+    };
+    frame(
+        "settings · integrations",
+        Page::Settings,
+        Some(who),
+        &html! {
+            p class="crumbs" { a href="/settings" { "Settings" } " › Integrations" }
+            (message(msg))
+            form method="post" action="/settings/integrations" {
+                (csrf_field(who))
+                section class="card form" {
+                    h2 { "Alarm mails" }
+                    p class="hint" {
+                        "CoSTOS mails when something needs a person: an alarm, a safety intervention, "
+                        "its own problems (an unclean stop, the watchdog, metrics unreachable). "
+                        "What happens within the gap below is collected into one mail, so a flapping "
+                        "sensor gives one mail, not hundreds. A dead or unpowered controller can't "
+                        "mail about itself: for that, a \"no data\" alert on the costos_* series in "
+                        "VictoriaMetrics or Grafana, on another machine."
+                    }
+                    (check("enabled", f.enabled.is_some(), "Send alarm mails"))
+                    label { "SMTP server"
+                        input name="server" value=(f.server) placeholder="smtp.example.com" autocomplete="off"; }
+                    label { "Connection"
+                        select name="security" {
+                            (sec("starttls", "STARTTLS (usually port 587)"))
+                            (sec("tls", "TLS (usually port 465)"))
+                            (sec("none", "unencrypted (port 25, a relay on your own network only)"))
+                        }
+                    }
+                    label { "Port"
+                        input name="port" type="number" min="1" max="65535" required value=(f.port); }
+                    label { "User name (empty: no login)"
+                        input name="user" value=(f.user) autocomplete="off"; }
+                    p class="hint" { "The password is set below, outside the settings." }
+                    label { "Sender address"
+                        input name="from" value=(f.from) placeholder="costos@example.com" autocomplete="off"; }
+                    p class="hint" { "Many providers only accept the account's own address here." }
+                    label { "Recipients (separated by commas)"
+                        input name="to" value=(f.to) placeholder="you@example.com" autocomplete="off"; }
+                    label { "Link to the web interface in each mail (optional)"
+                        input name="link" value=(f.link) placeholder="http://costos.local:8080/" autocomplete="off"; }
+                    label { "At most one mail every, minutes (1–1440)"
+                        input name="gap_min" type="number" min="1" max="1440" required value=(f.gap_min); }
+                }
+                section class="card form" {
+                    h2 { "What to mail" }
+                    (check("alarms", f.alarms.is_some(), "Alarms: sensor faults, no circulation, ΔT too high, night circulation, swapped sensors, the pump inhibit"))
+                    (check("safety", f.safety.is_some(), "Safety interventions: collector or store emergency stop"))
+                    (check("system", f.system.is_some(), "CoSTOS itself: started after an unclean stop, watchdog, clock, metrics unreachable"))
+                    (check("cleared", f.cleared.is_some(), "Also when it is over again"))
+                }
+                section class="card form" {
+                    p class="hint" { "Saving makes a draft; it applies from the next second after review, without a restart." }
+                    button type="submit" { "Save as draft and review" }
+                }
+            }
+            section class="card form" {
+                h2 { "Password" }
+                p class="hint" {
+                    "For the login above (often an app password). Kept in its own file in the state "
+                    "directory, never in a settings revision, and never shown here. "
+                    @if password_set { strong { "A password is set." } } @else { "No password is set." }
+                }
+                form method="post" action="/settings/integrations/password" {
+                    (csrf_field(who))
+                    label { "New password"
+                        input type="password" name="password" autocomplete="new-password"; }
+                    button type="submit" { "Set" }
+                }
+                @if password_set {
+                    form method="post" action="/settings/integrations/password" {
+                        (csrf_field(who))
+                        input type="hidden" name="remove" value="1";
+                        button type="submit" class="link danger" { "Remove the password" }
+                    }
+                }
+            }
+            section class="card form" {
+                h2 { "Test" }
+                p class="hint" {
+                    "Sends a test mail with the settings as saved (the draft if there is one, else "
+                    "those in use) and the password above, and says what the server answered. "
+                    "Takes up to about 20 seconds when the server doesn't answer."
+                }
+                form method="post" action="/settings/integrations/test" {
+                    (csrf_field(who))
+                    button type="submit" { "Send test mail" }
                 }
             }
         },
