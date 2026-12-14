@@ -153,6 +153,18 @@ const fn duration(unit: &'static str, factor: f64, max: f64) -> Kind {
     }
 }
 
+/// A height or length, whole millimetres.
+const fn mm(min: f64, max: f64) -> Kind {
+    Kind::Num {
+        unit: "mm",
+        factor: 1.0,
+        min,
+        max,
+        step: "1",
+        int: true,
+    }
+}
+
 const fn plain(unit: &'static str, min: f64, max: f64, step: &'static str) -> Kind {
     Kind::Num {
         unit,
@@ -212,6 +224,12 @@ pub const SECTIONS: &[Section] = &[
                 "Minimum run after a start",
                 duration("s", 1.0, 3600.0),
                 "Keeps a start from ending at once while the loop's cold content passes; 0 = none.",
+            ),
+            field(
+                "flow_return_switch_off",
+                "Use flow and return to switch off",
+                Kind::Bool,
+                "Like the RESOL controller: S4/S5 take part in the switch-off.",
             ),
             field(
                 "delta_t.collector_min_c",
@@ -599,7 +617,7 @@ pub const SECTIONS: &[Section] = &[
     },
     Section {
         title: "Store",
-        intro: "For the store's energy content on the overview (not used by the control).",
+        intro: "Its volume for the energy content, and its shape for the overview's drawing (W6). The control uses none of it. Heights in mm above the floor, as in the store's data sheet.",
         advanced: true,
         fields: &[
             field(
@@ -615,11 +633,69 @@ pub const SECTIONS: &[Section] = &[
                 "The temperature taken as \"empty\".",
             ),
             field(
-                "flow_return_switch_off",
-                "Use flow and return to switch off",
-                Kind::Bool,
-                "Like the RESOL controller: S4/S5 take part in the switch-off.",
+                "store.height_mm",
+                "Height",
+                mm(500.0, 3000.0),
+                "Floor to top (with a stand, from the floor it stands on).",
             ),
+            field(
+                "store.diameter_mm",
+                "Diameter",
+                mm(300.0, 2000.0),
+                "Without insulation; the drawing keeps the proportions within limits.",
+            ),
+            field(
+                "store.solar_coil.top_mm",
+                "Solar coil: upper connection (in, from the collector)",
+                mm(0.0, 2999.0),
+                "",
+            ),
+            field(
+                "store.solar_coil.bottom_mm",
+                "Solar coil: lower connection (out, to the pump)",
+                mm(0.0, 2999.0),
+                "",
+            ),
+            field(
+                "store.heating_coil",
+                "Second coil",
+                Kind::Variant(&[
+                    Variant {
+                        kind: "coil",
+                        label: "A heating coil above the solar one (heat pump, boiler)",
+                        // The reference store's (TWL KER-2 800).
+                        starts: &["1060", "1380"],
+                        fields: &[
+                            field(
+                                "bottom_mm",
+                                "Lower connection (in)",
+                                mm(0.0, 2999.0),
+                                "S6 measures here.",
+                            ),
+                            field(
+                                "top_mm",
+                                "Upper connection (out)",
+                                mm(0.0, 2999.0),
+                                "S7 measures here, on the way to the house.",
+                            ),
+                        ],
+                    },
+                    Variant {
+                        kind: "none",
+                        label: "None",
+                        starts: &[],
+                        fields: &[],
+                    },
+                ]),
+                "With a coil the overview draws the heating circuit (heat pump, house, S6-S8); without, only the solar side.",
+            ),
+            field(
+                "store.s2_mm",
+                "S2 (store bottom) sleeve",
+                mm(0.0, 2999.0),
+                "",
+            ),
+            field("store.s3_mm", "S3 (store top) sleeve", mm(0.0, 2999.0), ""),
         ],
     },
 ];
