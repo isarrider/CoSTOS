@@ -358,6 +358,20 @@ fn reason(out: &costos_cycle::CycleOutput) -> String {
     )
 }
 
+/// Adds an event to the web interface's log (`costos_web::events`), if
+/// it runs.
+fn event(
+    web: Option<&costos_web::Web>,
+    t_ms: u64,
+    kind: costos_web::events::Kind,
+    level: costos_web::events::Level,
+    text: impl Into<String>,
+) {
+    if let Some(w) = web {
+        w.event(i64::try_from(t_ms).unwrap_or(i64::MAX), kind, level, text);
+    }
+}
+
 /// How `run` ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Ended {
@@ -708,6 +722,49 @@ fn run(o: &Options) -> Result<Ended, String> {
         Some(guard::Guard::start())
     };
     let started = std::time::Instant::now();
+    // The event log: the start, and what it found latched. Real time
+    // with the HAT and in shadow mode; the simulator's own time line
+    // otherwise, as for the history.
+    let t_start = if real_time {
+        metrics::now_ms()
+    } else {
+        sim_start_ms
+    };
+    {
+        use costos_web::events::{Kind, Level};
+        let t = t_start;
+        let what = match (o.hat, &o.vbus) {
+            (Some(hat::HatKind::Real), None) => "the HAT, driving the pump".to_owned(),
+            (Some(hat::HatKind::Sim), None) => "a simulated HAT".to_owned(),
+            (Some(_), Some(url)) => format!("the HAT beside the BX ({url})"),
+            (None, Some(url)) => format!("shadow mode, the BX's sensors ({url})"),
+            (None, None) => "the simulator".to_owned(),
+        };
+        event(
+            web.as_ref(),
+            t,
+            Kind::System,
+            Level::Info,
+            format!("CoSTOS started: {what}, {}", active.label),
+        );
+        if latched.any() {
+            event(
+                web.as_ref(),
+                t,
+                Kind::Alarm,
+                Level::Alarm,
+                format!(
+                    "Latched alarms restored{}",
+                    if latched.inhibit {
+                        ": the pump stays inhibited until acknowledged"
+                    } else {
+                        ""
+                    }
+                ),
+            );
+        }
+    }
+    let mut last_ts = t_start;
     // Set when a new revision needs a restart (below).
     let mut restart_requested = false;
     for i in 0..total {
@@ -721,6 +778,16 @@ fn run(o: &Options) -> Result<Ended, String> {
         }
         let tick = backend.tick();
         let cycle_start = std::time::Instant::now();
+        // This second's time stamp for the metrics and the history. Shadow
+        // mode runs in real time: the wall clock. The simulator may run
+        // accelerated: its own seconds from the start, so a simulated day
+        // lands as a day in VictoriaMetrics and in the history.
+        let ts = if real_time {
+            metrics::now_ms()
+        } else {
+            sim_start_ms.saturating_add(tick.now.get().saturating_mul(1000))
+        };
+        last_ts = ts;
         let raw = backend.read();
         // A new settings revision takes effect at this cycle boundary,
         // never within a cycle.
@@ -744,6 +811,17 @@ fn run(o: &Options) -> Result<Ended, String> {
                 );
                 restart_requested = true;
                 stop.store(true, Ordering::Relaxed);
+                event(
+                    web.as_ref(),
+                    ts,
+                    costos_web::events::Kind::Settings,
+                    costos_web::events::Level::Info,
+                    format!(
+                        "Revision {} changes what applies only at a start ({}): CoSTOS restarts (the pump is off for about half a minute)",
+                        new.revision,
+                        what.join(", ")
+                    ),
+                );
             }
             active = new;
         }
@@ -758,6 +836,13 @@ fn run(o: &Options) -> Result<Ended, String> {
                     state.latched()
                 );
                 state = state.acknowledge();
+                event(
+                    web.as_ref(),
+                    ts,
+                    costos_web::events::Kind::Alarm,
+                    costos_web::events::Level::Info,
+                    format!("Alarms acknowledged by {who}"),
+                );
             } else {
                 eprintln!("alarms: {who} acknowledged, but nothing was latched");
             }
@@ -793,15 +878,6 @@ fn run(o: &Options) -> Result<Ended, String> {
                     .map_or_else(|| "-".into(), |c| format!("{c:.1} °C")),
             );
         }
-        // This second's time stamp for the metrics and the history. Shadow
-        // mode runs in real time: the wall clock. The simulator may run
-        // accelerated: its own seconds from the start, so a simulated day
-        // lands as a day in VictoriaMetrics and in the history.
-        let ts = if real_time {
-            metrics::now_ms()
-        } else {
-            sim_start_ms.saturating_add(tick.now.get().saturating_mul(1000))
-        };
         if let Some(w) = &web {
             let mode = match (o.hat, &o.vbus) {
                 (Some(kind), _) => costos_web::snapshot::Mode::Hat {
@@ -862,15 +938,24 @@ fn run(o: &Options) -> Result<Ended, String> {
                 m.release(shift);
             }
             match clock_gate.take_event() {
-                Some(clock::Event::Synced { shift_ms, by_hand }) => eprintln!(
-                    "clock: {}: the held metric samples move by {} s to real time and are sent",
-                    if by_hand {
+                Some(clock::Event::Synced { shift_ms, by_hand }) => {
+                    let how = if by_hand {
                         "set by hand (clock-set)"
                     } else {
                         "synchronized"
-                    },
-                    shift_ms / 1000
-                ),
+                    };
+                    eprintln!(
+                        "clock: {how}: the held metric samples move by {} s to real time and are sent",
+                        shift_ms / 1000
+                    );
+                    event(
+                        web.as_ref(),
+                        ts,
+                        costos_web::events::Kind::System,
+                        costos_web::events::Level::Info,
+                        format!("Clock {how}: the held metric samples are sent"),
+                    );
+                }
                 Some(clock::Event::StillWaiting(d)) => log_warn!(
                     "clock: still unsynchronized after {} min, samples are held; is an NTP daemon (chrony, systemd-timesyncd) running and reaching a server? Or set it by hand and create {} (bring-up 6.1)",
                     d.as_secs() / 60,
@@ -951,6 +1036,13 @@ fn run(o: &Options) -> Result<Ended, String> {
                             tick.day,
                             hm(tod)
                         );
+                        event(
+                            web.as_ref(),
+                            ts,
+                            costos_web::events::Kind::Shadow,
+                            costos_web::events::Level::Info,
+                            format!("Differs from the BX: {class:?}; CoSTOS: {reason}"),
+                        );
                     }
                     shadow::Event::Ended { class, seconds } => {
                         eprintln!(
@@ -959,6 +1051,17 @@ fn run(o: &Options) -> Result<Ended, String> {
                             hm(tod),
                             seconds / 60,
                             seconds % 60
+                        );
+                        event(
+                            web.as_ref(),
+                            ts,
+                            costos_web::events::Kind::Shadow,
+                            costos_web::events::Level::Info,
+                            format!(
+                                "{class:?} ended after {} min {} s",
+                                seconds / 60,
+                                seconds % 60
+                            ),
                         );
                     }
                     shadow::Event::Day(t) => println!("shadow, day before: {}", t.summary()),
@@ -1025,6 +1128,17 @@ fn run(o: &Options) -> Result<Ended, String> {
         }
     }
     persist::save(&counters_path, state.counters()).map_err(|e| format!("counters: {e}"))?;
+    event(
+        web.as_ref(),
+        last_ts,
+        costos_web::events::Kind::System,
+        costos_web::events::Level::Info,
+        if restart_requested {
+            "CoSTOS stopped for new installation settings; it starts again by itself"
+        } else {
+            "CoSTOS stopped"
+        },
+    );
     // The web page's history for the next start (a clean stop only: a
     // crash or a power cut starts empty). At most about 11 MB for 31 days
     // of HAT data, one write.
@@ -1191,6 +1305,19 @@ mod tests {
         assert!(second.starts > first.starts);
         // Still only the one revision: the second start used it.
         assert!(!dir.join("settings/rev-000002.json").exists());
+        // The event log (costos_web::events): the starts, the pump going
+        // on and off on the simulated days, the stops; kept in the file.
+        let log = std::fs::read_to_string(dir.join(costos_web::events::FILE)).unwrap();
+        assert_eq!(
+            log.matches("CoSTOS started: the simulator").count(),
+            2,
+            "{log}"
+        );
+        assert!(
+            log.contains("Pump on at") && log.contains("Pump off ("),
+            "{log}"
+        );
+        assert_eq!(log.matches("\"CoSTOS stopped\"").count(), 2, "{log}");
     }
 
     /// A revision that changes what is read only at the start makes the
