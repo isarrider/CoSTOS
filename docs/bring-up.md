@@ -4,7 +4,7 @@ How to get from a freshly delivered board to CoSTOS reading its own
 sensors beside the BX Plus. The measurements with a meter and a scope are
 in the [bring-up plan](HAT-development.md#6-bring-up-plan-rev-a); this
 page is the software side: Pi configuration, the automated bench tests of
-`costos-bringup`, then `costosd --hat`.
+`costos-bringup`, then `costosd` on the HAT.
 
 Everything here runs first **on the bench**, with nothing of the
 installation connected. The pump only gets connected once `watchdog` and
@@ -26,7 +26,7 @@ runs as root and how it could run without.
 | S1 (Pt1000 front end) | `costos-bringup s1 --ohms R` | 0.1 % resistors, e.g. 1000 / 1100 / 1385 Ω (≈ €2) | 2 min each | 🟢 |
 | 1-Wire sensors | `costos-bringup onewire` | the DS18B20s on their terminals | 1 min, plus finding out which is which | 🟡 one sensor at a time |
 | CoSTOS beside the BX | `costosd --hat --shadow URL` | sensors fitted, vbus2influx running | days | 🟢 |
-| CoSTOS drives the pump | `costosd --hat` | the changeover switch | — | the changeover itself (ARCHITECTURE 9) |
+| CoSTOS drives the pump | `costosd` (no option: the HAT) | the changeover switch | — | the changeover itself (ARCHITECTURE 9) |
 
 Each `costos-bringup` subcommand ends with 🟢 / 🟡 / 🔴; the exit code is 1
 on 🔴, so the tests can be scripted. All of them also run with `--sim`
@@ -259,13 +259,6 @@ at a time in the hand tells them apart. Saved as a draft, reviewed,
 applied; a new assignment restarts CoSTOS by itself (ARCHITECTURE 10.2
 W2). The map is part of the settings, with every revision kept.
 
-For a bring-up run without the web interface, the tool also prints the
-map in the form of costosd's `--onewire` option (until W4):
-
-```
-costosd --onewire S?=28-…,S?=28-…
-```
-
 ## 4. CoSTOS on the HAT
 
 **Beside the BX** (shadow, before the changeover):
@@ -273,6 +266,9 @@ costosd --onewire S?=28-…,S?=28-…
 ```
 costosd --state-dir /var/lib/costos --hat --shadow http://localhost:11110/
 ```
+
+(`--shadow URL` alone would take every sensor from the BX; `--hat` adds
+the HAT's own.)
 
 CoSTOS reads S2–S10 itself and decides every second; the BX's decision
 comes from vbus2influx as the reference. **S1 also comes from the BX**:
@@ -285,8 +281,10 @@ as well. Counters and alarms go to the shadow files.
 **CoSTOS drives the pump** (after the changeover):
 
 ```
-costosd --state-dir /var/lib/costos --hat
+costosd --state-dir /var/lib/costos
 ```
+
+No option: the HAT is the default (the Docker image runs exactly this).
 
 What happens at the start, in order: PWM to 0 %, relay off, the S1 and
 1-Wire readers start, the watchdog self-test (10–20 s, `--no-watchdog-test`
@@ -522,9 +520,12 @@ docker run -d --name costos --restart unless-stopped --network host \
 The web interface comes up on port 8080 by default; everything else of
 the installation (metrics, history, PWM frequency, the 1-Wire map) is
 set on the web interface (steps 5a, 5b), saved in the settings and kept
-across updates. The old options (`--web`, `--metrics`, `--onewire` …)
-still work and override the settings until W4 removes them; the log
-says when one does.
+across updates. There are no options for them (ARCHITECTURE 1): the
+`docker run` holds only the Docker options and, until the changeover,
+`--hat --shadow URL`. If CoSTOS can't open the web address in the
+settings (an IP the Pi no longer has, a port taken), it uses
+`0.0.0.0:8080` instead and says so in the log, so the page to correct it
+stays reachable.
 
 `--stop-timeout 20` gives the daemon time to save the counters, the
 alarms and the unsent metrics at a `docker stop` or a reboot (Docker's
@@ -626,7 +627,7 @@ systemctl show -p RuntimeWatchdogUSec      # → RuntimeWatchdogUSec=15s
 #    after a reboot or power cut, and the stall guard needs it):
 docker run -d --name costos --restart unless-stopped --network host \
   --privileged --stop-timeout 20 -v costos:/data -e TZ=Europe/Berlin \
-  ghcr.io/isarrider/costos --hat
+  ghcr.io/isarrider/costos
 
 # 4. Check:
 docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' costos   # → unless-stopped
@@ -637,8 +638,8 @@ The HAT's watchdog and the stall guard need nothing more: they are on by
 default (only `--no-watchdog-test` turns the tests off, so it never goes
 into this command). The installation (web address, metrics, PWM
 frequency, the 1-Wire map) is in the settings (Settings → Installation
-and Sensors); after W4 the old options are gone too, and the `docker
-run` keeps only the volume and the Docker options.
+and Sensors), so after the changeover the `docker run` holds only the
+volume and the Docker options: no argument after the image name.
 
 Step by step:
 

@@ -38,14 +38,15 @@ CoSTOS without risking the system.
   only option is `--state-dir`, which the Docker image sets, and without
   further flags `costosd` runs the HAT. Recovery goes through files in the
   state directory (a lost password: delete `users.json`, 7.5), not
-  through commands. **Bring-up and development keep their flags**: the
+  through commands (`acknowledge-alarms`, `clock-set`; `costosd --help`).
+  Done in W4 (2026-12-14). **Bring-up and development keep their flags**: the
   simulator (`--sim`, `--days`, `--speed` …, `--hat-sim`), shadowing the
   BX through vbus2influx (`--shadow`, `--vbus-*`, also beside the HAT
   before the changeover), `--no-watchdog-test`, `--status-every`. The
   production options `costosd` has today (metrics, history, web address,
   1-Wire map, PWM, acknowledging alarms, the settings commands) exist
-  only because the interface couldn't change anything yet; they move
-  into the web interface (10.2, W2–W4) and are then removed.
+  only because the interface couldn't change anything yet; they moved
+  into the web interface (10.2, W2–W5) and were removed (W4).
 - **Only looking needs no login** (decided 2026-12-08): the pages and
   endpoints that only show something (overview, history, events, the
   live updates, `/api/status`, `/api/history`, and `/healthz` for
@@ -958,17 +959,18 @@ From its ESPHome configuration (`Software/hardware/interval.yaml` and friends):
 | Revisions | `settings/rev-NNNNNN.json`, each with number, time and note; written atomically (temp file, fsync, rename, directory fsync); only valid documents are saved; restore saves an old revision as a new one; the newest 50 are kept; loading falls back past damaged revisions and reports them | Author, draft → review → apply, concurrent-edit check (7.3) |
 | First start | Simulator: the reference installation is saved as revision 1. If revisions exist but none is usable, the daemon refuses to start rather than replacing them | Hardware: outputs off and the setup wizard (7.2) |
 | Counters | `counters.json` (shadow mode: `counters-shadow.json`, so the would-be counting never mixes with the real one), atomic, every 10 min, at the end and on SIGTERM/SIGINT; a damaged file stops the start, so the statistics are never silently reset | — |
-| Latched alarms | `alarms.json` (shadow mode: `alarms-shadow.json`): no circulation with its failure count, ΔT too high, night circulation and the pump inhibit, plus when saved. Written atomically **whenever they change** (rare, so no SD wear; a power cut right after an inhibit cannot lose it), loaded at the start so an inhibited pump stays off from the first second instead of getting three fresh starts. A damaged file stops the start (an inhibit is never silently lifted). `--acknowledge-alarms` at the start or Settings → Alarms while running (W3) clears them, logged with who. The sensor alarm is not latched (it clears by itself), and the run timers start fresh | Acknowledging from the web interface (7) |
+| Latched alarms | `alarms.json` (shadow mode: `alarms-shadow.json`): no circulation with its failure count, ΔT too high, night circulation and the pump inhibit, plus when saved. Written atomically **whenever they change** (rare, so no SD wear; a power cut right after an inhibit cannot lose it), loaded at the start so an inhibited pump stays off from the first second instead of getting three fresh starts. A damaged file stops the start (an inhibit is never silently lifted; deleting the file by hand is the only way past it). Settings → Alarms (W3), or the file `acknowledge-alarms` created in the state directory by hand, clears them, logged with who. The sensor alarm is not latched (it clears by itself), and the run timers start fresh | — |
 | Logging | Status line every N seconds; every change of the supervisor's interventions and of the alarms logged; in shadow mode every difference to the BX (start with reason, end with length) and the agreement per day | `tracing` to journald |
 | Metrics | Every second to VictoriaMetrics, `costos_*` series, memory queue (6.5) | Disk buffer, clock check |
 | Stopping | SIGTERM (`docker stop`, systemd) or SIGINT ends the loop after the current second, saves the counters and prints the summary | — |
-| Installation values (W2) | Web address, history days, metrics (address, buffer, clock wait), PWM frequency and the 1-Wire map are in the settings' `installation` section, edited on the web interface; the VictoriaMetrics token is the file `metrics-token` in the state directory, never in a revision. Read once at the start (`install.rs`); a revision that changes one makes `costosd` finish the second, save as at any stop and exit 75, so the restart policy starts it with the new values (the pump is off for about half a minute: the watchdog, then the start's self-test). The old options (`--web`, `--history`, `--metrics…`, `--no-clock-wait`, `--pwm-hz`, `--onewire`) still override their field, logged, until W4 | — |
-| Settings by hand | Commands run as a second `costosd` on the same state directory (Docker: `docker exec costos /costosd --state-dir /data …`): `--list-settings`, `--export-settings`, `--draft-settings FILE` (prints what it would change), `--show-draft`, `--apply-draft`, `--discard-draft`, `--import-settings FILE` (draft + apply), `--restore-settings N`, with `--author` and `--note`. The running daemon uses a new revision from its next control second, no restart (7.3, `costosd` `settings.rs`) | The web interface (7) |
-| Web interface | At the settings' `installation.web` (default `0.0.0.0:8080`): the live overview, per-second history in memory with `GET /api/history` and the charts at `/history`, login, and the settings pages Installation, Sensors and Users with draft → review → apply (7, W2) | The other pages (7) |
+| Installation values (W2) | Web address, history days, metrics (address, buffer, clock wait), PWM frequency and the 1-Wire map are in the settings' `installation` section, edited on the web interface; the VictoriaMetrics token is the file `metrics-token` in the state directory, never in a revision. Read once at the start (`install.rs`); a revision that changes one makes `costosd` finish the second, save as at any stop and exit 75, so the restart policy starts it with the new values (the pump is off for about half a minute: the watchdog, then the start's self-test). No options for them (W4). The web address is required (the only way to change anything); one that can't be opened falls back to `0.0.0.0:8080`, logged, and `costos-bringup health` asks there too | — |
+| Settings by hand | **Removed** (W4): the web interface's settings pages do all of it (draft, review, apply, revisions, restore). Recovery is by files in the state directory: `users.json` deleted for a new setup code, `acknowledge-alarms` and `clock-set` created (`costosd --help`) | — |
+| Options | **Only for bring-up and development** (W4, section 1): no option runs the HAT, as the Docker image does (`costosd --state-dir /data`); `--sim` and its `--days`, `--speed` … (the simulator options are refused without it); `--shadow URL` (the BX's sensors only) or `--hat --shadow URL` (beside the HAT), `--vbus-*`, `--seconds`; `--hat-sim`; `--no-watchdog-test`; `--status-every` | — |
+| Web interface | At the settings' `installation.web` (default `0.0.0.0:8080`): the live overview, per-second history in memory with `GET /api/history` and the charts at `/history`, login, and the settings pages (Installation, Sensors, System, Alarms, Clock, Revisions, Users) with draft → review → apply (7, W2–W5) | Events, manual mode, the wizard (7) |
 | Container | `Dockerfile`: static musl binary, image `FROM scratch`, amd64 and arm64, published by CI as `ghcr.io/isarrider/costos` | — |
 
 ```sh
-cargo run --release -p costosd -- --state-dir /tmp/costos --days 3 --status-every 3600
+cargo run --release -p costosd -- --state-dir /tmp/costos --sim --days 3 --status-every 3600
 ```
 
 A clear July day from 40 °C gives about 16.8 kWh into the store, then
@@ -1153,7 +1155,7 @@ supply).
   placed in time and are dropped (logged). If the status can't be read,
   samples go out at once. Every real-time start logs what the kernel said
   ("clock: the kernel reports it synchronized" / "… unsynchronized",
-  with or without `--metrics`), the check of what CoSTOS sees that
+  with or without metrics), the check of what CoSTOS sees that
   needs no D-Bus (`timedatectl` fails without it, as on DietPi).
   **Decided 2026-12-08**: the kernel status instead of systemd-timesyncd's
   `/run/systemd/timesync/synchronized` file (used until then). The file
@@ -1257,7 +1259,7 @@ the simulated HAT and in shadow mode.
 |---|---|---|---|
 | 1 Overview | Banners (alarms, safety interventions, inhibit, sensor faults); server-drawn system diagram (heating circuit with heat pump, house and S6–S8, measured only; the fresh-water coil's cold inlet with S9 and hot outlet with S10 at the store top, measured only; the store to scale with both coils and its stratification on a cool-warm scale; the solar loop with collector, pipes with moving dashes while the pump runs and the pump with its speed; S1–S10 with values or faults; on a phone it scrolls sideways at a readable size); cards for pump, control, shadow comparison (BX pump and speed, this second, today's agreement) and counters (with hot-water draws today where S9/S10 exist); live every second over SSE, a 5 s refresh without JavaScript; `GET /api/status` (JSON), `GET /healthz` | **done** | 🟢 |
 | 2 Events | State changes, faults, interventions, shadow differences, settings changes | next | 🟡 |
-| 3 History | **From the own memory: done.** `--history DAYS` (default 7, at most 31; packed, about 0.1 MB a day in shadow mode, 0.5 MB with the HAT), `GET /api/history`, and the page `/history` (below): temperatures, pump speed (CoSTOS, requested, BX) and heat output on one time axis, alarm periods shaded, one crosshair and tooltip across all charts, legend toggles, range presets, table view, light and dark. Open: longer ranges from VictoriaMetrics | memory part done | 🟢 |
+| 3 History | **From the own memory: done.** Settings → Installation, history days (default 7, at most 31; packed, about 0.1 MB a day in shadow mode, 0.5 MB with the HAT), `GET /api/history`, and the page `/history` (below): temperatures, pump speed (CoSTOS, requested, BX) and heat output on one time axis, alarm periods shaded, one crosshair and tooltip across all charts, legend toggles, range presets, table view, light and dark. Open: longer ranges from VictoriaMetrics | memory part done | 🟢 |
 | 4 Login and security | 7.5: users, first user with the setup code, sessions, CSRF, guessing guard, the users page | **done** (W1, 2026-12-08); API tokens open | 🟢 |
 | 5a Settings → Installation, Sensors (W2) | **Installation**: web address, history days, VictoriaMetrics address, buffer and clock wait, its token (a file of its own, never shown), the PWM frequency with "higher is not better" and the "Which frequency?" guide. **Sensors**: every 1-Wire probe known or found (the reader scans the buses every 30 s), its value, the clone check as a chip (genuine, suspect, clone, missing; the reasons on hover) with a box linking Chris Petrich's survey, its slot and offset (kept with the probe's ROM ID), found-but-unassigned probes first, forget for one no longer on a bus, add by ROM ID, S1's offset. Both save a draft; **Review** lists the changes field by field, marks those read only at a start ("restart"), applies with the user as author and a note, refuses a draft someone else overtook | **done** (2026-12-13) | 🟢 |
 | 5b Alarms, Clock, Revisions (W3) | Acknowledge latched alarms and the inhibit, confirm a clock set by hand, list and restore revisions (through the draft and review) | **done** (2026-12-13) | 🟢 |
@@ -1271,14 +1273,15 @@ sensor heights) is not in the settings document yet; it comes with W6
 (10.2), together with its form on Settings → System.
 
 **CoSTOS's own history** (`crates/costos-web/src/history.rs`). The
-daemon keeps every control second of the last `--history DAYS` in
+daemon keeps every control second of the last history days (Settings →
+Installation) in
 memory, independent of VictoriaMetrics, so the web interface can show
 "this afternoon" even when VictoriaMetrics is down or not set up:
 
 | Part | How | Rating |
 |---|---|---|
 | Content per second | S1–S10, pump speed commanded and requested, the BX's speed (shadow mode), ΔT, heat output, ΔT state, alarm / inhibit / intervention flags; 64 bytes unpacked (measured, with ten temperatures) | 🟢 |
-| Length | Settings → Installation, history days: default 7, 1–31 (`--history DAYS` until W4, 0 = off). Memory grows as it fills | 🟢 |
+| Length | Settings → Installation, history days: default 7, 1–31 . Memory grows as it fills | 🟢 |
 | Packing (`history/codec.rs`) | The newest ten minutes stay unpacked (a push costs nothing); every full ten minutes become a block. Per block and column: fixed point (0.01 K, 0.1 W) → difference to the previous second (time: minus 1000 ms) → zigzag (small ± numbers stay small) → varint (7 bits a byte: a held value is one `0` byte), all 600 values of a column next to each other → zstd level 9 over the block (the C library, as for the metric buffer). zstd finds runs of held values, the repeating 5-second step pattern and constant columns by itself. Until 2026-12-08 hand-written bit packing in groups of 64 with sparse groups for held values; zstd halves the memory and replaces about 200 lines of bit arithmetic by about 80 (comparison in `codec.rs`). The same family of methods as time-series databases (delta, then a general compressor) | 🟢 |
 | Lossless? | Values arrive in 0.1 K already (6.5, precision); after the fixed-point step, exactly (round trip tested on random data with gaps and missing values). The step rounds to 0.01 K and 0.1 W: vbus2influx's 0.1 K values are kept exactly, the HAT's 0.12 K noise is ten times coarser. Speeds, state, flags and the millisecond time stamps are not rounded | 🟢 |
 | Memory, measured | Example `history_size` (7 days each): recorded BX days via vbus2influx (shadow mode) **0.62 B/s, 0.05 MB a day, 103× smaller than unpacked** (bit packing until 2026-12-08: 1.19 B/s, 54×); the same days with HAT-like noise on S1–S8 (0.12 K RMS, handed over in 0.1 K as costosd does) 3.16 B/s, 0.27 MB a day, 20× (before: 5.64 B/s, 11×); the HAT with all ten sensors noisy about 4 B/s, 0.35 MB a day, 11 MB for 31 days (estimate, two more noisy columns); smooth synthetic 0.41 B/s, 156× (before: 62×). Since SW14 a sample holds ten temperatures (S9/S10 absent cost almost nothing). Noise is what costs: it cannot be compressed | 🟢 |
@@ -2132,8 +2135,8 @@ so falling back to the BX is one switch, not rewiring seven sensors.
 **Implemented (M4):** `costosd --hat --shadow URL` is phase 1 with the
 HAT: S2–S10 from CoSTOS's own DS18B20s, S1 and the BX's decision over
 VBus (the S1 cable is on the BX until the switch), the pump not driven and
-the HAT's watchdog holding its output off. Phase 2 is `costosd --hat`
-with the switch on CoSTOS. The steps from a new board to both:
+the HAT's watchdog holding its output off. Phase 2 is `costosd` with no
+option (the HAT is the default) and the switch on CoSTOS. The steps from a new board to both:
 [bring-up.md](bring-up.md).
 
 #### Running shadow mode
@@ -2153,11 +2156,14 @@ a hung daemon (bring-up 6.4). Without it a dead CoSTOS means a stopped
 pump, safe but without yield, until someone notices.
 
 The image's entry point is `costosd --state-dir /data`; everything else
-comes after the image name. Shadow mode is `--shadow URL` with
-vbus2influx's endpoint. `--network host` lets the container reach
+comes after the image name: nothing after the changeover (the HAT),
+`--hat --shadow URL` before it with the HAT fitted, and `--shadow URL`
+alone (as above) with no HAT yet, every sensor from the BX. Shadow mode
+takes vbus2influx's endpoint. `--network host` lets the container reach
 vbus2influx on `localhost`; otherwise give its address, e.g.
 `--shadow http://192.168.1.20:11110/`, or its container name on a shared
-Docker network. Without arguments the image runs one simulated day.
+Docker network. Without arguments the image runs the HAT; a simulated
+run is `--sim` (e.g. `--sim --days 2`).
 
 **After a "no circulation" inhibit** (the pump stays off across restarts
 until acknowledged): fix the cause, then acknowledge it on the web
@@ -2222,7 +2228,7 @@ come first.
    (`costos-core::monitor`) run in them.
 3. HAL + Linux backend: GPIO outputs, PWM, watchdog, the S1 front end
    and 1-Wire (onewire edition only, D31). *Done in software* (M4):
-   `costos-hal`, `costosd --hat`, the bring-up tool; open: the bench
+   `costos-hal`, `costosd` on the HAT, the bring-up tool; open: the bench
    test on the real board (docs/bring-up.md).
 4. `costosd` + `costos-config`: scheduler, systemd, config store with
    revisions, JSON API, VictoriaMetrics push with buffering. *Started*:
@@ -2321,9 +2327,9 @@ the two don't collide (older commit messages still use the old names).
 | W5 | ~~Settings → System: the control settings on the web interface~~ | **Done** (2026-12-14): one page for ΔT, store maximum, speed, anti-seize, safety, monitor, heat and the store volume (7.4 slice 5c), each field with its unit, range, reference value and a short explanation, saving into the same draft and review as W2. The store's shape moved to W6 | — | — | 🟢 |
 | W6 | The store's shape in the settings | A `store` extension with dimensions, coils, connections and sensor heights (7.1 "Settings → System"), its form on the System page, and the overview diagram drawn from it instead of the reference installation's fixed layout. Only needed for another installation; the reference store is drawn already | — | 1 session | 🟡 |
 | W3 | ~~Actions in the web interface~~ | **Done** (2026-12-13): Settings → Alarms acknowledges latched alarms and the inhibit (a request file in the state directory, taken by `costosd` at its next second; the overview's banners link there), Settings → Clock confirms a clock set by hand (the `clock-set` file; the device's time beside the browser's, offered only while samples wait), Settings → Revisions lists every revision, shows what each changed and restores one through the draft and review (note "restore revision N" filled in) | — | — | 🟢 |
-| W4 | Remove the production options | `--metrics*`, `--no-clock-wait`, `--history`, `--web`, `--onewire`, `--pwm-hz`, `--acknowledge-alarms`, the settings commands; `--hat` becomes the default (no flag); the bring-up flags stay (section 1). The `docker run` then keeps only the volume, `--privileged`, `--network host`, `TZ` and **`--restart unless-stopped`** (required: it starts CoSTOS after a reboot or power cut and restarts it after the stall guard, bring-up 6.4) | — | 1 session | 🔴 |
+| W4 | ~~Remove the production options~~ | **Done** (2026-12-14): `--metrics*`, `--no-clock-wait`, `--history`, `--web`, `--onewire`, `--pwm-hz`, `--acknowledge-alarms` and the settings commands are gone; the HAT is the default (`--hat` only says "beside the HAT" with `--shadow`); the simulator needs `--sim`; the bring-up flags stay (section 1). The web address is required, with a fallback to `0.0.0.0:8080` when it can't be opened. The `docker run` keeps only the volume, `--privileged`, `--network host`, `TZ`, `--stop-timeout` and **`--restart unless-stopped`** (required: it starts CoSTOS after a reboot or power cut and restarts it after the stall guard, bring-up 6.4) | — | — | 🟢 |
 | M1 | ~~Live settings in `costosd`~~ | **Done** (2026-12-08): a new revision takes effect at the next cycle boundary without a restart, logged with its field-by-field diff; draft → review → apply, author and based-on revision in every revision, stale changes refused (7.3); the commands of 6.3 "Settings by hand" until the web interface. Tested with a running daemon changed by a second process. The web pages for the installation and the sensors: W2 (done); for the control settings: W5 (done). Installation changes restart costosd, which switches the outputs off meanwhile (W2) | — | — | 🟢 |
-| M2 | ~~Persist the latched alarms~~ | **Done**: `alarms.json` beside the counters, written when the latched state changes, restored at the start (the inhibit holds from the first second), `--acknowledge-alarms` (6.3). Tested: an inhibited pump stays off a whole sunny simulated day after a restart. Acknowledging from the web interface: W3 (done) | — | — | 🟢 |
+| M2 | ~~Persist the latched alarms~~ | **Done**: `alarms.json` beside the counters, written when the latched state changes, restored at the start (the inhibit holds from the first second), cleared by an acknowledgement (Settings → Alarms, or the file `acknowledge-alarms`; 6.3). Tested: an inhibited pump stays off a whole sunny simulated day after a restart. Acknowledging from the web interface: W3 (done) | — | — | 🟢 |
 | M3 | ~~Runtime around the loop~~ | **Done**: SIGTERM saves the counters, Docker image (6.3), metrics push with a buffer (1 h uncompressed, then the time stamp once and zstd, 176×, 512 MB by default; VictoriaMetrics ≥ v1.114.0), saved across a restart, samples held (stamped from the boot, no time limit) until the kernel reports the clock synchronized or `clock-set` confirms a hand-set clock, then shifted to real time, web banners for an unsynchronized clock and a day without VictoriaMetrics (6.5); log priorities for the journal; systemd unit with notify and watchdog, sandboxed (6.6, bring-up 5); 1-Wire without bulk conversion slower but not faulty. Open: release binaries and a tarball/`.deb` from CI. Decided against: a continuous disk spill, `tracing` | — | small | 🟢 |
 | M4 | ~~Hardware backend~~ | **Done in software**: `costos-hal` (Linux and simulated HAT, S1 and 1-Wire readers, pump with readback check, heartbeat only while cycles succeed, watchdog self-test at every start and every night (2026-12-10), a stall guard that exits a hung daemon outside systemd so Docker restarts it), `costosd --hat` (with `--shadow`: own S2–S10, the BX's S1 and decision, pump not driven), `costos-bringup` (docs/bring-up.md). Open: the bench test on the real RevB board, and the S1 offset after the changeover (bring-up 4.2) | the board | bench: 1 afternoon | 🟢 |
 | SW11 | Optional two-point calibration per channel | Gain and offset per channel in the settings document (`costos-config`), applied in `costos-cycle` before the offset; the web interface guides through it (connect 1000 Ω, confirm, connect about 1400 Ω, confirm). Recommended at least for S4/S5 (HAT D27, 4.1); now DS18B20s, so it is their ice-water / near-boiling calibration in H5 entered as gain and offset | H5, web interface | small | 🟡 |

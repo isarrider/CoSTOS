@@ -87,7 +87,7 @@ Mains wiring belongs in the hands of a qualified electrician.
   way: decisions D1–D25, the alternatives that were dropped, the
   simulations, the rev A prototype and its bring-up and tests.
 - [Bringing up the HAT](docs/bring-up.md): Pi configuration for the RevB
-  board, the automated bench tests (`costos-bringup`), then `costosd --hat`
+  board, the automated bench tests (`costos-bringup`), then `costosd` on the HAT
   beside the BX and on its own.
 - [Reference installation](docs/installation.md): the system CoSTOS is
   built to control first.
@@ -117,7 +117,7 @@ So far:
 ```sh
 cargo test --workspace                                   # unit, property, replay and simulation tests
 cargo clippy --workspace --all-targets -- -D warnings    # lints as in CI
-cargo run --release -p costosd -- --state-dir /tmp/costos --days 3 --status-every 3600
+cargo run --release -p costosd -- --state-dir /tmp/costos --sim --days 3 --status-every 3600
                                                          # three simulated days through the daemon
 cargo run --release -p costosd -- --state-dir /tmp/costos --shadow http://localhost:11110/
                                                          # shadow mode against vbus2influx

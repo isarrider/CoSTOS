@@ -1,12 +1,14 @@
-# Settings for costosd.service (/etc/default/costosd). `costosd --help`
-# lists every option. One line, the options separated by spaces.
+# Settings for costosd.service (/etc/default/costosd). Everything else
+# (web address, metrics, history, PWM, the 1-Wire probes, the control)
+# is set on the web interface, Settings; `costosd --help` lists the few
+# bring-up options.
 
 # Before the changeover: CoSTOS's own sensors beside the BX, the pump not
 # driven (docs/bring-up.md 4).
-COSTOSD_ARGS="--hat --shadow http://localhost:11110/ --web 0.0.0.0:8080 --metrics http://victoriametrics:8428/api/v1/import/prometheus"
+COSTOSD_ARGS="--hat --shadow http://localhost:11110/"
 
-# After the changeover, CoSTOS drives the pump:
-#COSTOSD_ARGS="--hat --web 0.0.0.0:8080 --metrics http://victoriametrics:8428/api/v1/import/prometheus"
+# After the changeover, CoSTOS drives the pump (no options: the HAT):
+#COSTOSD_ARGS=""
 
 # Local time for the anti-seize window, the night check and the daily
 # totals.
