@@ -55,7 +55,7 @@ use serde::{Deserialize, Serialize};
 
 /// Version of the document format. Raised when a field changes meaning;
 /// a document of another version is rejected rather than guessed at.
-pub const FORMAT: u32 = 2;
+pub const FORMAT: u32 = 3;
 
 /// The whole settings document.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -91,7 +91,9 @@ pub struct Settings {
     pub installation: installation::Installation,
 }
 
-/// The store, for its energy content.
+/// The store: its volume for the energy content, and its shape for the
+/// overview's drawing (W6). Display and metrics only: the control never
+/// uses any of it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Store {
@@ -100,20 +102,127 @@ pub struct Store {
     /// Content counts from this temperature (typically the cold water),
     /// °C (0–60).
     pub reference_c: f32,
+    /// Height of the vessel, mm (500–3000), floor to top.
+    pub height_mm: u32,
+    /// Diameter without insulation, mm (300–2000).
+    pub diameter_mm: u32,
+    /// The solar coil's connections, mm above the floor: the fluid comes
+    /// in at `top_mm` and leaves at `bottom_mm`.
+    pub solar_coil: Coil,
+    /// A second coil above it (a heat pump or boiler heating the store,
+    /// S6/S7 at its connections), or none.
+    pub heating_coil: HeatingCoil,
+    /// S2's sleeve (store bottom), mm above the floor.
+    pub s2_mm: u32,
+    /// S3's sleeve (store top), mm above the floor.
+    pub s3_mm: u32,
+}
+
+/// A coil's two connections, mm above the floor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Coil {
+    /// The lower connection.
+    pub bottom_mm: u32,
+    /// The upper connection.
+    pub top_mm: u32,
+}
+
+/// The second coil, if the store has one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum HeatingCoil {
+    /// Only the solar coil: the heating circuit (S6–S8) is not drawn.
+    None,
+    /// In at `bottom_mm`, out at `top_mm` (heating water rises through
+    /// it, the opposite of the solar coil).
+    Coil {
+        /// The lower connection (in), mm.
+        bottom_mm: u32,
+        /// The upper connection (out), mm.
+        top_mm: u32,
+    },
 }
 
 impl Default for Store {
     /// The reference store: TWL KER-2 800 (installation.md), counted from
-    /// 20 °C.
+    /// 20 °C: 1845 mm high, Ø 790 mm, solar coil 300–810 mm, heat-pump coil
+    /// 1060–1380 mm, S2 at 560 mm and S3 at 1270 mm.
     fn default() -> Self {
         Self {
             volume_l: 800.0,
             reference_c: 20.0,
+            height_mm: 1845,
+            diameter_mm: 790,
+            solar_coil: Coil {
+                bottom_mm: 300,
+                top_mm: 810,
+            },
+            heating_coil: HeatingCoil::Coil {
+                bottom_mm: 1060,
+                top_mm: 1380,
+            },
+            s2_mm: 560,
+            s3_mm: 1270,
         }
     }
 }
 
 impl Store {
+    /// Checks the store section: volume and reference temperature in
+    /// their ranges, the shape plausible (every height inside the vessel,
+    /// each coil's lower connection below its upper one, the heating coil
+    /// above the solar coil, S2 below S3). The message names the field.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        let bad = |m: String| Err(ConfigError::Store(m));
+        if !(50.0..=5000.0).contains(&self.volume_l) {
+            return Err(ConfigError::Value("store.volume_l"));
+        }
+        if !(0.0..=60.0).contains(&self.reference_c) {
+            return Err(ConfigError::Value("store.reference_c"));
+        }
+        if !(500..=3000).contains(&self.height_mm) {
+            return bad("store.height_mm: 500-3000 mm".into());
+        }
+        if !(300..=2000).contains(&self.diameter_mm) {
+            return bad("store.diameter_mm: 300-2000 mm".into());
+        }
+        let h = self.height_mm;
+        let inside = |name: &str, mm: u32| {
+            if mm < h {
+                Ok(())
+            } else {
+                Err(ConfigError::Store(format!(
+                    "store.{name}: {mm} mm is not inside the {h} mm high store"
+                )))
+            }
+        };
+        let c = self.solar_coil;
+        inside("solar_coil.top_mm", c.top_mm)?;
+        if c.bottom_mm >= c.top_mm {
+            return bad(
+                "store.solar_coil: the lower connection must be below the upper one".into(),
+            );
+        }
+        if let HeatingCoil::Coil { bottom_mm, top_mm } = self.heating_coil {
+            inside("heating_coil.top_mm", top_mm)?;
+            if bottom_mm >= top_mm {
+                return bad(
+                    "store.heating_coil: the lower connection must be below the upper one".into(),
+                );
+            }
+            if bottom_mm < c.top_mm {
+                return bad("store.heating_coil: must sit above the solar coil".into());
+            }
+        }
+        inside("s2_mm", self.s2_mm)?;
+        inside("s3_mm", self.s3_mm)?;
+        if self.s2_mm >= self.s3_mm {
+            return bad("store.s2_mm: S2 (store bottom) must sit below S3 (store top)".into());
+        }
+        Ok(())
+    }
+
     /// kWh per K of the store's mean temperature (water, 4.18 MJ/m³K).
     #[must_use]
     pub fn kwh_per_k(&self) -> f64 {
@@ -344,6 +453,9 @@ pub enum ConfigError {
     /// The installation section is not usable; the text names the field
     /// and, for a probe, its ROM ID.
     Installation(String),
+    /// The store section's shape is not plausible; the text names the
+    /// field.
+    Store(String),
 }
 
 /// What the control's own check says, in words a settings page can show
@@ -415,7 +527,7 @@ impl fmt::Display for ConfigError {
             Self::Value(field) => write!(f, "{field}: not a valid value"),
             Self::TimeOfDay(field) => write!(f, "{field}: expected \"HH:MM\""),
             Self::Cycle(e) => f.write_str(cycle_message(*e)),
-            Self::Installation(msg) => f.write_str(msg),
+            Self::Installation(msg) | Self::Store(msg) => f.write_str(msg),
         }
     }
 }
@@ -597,12 +709,7 @@ impl Settings {
             return Err(ConfigError::Format(self.format));
         }
         self.installation.validate()?;
-        if !(50.0..=5000.0).contains(&self.store.volume_l) {
-            return Err(ConfigError::Value("store.volume_l"));
-        }
-        if !(0.0..=60.0).contains(&self.store.reference_c) {
-            return Err(ConfigError::Value("store.reference_c"));
-        }
+        self.store.validate()?;
         let d = &self.delta_t;
         let delta_t = DeltaTConfig {
             on: kelvin(d.on_k, "delta_t.on_k")?,
@@ -805,6 +912,40 @@ mod tests {
         let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
         v.as_object_mut().unwrap().remove("store");
         assert!(serde_json::from_value::<Settings>(v).is_err());
+    }
+
+    /// The store's shape: the reference passes, each implausible height
+    /// is named.
+    #[test]
+    fn store_shape() {
+        let ok = Store::default();
+        ok.validate().unwrap();
+        let named = |f: &dyn Fn(&mut Store), word: &str| {
+            let mut st = Store::default();
+            f(&mut st);
+            let e = st.validate().unwrap_err().to_string();
+            assert!(e.contains(word), "{word}: {e}");
+        };
+        named(&|s| s.height_mm = 400, "store.height_mm");
+        named(&|s| s.diameter_mm = 5000, "store.diameter_mm");
+        named(&|s| s.solar_coil.top_mm = 2000, "solar_coil.top_mm");
+        named(&|s| s.solar_coil.bottom_mm = 900, "store.solar_coil");
+        named(
+            &|s| {
+                s.heating_coil = HeatingCoil::Coil {
+                    bottom_mm: 700,
+                    top_mm: 1000,
+                }
+            },
+            "above the solar coil",
+        );
+        named(&|s| s.s2_mm = 1300, "S2");
+        named(&|s| s.s3_mm = 1900, "store.s3_mm");
+        let none = Store {
+            heating_coil: HeatingCoil::None,
+            ..Store::default()
+        };
+        none.validate().unwrap();
     }
 
     #[test]

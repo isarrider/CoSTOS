@@ -1,5 +1,5 @@
 {
-  "format": 2,
+  "format": 3,
   "delta_t": {
     "on_k": 5.0,
     "off_k": 2.0,
@@ -84,7 +84,20 @@
   "flow_return_switch_off": true,
   "store": {
     "volume_l": 800.0,
-    "reference_c": 20.0
+    "reference_c": 20.0,
+    "height_mm": 1845,
+    "diameter_mm": 790,
+    "solar_coil": {
+      "bottom_mm": 300,
+      "top_mm": 810
+    },
+    "heating_coil": {
+      "kind": "coil",
+      "bottom_mm": 1060,
+      "top_mm": 1380
+    },
+    "s2_mm": 560,
+    "s3_mm": 1270
   },
   "installation": {
     "web": "0.0.0.0:8080",
