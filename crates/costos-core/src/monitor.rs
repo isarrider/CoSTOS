@@ -11,9 +11,10 @@
 //! |---|---|---|---|
 //! | Sensor fault | Any configured sensor has no valid value | Cable, connector, sensor, hung bus | Alarm at once; clears after 60 s valid |
 //! | Store maximum | The store maximum is reached | Full store in summer | Notice |
-//! | No circulation | **At a start:** within 10 min, neither has the collector cooled by 3 K below its start value, nor (with a flow sensor) has the flow got 2 K warmer than the store bottom or 3 K warmer than at the start. **While running** (with flow and return sensors): in each further 10 min, there was no moment with the flow at least 2 K warmer than the return **and** the collector at most 10 K warmer than the flow | Dead or unpowered pump, stuck rotor, air lock, broken PWM line | Alarm; after 3 failed checks in a row the pump is inhibited until the alarm is acknowledged |
+//! | No circulation | **At a start:** within 10 min, neither has the collector cooled by 3 K below its start value, nor (with a flow sensor) has the flow got 2 K warmer than the store bottom or 3 K warmer than at the start. With both S4 and S5, "the flow" is the warmer of the two and "the return" the colder (see the swapped check below). **While running** (with flow and return sensors): in each further 10 min, there was no moment with the flow at least 2 K warmer than the return **and** the collector at most 10 K warmer than the flow | Dead or unpowered pump, stuck rotor, air lock, broken PWM line | Alarm; after 3 failed checks in a row the pump is inhibited until the alarm is acknowledged |
 //! | ΔT too high | Running, ΔT above 50 K for 20 min, and the store bottom warmed by less than 1 K meanwhile | Air in the loop, closed valve, scaled coil, pump far too slow | Alarm |
 //! | Night circulation | Pump off between 23:00 and 05:00, and within 30 min the collector warmed by 3 K while the store bottom cooled by 0.5 K | Faulty non-return valve (gravity circulation) | Alarm |
+//! | Flow and return swapped | The pump has run for 10 min, the collector is at least 5 K warmer than the store bottom, and the flow (S4) stays at least 1 K colder than the return (S5) for 5 min | S4 and S5 fitted or wired the wrong way round | Alarm, nothing inhibited |
 //!
 //! **Why "no circulation" matters now.** The simulation tests (8.3) showed
 //! that a pump that gets its signal but doesn't turn is otherwise only
@@ -57,10 +58,20 @@
 //! criteria, so none of them gets the alarm. A dead pump moves no fluid,
 //! and the flow sensor at the store doesn't warm.
 //!
-//! **Not here yet:** "flow and return swapped". In the recording the
-//! return sensor (S5) responds *first* after a normal start (the store's
-//! coil contents pass it), so the obvious rule would misfire; it needs a
-//! closer look at recorded starts first (ARCHITECTURE 10.2).
+//! **Flow and return swapped (SW8, 14 Dec 2026).** At a start the return
+//! sensor (S5) responds *first* (the coil's cold contents pass it), so a
+//! start can't tell. Once the loop carries heat it can: after 10 min of
+//! running with the collector at least 5 K above the store bottom, the
+//! flow is always warmer than the return in the recording (S4 − S5 never
+//! below +3.2 K over 399,677 such samples in 147 days). The check wants
+//! the flow 1 K *below* the return for 5 min: on the real data it never
+//! fires, on the same data with S4 and S5 exchanged it fires on the first
+//! day with a real run, and on 109 of 132 days with one
+//! (`tools/vbus/sw8_swapped.py`). The control stays safe with swapped
+//! sensors (the flow/return switch-off then never holds the pump on, so it
+//! stops on S1 − S2 alone), but the heat counter counts backwards, which is
+//! why it is an alarm to fix the wiring, latched until acknowledged, and
+//! inhibits nothing.
 
 use crate::sensor::{Reading, SensorFault};
 use crate::temperature::{Celsius, Kelvin};
@@ -104,6 +115,16 @@ pub struct MonitorConfig {
     pub night_from: TimeOfDay,
     /// Night circulation: end of the night (local time, next morning).
     pub night_to: TimeOfDay,
+    /// Flow and return swapped: run time before the check looks (0 =
+    /// check off).
+    pub swapped_after: Seconds,
+    /// … only while the collector is at least this much warmer than the
+    /// store bottom (the loop carries heat) …
+    pub swapped_collector_over_store: Kelvin,
+    /// … and the flow is at least this much colder than the return …
+    pub swapped_margin: Kelvin,
+    /// … for this long without a break.
+    pub swapped_for: Seconds,
 }
 
 impl MonitorConfig {
@@ -131,6 +152,10 @@ impl MonitorConfig {
             Some(t) => t,
             None => TimeOfDay::MIDNIGHT,
         },
+        swapped_after: Seconds::new(600),
+        swapped_collector_over_store: Kelvin::from_const(5.0),
+        swapped_margin: Kelvin::from_const(1.0),
+        swapped_for: Seconds::new(300),
     };
 }
 
@@ -182,6 +207,8 @@ pub struct Alarms {
     pub delta_t_too_high: bool,
     /// Gravity circulation at night.
     pub night_circulation: bool,
+    /// S4 and S5 look swapped.
+    pub flow_return_swapped: bool,
 }
 
 impl Alarms {
@@ -192,6 +219,7 @@ impl Alarms {
             || self.no_circulation
             || self.delta_t_too_high
             || self.night_circulation
+            || self.flow_return_swapped
     }
 }
 
@@ -218,6 +246,8 @@ pub struct Latched {
     pub delta_t_too_high: bool,
     /// The night-circulation alarm.
     pub night_circulation: bool,
+    /// The flow-and-return-swapped alarm.
+    pub flow_return_swapped: bool,
 }
 
 impl Latched {
@@ -228,6 +258,7 @@ impl Latched {
             || self.no_circulation
             || self.delta_t_too_high
             || self.night_circulation
+            || self.flow_return_swapped
     }
 }
 
@@ -263,6 +294,11 @@ pub struct MonitorState {
     /// Night circulation: start of the current window (collector, store).
     night_mark: Option<(Mark, f32)>,
     night_circulation: bool,
+    /// Flow and return swapped: since when the pump runs, since when the
+    /// flow has been below the return, and the alarm.
+    on_since: Option<Seconds>,
+    swapped_since: Option<Seconds>,
+    flow_return_swapped: bool,
 }
 
 impl MonitorState {
@@ -274,6 +310,7 @@ impl MonitorState {
             no_circulation: self.no_circulation,
             delta_t_too_high: self.delta_t_too_high,
             night_circulation: self.night_circulation,
+            flow_return_swapped: self.flow_return_swapped,
         }
     }
 
@@ -286,12 +323,14 @@ impl MonitorState {
             no_circulation: l.no_circulation,
             delta_t_too_high: l.delta_t_too_high,
             night_circulation: l.night_circulation,
+            flow_return_swapped: l.flow_return_swapped,
             ..self
         }
     }
 
     /// Clears the latched alarms (acknowledged by the user): no circulation,
-    /// ΔT too high, night circulation, and the inhibit with them. The
+    /// ΔT too high, night circulation, flow and return swapped, and the
+    /// inhibit with them. The
     /// sensor alarm clears by itself once the sensors are valid.
     #[must_use]
     pub fn acknowledge(self) -> Self {
@@ -300,6 +339,8 @@ impl MonitorState {
             no_circulation: false,
             delta_t_too_high: false,
             night_circulation: false,
+            flow_return_swapped: false,
+            swapped_since: None,
             ..self
         }
     }
@@ -345,6 +386,20 @@ pub fn step(
 
     let collector = inputs.collector.ok().map(Celsius::get);
     let store = inputs.store_bottom.ok().map(Celsius::get);
+    let flow = inputs.flow.and_then(|r| r.ok()).map(Celsius::get);
+    let ret = inputs.ret.and_then(|r| r.ok()).map(Celsius::get);
+    // The circulation checks look at the warmer and the colder of S4 and
+    // S5, not at which is which: with the two swapped (SW8, below) the
+    // loop still circulates, and judging it by the labels would raise "no
+    // circulation" and inhibit a working pump after three starts (the
+    // simulation showed exactly that). Which way round they are is the
+    // swapped check's question. In a working loop the flow is the warmer
+    // one once heat arrives, so nothing changes for correctly fitted
+    // sensors; a dead pump warms neither.
+    let (hot, cold) = match (flow, ret) {
+        (Some(f), Some(r)) => (Some(f.max(r)), Some(f.min(r))),
+        (f, r) => (f, r),
+    };
 
     // --- No circulation. -------------------------------------------------
     if config.circulation_window > Seconds::ZERO {
@@ -352,13 +407,13 @@ pub fn step(
             if s.run_start.is_none() {
                 // A start: remember the collector, judge this run later.
                 s.run_start = collector.map(|value| Mark { at: now, value });
-                s.run_flow_start = inputs.flow.and_then(|r| r.ok()).map(Celsius::get);
+                s.run_flow_start = hot;
                 s.run_judged = false;
             }
             if let (Some(start), false) = (s.run_start, s.run_judged) {
                 let cooled = collector
                     .is_some_and(|c| c <= start.value - config.circulation_collector_drop.get());
-                let flow_now = inputs.flow.and_then(|r| r.ok()).map(Celsius::get);
+                let flow_now = hot;
                 let flow_warm = match (flow_now, store) {
                     (Some(f), Some(st)) => f >= st + config.circulation_flow_over_store.get(),
                     _ => false,
@@ -385,13 +440,10 @@ pub fn step(
             } else if s.run_judged {
                 // While running, with flow and return sensors: flow over
                 // return at least once per window.
-                if let (Some(Ok(f)), Some(Ok(r))) = (inputs.flow, inputs.ret) {
-                    let collector_close = collector.is_some_and(|c| {
-                        c - f.get() <= config.circulation_collector_over_flow.get()
-                    });
-                    if f.get() - r.get() >= config.circulation_flow_over_return.get()
-                        && collector_close
-                    {
+                if let (Some(f), Some(r)) = (flow.and(hot), ret.and(cold)) {
+                    let collector_close = collector
+                        .is_some_and(|c| c - f <= config.circulation_collector_over_flow.get());
+                    if f - r >= config.circulation_flow_over_return.get() && collector_close {
                         s.window_seen = true;
                     }
                     if now.saturating_since(s.window_start) >= config.circulation_window {
@@ -453,12 +505,41 @@ pub fn step(
         }
     }
 
+    // --- Flow and return swapped (SW8). -----------------------------------
+    if config.swapped_after > Seconds::ZERO {
+        if inputs.pump_on {
+            let since = *s.on_since.get_or_insert(now);
+            // Only a loop that carries heat can show it: running long
+            // enough, the collector clearly above the store.
+            let looks_swapped = now.saturating_since(since) >= config.swapped_after
+                && match (collector, store, flow, ret) {
+                    (Some(c), Some(st), Some(f), Some(r)) => {
+                        c - st >= config.swapped_collector_over_store.get()
+                            && f <= r - config.swapped_margin.get()
+                    }
+                    _ => false,
+                };
+            if looks_swapped {
+                let from = *s.swapped_since.get_or_insert(now);
+                if now.saturating_since(from) >= config.swapped_for {
+                    s.flow_return_swapped = true;
+                }
+            } else {
+                s.swapped_since = None;
+            }
+        } else {
+            s.on_since = None;
+            s.swapped_since = None;
+        }
+    }
+
     let alarms = Alarms {
         sensor: s.sensor,
         store_max: inputs.store_max_reached,
         no_circulation: s.no_circulation,
         delta_t_too_high: s.delta_t_too_high,
         night_circulation: s.night_circulation,
+        flow_return_swapped: s.flow_return_swapped,
     };
     (s, alarms, inhibit)
 }
@@ -586,6 +667,7 @@ mod tests {
             no_circulation: true,
             delta_t_too_high: false,
             night_circulation: true,
+            flow_return_swapped: true,
         };
         let s = MonitorState::default().with_latched(l);
         assert_eq!(s.latched(), l);
@@ -593,6 +675,51 @@ mod tests {
         assert!(!Latched::default().any());
         // Acknowledging clears all of it.
         assert_eq!(s.acknowledge().latched(), Latched::default());
+    }
+
+    /// SW8: a loop carrying heat (collector 15 K above the store) with
+    /// the flow 3 K colder than the return raises "flow and return
+    /// swapped" after 10 min running plus 5 min of it, not before, and
+    /// never at a start or with the sensors the right way round. It
+    /// inhibits nothing.
+    #[test]
+    fn flow_and_return_swapped() {
+        let cfg = MonitorConfig::DEFAULT;
+        let run = |flow: f32, ret: f32, col: f32| {
+            let mut s = MonitorState::default();
+            let mut first = None;
+            for t in 0..1200 {
+                let mut i = base(t, true, col, 45.0);
+                i.flow = Some(c(flow));
+                i.ret = Some(c(ret));
+                let (n, a, inhibit) = step(&cfg, s, &i);
+                assert!(!inhibit);
+                s = n;
+                if a.flow_return_swapped && first.is_none() {
+                    first = Some(t);
+                }
+            }
+            first
+        };
+        // Swapped: S4 47, S5 50. Looked at from 600 s, held for 300 s.
+        assert_eq!(run(47.0, 50.0, 60.0), Some(900));
+        // The right way round: never.
+        assert_eq!(run(50.0, 47.0, 60.0), None);
+        // A loop that carries no heat (collector only 3 K up): no verdict.
+        assert_eq!(run(47.0, 50.0, 48.0), None);
+        // Only 0.5 K colder: inside the margin.
+        assert_eq!(run(49.5, 50.0, 60.0), None);
+        // A break in the condition starts the 5 min again, and a stop
+        // starts the 10 min again.
+        let mut s = MonitorState::default();
+        for t in 0..1000 {
+            let mut i = base(t, t % 400 != 0 || t < 600, 60.0, 45.0);
+            i.flow = Some(c(47.0));
+            i.ret = Some(c(50.0));
+            let (n, a, _) = step(&cfg, s, &i);
+            s = n;
+            assert!(!a.flow_return_swapped, "at {t}");
+        }
     }
 
     /// A restored failure count keeps the inhibit: with three failures
