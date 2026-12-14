@@ -3,7 +3,7 @@
 //! **Structure.** The page is a static frame (head, header, footer) around
 //! one element, `#live`. The server renders `#live`'s content once with
 //! the page, and then again every second into the Server-Sent Events
-//! stream (`GET /events`, event `live`); htmx's SSE extension swaps it in.
+//! stream (`GET /live`, event `live`); htmx's SSE extension swaps it in.
 //! So there is exactly one renderer for the live part ([`live`]), used for
 //! the first paint and for every update.
 //!
@@ -203,6 +203,7 @@ fn theme_switch() -> Markup {
 enum Page {
     Overview,
     History,
+    Events,
     /// The settings and everything under them (users …): login needed.
     Settings,
 }
@@ -238,6 +239,7 @@ fn nav(current: Page, who: Option<Who<'_>>) -> Markup {
         nav class="pages" {
             (link(Page::Overview, "/", "Overview"))
             (link(Page::History, "/history", "History"))
+            (link(Page::Events, "/events", "Events"))
             (link(Page::Settings, "/settings", "Settings"))
             @if let Some(w) = who {
                 form class="logout" method="post" action="/logout" {
@@ -1209,6 +1211,93 @@ pub fn users(who: Who<'_>, names: &[String], msg: Option<(bool, &str)>) -> Marku
     )
 }
 
+/// The events page (overview slice 2): the log newest first, a filter
+/// per kind, a link to older ones. Times are printed in UTC and turned
+/// into the browser's local time by `assets/events.js` (without
+/// JavaScript they stay UTC, which the column says).
+#[must_use]
+pub fn events(
+    list: &[crate::events::Event],
+    kind: Option<crate::events::Kind>,
+    more: bool,
+    who: Option<Who<'_>>,
+) -> Markup {
+    use crate::events::{Kind, Level};
+    let filter = |k: Option<Kind>, text: &str| {
+        let href = k.map_or_else(
+            || "/events".to_owned(),
+            |k| format!("/events?kind={}", k.name()),
+        );
+        html! {
+            @if k == kind { a class="chip on" href=(href) aria-current="true" { (text) } }
+            @else { a class="chip" href=(href) { (text) } }
+        }
+    };
+    html! {
+        (DOCTYPE)
+        html lang="en" {
+            head {
+                meta charset="utf-8";
+                meta name="viewport" content="width=device-width, initial-scale=1";
+                title { "CoSTOS – events" }
+                (head_common())
+                script src="/assets/events.js" defer {}
+            }
+            body {
+                header {
+                    span class="brand" { "CoSTOS" }
+                    span class="mode" { "events" }
+                    (nav(Page::Events, who))
+                }
+                main class="events" {
+                    section class="card" {
+                        nav class="filters" aria-label="Kinds" {
+                            (filter(None, "all"))
+                            @for k in Kind::ALL { (filter(Some(k), k.name())) }
+                        }
+                        @if list.is_empty() {
+                            p class="hint" { "No events yet." }
+                        } @else {
+                            div class="twrap" {
+                                table class="events" {
+                                    thead { tr { th { "Time" span class="tz" { " (UTC)" } } th { "Kind" } th { "What" } } }
+                                    tbody {
+                                        @for e in list {
+                                            @let level = match e.level { Level::Info => "info", Level::Warning => "warning", Level::Alarm => "alarm" };
+                                            tr class=(level) {
+                                                td class="when" {
+                                                    time datetime=(e.t_ms) {
+                                                        (crate::doc::utc_text(u64::try_from(e.t_ms / 1000).unwrap_or(0)))
+                                                    }
+                                                }
+                                                td { span class=(format!("chip {level}")) { (e.kind.name()) } }
+                                                td { (e.text) }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        @if more {
+                            @if let Some(last) = list.last() {
+                                @let href = match kind {
+                                    Some(k) => format!("/events?kind={}&before={}", k.name(), last.seq),
+                                    None => format!("/events?before={}", last.seq),
+                                };
+                                p { a href=(href) { "Older events" } }
+                            }
+                        }
+                        p class="hint" {
+                            "The newest 5000 are kept, also across restarts. As JSON: "
+                            a href="/api/events" { "/api/events" } "."
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The history page: the frame for `history.js`, which draws the charts
 /// from `/api/history`. `capacity_s` is the history length kept
 /// (`installation.history_days`), 0 = off.
@@ -1283,7 +1372,7 @@ pub fn overview(snap: Option<&Snapshot>, who: Option<Who<'_>>) -> Markup {
                     }
                     (nav(Page::Overview, who))
                 }
-                main id="live" hx-ext="sse" sse-connect="/events" sse-swap="live" {
+                main id="live" hx-ext="sse" sse-connect="/live" sse-swap="live" {
                     @if let Some(s) = snap {
                         (live(s))
                     } @else {
@@ -1305,7 +1394,7 @@ mod tests {
         let s = Snapshot::example();
         let page = overview(Some(&s), None).into_string();
         assert!(page.starts_with("<!DOCTYPE html>"));
-        assert!(page.contains(r#"sse-connect="/events""#));
+        assert!(page.contains(r#"sse-connect="/live""#));
         assert!(page.contains("Simulator · day 0"));
         assert!(page.contains("1234.5 kWh"));
         assert!(page.contains("2.48 kW"));

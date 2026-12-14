@@ -359,3 +359,22 @@ fieldset.variants legend { font-size: 0.95rem; padding: 0 0.3rem; }
 .card.form input[type="radio"] { padding: 0; }
 details.card.form > summary { cursor: pointer; list-style-position: inside; }
 details.card.form > summary h2 { display: inline; }
+/* The events page (slice 2): the filter chips in one row above the
+   table; a row's level as a chip, the text says it too. */
+main.events { max-width: 64rem; margin: 1rem auto; padding: 0 0.5rem; }
+nav.filters { display: flex; flex-wrap: wrap; gap: 0.35rem; margin-bottom: 0.6rem; }
+nav.filters a.chip { text-decoration: none; color: var(--muted); border-color: var(--line); }
+nav.filters a.chip.on { color: var(--ink); border-color: var(--ink); font-weight: 600; }
+table.events { border-collapse: collapse; width: 100%; font-size: 0.92rem; }
+table.events th, table.events td { text-align: left; padding: 0.35rem 0.5rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+table.events td.when { white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--muted); }
+.chip.info { border-color: var(--line); color: var(--muted); }
+.chip.alarm { border-color: var(--alarm-ink); color: var(--alarm-ink); }
+/* On a phone each event wraps: time and kind on one line, the text below
+   in full, instead of a table that scrolls sideways and hides the text. */
+@media (max-width: 40rem) {
+  table.events thead { display: none; }
+  table.events tr { display: block; padding: 0.4rem 0; border-bottom: 1px solid var(--line); }
+  table.events td { display: inline-block; border: 0; padding: 0.1rem 0.4rem 0.1rem 0; }
+  table.events td:last-child { display: block; }
+}

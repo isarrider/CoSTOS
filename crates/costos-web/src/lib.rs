@@ -6,7 +6,9 @@
 //! |---|---|
 //! | `GET /` | The overview page ([`page`]): banners, system diagram ([`diagram`]), pump, control, shadow comparison, counters |
 //! | `GET /history` | Charts of the in-memory history (`assets/history.js`): temperatures, pump speed, heat output on one time axis, alarm periods shaded |
-//! | `GET /events` | Server-Sent Events: event `live` with the rendered `#live` fragment after every control second; htmx swaps it in |
+//! | `GET /live` | Server-Sent Events: event `live` with the rendered `#live` fragment after every control second; htmx swaps it in |
+//! | `GET /events` | The event log ([`events`]): pump, alarms, safety, sensors, shadow differences, settings, the daemon, users; newest first, `?kind=alarm`, `?before=SEQ` for older |
+//! | `GET /api/events` | The same as JSON, oldest first: `?since=SEQ` (the last one seen; default 0 = all kept) and `&limit=N` (default 500, at most 5000) |
 //! | `GET /api/status` | The latest [`Snapshot`] as JSON (with the 1-Wire probes on the HAT), for scripts and Home Assistant |
 //! | `GET /api/history` | CoSTOS's own short-term history ([`history`]), averaged down: `?seconds=3600` (the last hour; default: all kept) or `?from=MS&to=MS` (Unix ms), and `&points=N` (default 720, at most 5000). Columnar JSON |
 //! | `GET /healthz` | for monitors (Docker's `HEALTHCHECK` via `costos-bringup health`, Uptime Kuma …): `ok` while control seconds arrive; 503 `starting` before the first, 503 `stalled` when none came for [`STALE_AFTER`] |
@@ -45,6 +47,7 @@
 pub mod auth;
 pub mod diagram;
 pub mod doc;
+pub mod events;
 pub mod history;
 pub mod page;
 pub mod snapshot;
@@ -92,6 +95,18 @@ pub struct AppState {
     pub beat: Beat,
     /// The settings document (the settings pages).
     pub doc: Arc<doc::Doc>,
+    /// The event log (`/events`, `/api/events`).
+    pub events: SharedEvents,
+}
+
+/// The event log, shared between the control loop (writes, through
+/// [`Web`]) and the web side (reads; the users pages write).
+pub type SharedEvents = Arc<Mutex<events::EventLog>>;
+
+impl FromRef<AppState> for SharedEvents {
+    fn from_ref(s: &AppState) -> Self {
+        Arc::clone(&s.events)
+    }
 }
 
 /// When the last control second arrived; `None` before the first.
@@ -135,6 +150,7 @@ impl FromRef<AppState> for SharedHistory {
 pub struct Web {
     tx: watch::Sender<Latest>,
     history: SharedHistory,
+    events: SharedEvents,
     beat: Beat,
     addr: SocketAddr,
 }
@@ -156,12 +172,19 @@ impl Web {
         let (tx, rx) = watch::channel::<Latest>(None);
         let history: SharedHistory = Arc::new(RwLock::new(History::new(history_seconds)));
         let beat: Beat = Arc::new(Mutex::new(None));
+        // The event log beside the settings, read back from its file.
+        let (log, warning) = events::EventLog::open(doc.state_dir());
+        if let Some(w) = warning {
+            eprintln!("events: {w}");
+        }
+        let events: SharedEvents = Arc::new(Mutex::new(log));
         let state = AppState {
             latest: rx,
             history: Arc::clone(&history),
             auth,
             beat: Arc::clone(&beat),
             doc,
+            events: Arc::clone(&events),
         };
         std::thread::Builder::new()
             .name("costos-web".into())
@@ -195,6 +218,7 @@ impl Web {
         Ok(Self {
             tx,
             history,
+            events,
             beat,
             addr: bound,
         })
@@ -209,7 +233,18 @@ impl Web {
     /// Replaces the latest snapshot and adds it to the history at `t_ms`
     /// (Unix ms). Never waits for a browser; at most for one history query
     /// to finish averaging.
+    /// What changed against the previous snapshot goes into the event log
+    /// ([`events::changes`]).
     pub fn publish(&self, snapshot: Snapshot, t_ms: i64) {
+        let found = self
+            .tx
+            .borrow()
+            .as_ref()
+            .map(|prev| events::changes(prev, &snapshot))
+            .unwrap_or_default();
+        for (kind, level, text) in found {
+            self.event(t_ms, kind, level, text);
+        }
         let sample = history::Sample::from_snapshot(&snapshot, t_ms);
         // A poisoned lock (a panic while holding it) still holds valid
         // samples: keep using it rather than stopping the history.
@@ -219,6 +254,26 @@ impl Web {
             .push(sample);
         self.tx.send_replace(Some(Arc::new(snapshot)));
         *self.beat.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+    }
+
+    /// Adds an event the snapshots can't show (CoSTOS started, a shadow
+    /// difference, an acknowledgement and who made it …) at `t_ms`. A file
+    /// that can't be written is logged; the event stays in memory.
+    pub fn event(
+        &self,
+        t_ms: i64,
+        kind: events::Kind,
+        level: events::Level,
+        text: impl Into<String>,
+    ) {
+        let r = self
+            .events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(t_ms, kind, level, text);
+        if let Err(e) = r {
+            eprintln!("events: {e}");
+        }
     }
 
     /// Samples in the history now, and at most (for the status line).
@@ -260,7 +315,9 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/", get(index))
         .route("/history", get(history_page))
-        .route("/events", get(events))
+        .route("/live", get(live_stream))
+        .route("/events", get(events_page))
+        .route("/api/events", get(events_api))
         .route("/api/status", get(status))
         .route("/api/history", get(history_api))
         .route("/healthz", get(healthz))
@@ -474,6 +531,7 @@ struct SetupForm {
 
 async fn setup_post(
     State(auth): State<Arc<Auth>>,
+    State(events): State<SharedEvents>,
     ClientIp(ip): ClientIp,
     Form(f): Form<SetupForm>,
 ) -> Response {
@@ -492,6 +550,10 @@ async fn setup_post(
     match blocking(move || a.setup(&f.code, &name, &f.password)).await {
         Some(Ok(token)) => {
             eprintln!("web: first user {} made from {ip}", f.name);
+            user_event(
+                &events,
+                format!("First user {} made with the setup code", f.name),
+            );
             redirect_with_cookie("/settings", Some(&token))
         }
         Some(Err(e)) => fail(&e.to_string()),
@@ -1213,6 +1275,7 @@ struct AddForm {
 
 async fn users_add(
     State(auth): State<Arc<Auth>>,
+    State(events): State<SharedEvents>,
     headers: HeaderMap,
     Form(f): Form<AddForm>,
 ) -> Response {
@@ -1225,6 +1288,7 @@ async fn users_add(
     match blocking(move || a.add_user(&name, &f.password)).await {
         Some(Ok(())) => {
             eprintln!("web: {} added the user {}", s.user, f.name);
+            user_event(&events, format!("{} added the user {}", s.user, f.name));
             users_view(&auth, &s, Some((true, &format!("{} added", f.name))))
         }
         Some(Err(e)) => users_view(&auth, &s, Some((false, &e.to_string()))),
@@ -1241,6 +1305,7 @@ struct RemoveForm {
 
 async fn users_remove(
     State(auth): State<Arc<Auth>>,
+    State(events): State<SharedEvents>,
     headers: HeaderMap,
     Form(f): Form<RemoveForm>,
 ) -> Response {
@@ -1251,6 +1316,7 @@ async fn users_remove(
     match auth.remove_user(&s.user, &f.name) {
         Ok(()) => {
             eprintln!("web: {} removed the user {}", s.user, f.name);
+            user_event(&events, format!("{} removed the user {}", s.user, f.name));
             users_view(&auth, &s, Some((true, &format!("{} removed", f.name))))
         }
         Err(e) => users_view(&auth, &s, Some((false, &e.to_string()))),
@@ -1268,6 +1334,7 @@ struct PasswordForm {
 
 async fn users_password(
     State(auth): State<Arc<Auth>>,
+    State(events): State<SharedEvents>,
     headers: HeaderMap,
     Form(f): Form<PasswordForm>,
 ) -> Response {
@@ -1283,6 +1350,7 @@ async fn users_password(
     match blocking(move || a.change_password(&user, &f.current, &f.new, &token)).await {
         Some(Ok(())) => {
             eprintln!("web: {} changed their password", s.user);
+            user_event(&events, format!("{} changed their password", s.user));
             users_view(&auth, &s, Some((true, "password changed")))
         }
         Some(Err(e)) => users_view(&auth, &s, Some((false, &e.to_string()))),
@@ -1368,7 +1436,85 @@ async fn history_page(
     Html(page::history(capacity, who).into_string())
 }
 
-async fn events(
+/// Now, Unix ms (the users pages' events: they happen on the wall
+/// clock, not on a control second).
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+/// A users-page event (who did what), logged like the others.
+fn user_event(events: &SharedEvents, text: String) {
+    let r = events.lock().unwrap_or_else(PoisonError::into_inner).push(
+        now_ms(),
+        events::Kind::Users,
+        events::Level::Info,
+        text,
+    );
+    if let Err(e) = r {
+        eprintln!("events: {e}");
+    }
+}
+
+/// `?kind=…&before=…` of the events page.
+#[derive(serde::Deserialize)]
+struct EventsQuery {
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    before: Option<u64>,
+}
+
+/// Events on one page of `/events`.
+const EVENTS_PER_PAGE: usize = 200;
+
+async fn events_page(
+    State(events): State<SharedEvents>,
+    State(auth): State<Arc<Auth>>,
+    headers: HeaderMap,
+    Query(q): Query<EventsQuery>,
+) -> Html<String> {
+    let kind = q.kind.as_deref().and_then(events::Kind::from_name);
+    // One more than shown: is there an older page?
+    let mut list = events.lock().unwrap_or_else(PoisonError::into_inner).page(
+        kind,
+        q.before,
+        EVENTS_PER_PAGE + 1,
+    );
+    let more = list.len() > EVENTS_PER_PAGE;
+    list.truncate(EVENTS_PER_PAGE);
+    let s = who_of(&auth, &headers);
+    let who = s.as_ref().map(|s| page::Who {
+        user: &s.user,
+        csrf: &s.csrf,
+    });
+    Html(page::events(&list, kind, more, who).into_string())
+}
+
+/// `?since=…&limit=…` of `/api/events`.
+#[derive(serde::Deserialize)]
+struct EventsApiQuery {
+    #[serde(default)]
+    since: u64,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+async fn events_api(
+    State(events): State<SharedEvents>,
+    Query(q): Query<EventsApiQuery>,
+) -> Json<Vec<events::Event>> {
+    let limit = q.limit.unwrap_or(500).clamp(1, events::CAPACITY);
+    Json(
+        events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .since(q.since, limit),
+    )
+}
+
+async fn live_stream(
     State(rx): State<watch::Receiver<Latest>>,
 ) -> Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>> {
     let stream = WatchStream::new(rx).filter_map(|latest| {
@@ -1412,6 +1558,7 @@ const CSS: &[u8] = include_bytes!("../assets/style.css");
 const HISTORY_JS: &[u8] = include_bytes!("../assets/history.js");
 /// The light / dark / auto switch (W2).
 const THEME_JS: &[u8] = include_bytes!("../assets/theme.js");
+const EVENTS_JS: &[u8] = include_bytes!("../assets/events.js");
 
 async fn asset(Path(file): Path<String>) -> Response {
     let (body, kind) = match file.as_str() {
@@ -1420,6 +1567,7 @@ async fn asset(Path(file): Path<String>) -> Response {
         "style.css" => (CSS, "text/css"),
         "history.js" => (HISTORY_JS, "text/javascript"),
         "theme.js" => (THEME_JS, "text/javascript"),
+        "events.js" => (EVENTS_JS, "text/javascript"),
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     (
@@ -1496,7 +1644,7 @@ mod tests {
         let (tx, rx) = watch::channel::<Latest>(None);
         tx.send_replace(Some(Arc::new(Snapshot::example())));
         let resp = router(state(rx, 0))
-            .oneshot(Request::get("/events").body(Body::empty()).unwrap())
+            .oneshot(Request::get("/live").body(Body::empty()).unwrap())
             .await
             .unwrap();
         assert_eq!(resp.headers()[header::CONTENT_TYPE], "text/event-stream");
@@ -1557,7 +1705,56 @@ mod tests {
                 "state-{seconds}-{:?}",
                 std::thread::current().id()
             )),
+            events: Arc::new(Mutex::new(events::EventLog::memory(100))),
         }
+    }
+
+    /// The events page and API: open to everyone, filtered by kind,
+    /// older pages by `before`, the API from `since`.
+    #[tokio::test]
+    async fn events_page_and_api() {
+        use events::{Kind, Level};
+        let (_tx, rx) = watch::channel::<Latest>(None);
+        let st = state(rx, 0);
+        let app = router(st.clone());
+        let (code, text) = get_text(app.clone(), "/events").await;
+        assert_eq!(code, StatusCode::OK);
+        assert!(text.contains("No events yet"));
+        {
+            let mut log = st.events.lock().unwrap();
+            log.push(
+                1_765_699_200_000,
+                Kind::Pump,
+                Level::Info,
+                "Pump on at 42 % (ΔT 6.0 K)",
+            )
+            .unwrap();
+            log.push(
+                1_765_699_260_000,
+                Kind::Alarm,
+                Level::Alarm,
+                "Alarm: no circulation",
+            )
+            .unwrap();
+        }
+        let (_, text) = get_text(app.clone(), "/events").await;
+        assert!(text.contains("Pump on at 42 %") && text.contains("no circulation"));
+        assert!(text.contains("2025-12-14 08:00"), "UTC without JavaScript");
+        assert!(
+            text.contains(r#"href="/events" aria-current="page""#),
+            "in the navigation"
+        );
+        let (_, text) = get_text(app.clone(), "/events?kind=alarm").await;
+        assert!(!text.contains("Pump on") && text.contains("no circulation"));
+        let (_, text) = get_text(app.clone(), "/events?before=2").await;
+        assert!(text.contains("Pump on") && !text.contains("no circulation"));
+        let (code, json) = get_text(app.clone(), "/api/events?since=1").await;
+        assert_eq!(code, StatusCode::OK);
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v.as_array().unwrap().len(), 1);
+        assert_eq!(v[0]["kind"], "alarm");
+        assert_eq!(v[0]["level"], "alarm");
+        assert_eq!(v[0]["seq"], 2);
     }
 
     /// `/healthz`: starting before the first second, ok while they come,
