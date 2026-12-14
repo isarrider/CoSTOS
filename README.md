@@ -158,7 +158,9 @@ checks, each with its unit, range and the reference value, and the
 store's size and shape, which the overview draws; **Integrations** sends
 alarm mails (off by default; a test-mail button checks the server);
 **Backup** downloads one file with the settings, users, API tokens and
-counters, and restores it on a new SD card. Every change is saved as a
+counters, to keep on another machine for a dead SD card (moving to a new
+card is easier by copying the Docker volume, see
+[bring-up](docs/bring-up.md)). Every change is saved as a
 draft, reviewed and applied as a numbered revision; one that CoSTOS can
 only read at a start makes it restart by itself.
 

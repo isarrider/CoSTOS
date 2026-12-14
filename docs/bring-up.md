@@ -559,11 +559,31 @@ history, all saved at the stop). **`docker stop` first, never `docker
 rm -f`**: `rm -f` kills at once (SIGKILL) and loses what the stop would
 have saved, like a power cut (6.5).
 
-**A new SD card or a new device**: Settings → Backup → Download (tick
-the secrets box if the metrics token and mail password should come
-along) before, and on the new installation, after making a first user
-with the setup code, Settings → Backup → Restore; then review and apply
-the settings draft, and log in again with the old users.
+**A new SD card or a new device**: copy the Docker volume. It holds
+everything (settings with all revisions, users, tokens, secrets,
+counters, latched alarms, history, events, unsent metrics), and the new
+installation carries on exactly where the old one stopped:
+
+```
+# Old device: stop first, so everything is saved (never rm -f).
+docker stop costos
+docker run --rm -v costos:/data -v "$PWD":/out alpine \
+  tar -C /data -czf /out/costos-data.tgz .
+# New device (same or newer image), before the first docker run:
+docker volume create costos
+docker run --rm -v costos:/data -v "$PWD":/in alpine \
+  tar -C /data -xzf /in/costos-data.tgz
+```
+
+`tar` as root keeps the owners and the 0600 of the secret files.
+
+**The backup file** (Settings → Backup) is for when the volume is gone:
+a dead SD card can't be copied, so download one now and then (after a
+settings change) and keep it on another machine; tick the secrets box
+only if that machine is safe. To use it: make a first user with the
+setup code on the new installation, Settings → Backup → Restore, review
+and apply the settings draft, log in again with the old users. History,
+events and earlier revisions are not in it.
 
 **DietPi specifics worth knowing:**
 

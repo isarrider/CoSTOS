@@ -1429,8 +1429,10 @@ pub fn backup(who: Who<'_>, restored: &[(bool, String)], msg: Option<(bool, &str
                 h2 { "Download a backup" }
                 p class="hint" {
                     "One file with the settings in use, the users and API tokens (as hashes, never "
-                    "passwords) and the counters (heat, pump hours, starts). For a new SD card or a new "
-                    "device. Not in it: earlier revisions, the history, the events."
+                    "passwords) and the counters (heat, pump hours, starts). Keep one on another machine for "
+                    "a dead SD card. To move to a new card or device, copying the Docker volume is easier "
+                    "and takes everything (bring-up.md). Not in this file: earlier revisions, the "
+                    "history, the events."
                 }
                 form method="get" action="/settings/backup/download" {
                     label class="check" {

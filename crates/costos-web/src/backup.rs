@@ -1,5 +1,8 @@
-//! Settings backup and restore (Settings → Backup): one JSON file that
-//! moves an installation to a new SD card or a new device.
+//! Settings backup and restore (Settings → Backup): one JSON file to keep
+//! on another machine, for when the Docker volume is lost (a dead SD
+//! card). Moving a working installation is easier by copying the volume,
+//! which holds everything (bring-up.md); this file holds what can't be
+//! made again.
 //!
 //! **What a backup holds**
 //!
