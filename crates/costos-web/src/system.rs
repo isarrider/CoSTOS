@@ -293,19 +293,21 @@ pub const SECTIONS: &[Section] = &[
                     Variant {
                         kind: "steps",
                         label: "Steps (like the RESOL controller)",
-                        starts: &["10", "30", "1"],
+                        // What the BX Plus does (ARCHITECTURE 8.1: 1 % steps, every 10-170 s,
+                        // median 39 s); the same as `costos_core::speed::SpeedConfig::bx_like`.
+                        starts: &["1", "30", "1"],
                         fields: &[
                             field(
                                 "step_percent",
                                 "Step",
                                 percent(1.0, 100.0),
-                                "Speed change per step.",
+                                "Speed change per step; the RESOL changes 1 % at a time.",
                             ),
                             field(
                                 "interval_s",
                                 "Time between steps",
                                 duration("s", 1.0, 600.0),
-                                "At most one step this often.",
+                                "At most one step this often (the control itself runs every second); the RESOL steps every 10-170 s, typically about 40 s.",
                             ),
                             field(
                                 "band_k",
@@ -316,7 +318,7 @@ pub const SECTIONS: &[Section] = &[
                         ],
                     },
                 ]),
-                "How the speed follows the difference.",
+                "How the speed follows the difference. Both are worked out every second, in whole percent.",
             ),
             field(
                 "speed.profile",
