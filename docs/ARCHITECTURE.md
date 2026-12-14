@@ -967,6 +967,7 @@ From its ESPHome configuration (`Software/hardware/interval.yaml` and friends):
 | Settings by hand | **Removed** (W4): the web interface's settings pages do all of it (draft, review, apply, revisions, restore). Recovery is by files in the state directory: `users.json` deleted for a new setup code, `acknowledge-alarms` and `clock-set` created (`costosd --help`) | — |
 | Options | **Only for bring-up and development** (W4, section 1): no option runs the HAT, as the Docker image does (`costosd --state-dir /data`); `--sim` and its `--days`, `--speed` … (the simulator options are refused without it); `--shadow URL` (the BX's sensors only) or `--hat --shadow URL` (beside the HAT), `--vbus-*`, `--seconds`; `--hat-sim`; `--no-watchdog-test`; `--status-every` | — |
 | Web interface | At the settings' `installation.web` (default `0.0.0.0:8080`): the live overview, per-second history in memory with `GET /api/history` and the charts at `/history`, the event log at `/events`, login, and the settings pages (Installation, Sensors, System, Alarms, Clock, Revisions, Users) with draft → review → apply (7, W2–W5) | Manual mode, the wizard (7) |
+| Alarm mails | Off by default; Settings → Integrations; from the event log through a thread of their own (6.7, `mailer.rs`); an unclean stop is detected by the `running` marker | — |
 | Container | `Dockerfile`: static musl binary, image `FROM scratch`, amd64 and arm64, published by CI as `ghcr.io/isarrider/costos` | — |
 
 ```sh
@@ -1237,6 +1238,21 @@ Optional, off by default, set up under Settings → Integrations.
   mail about it. For that case the documentation recommends a "no data"
   alert in VictoriaMetrics or Grafana (series `costos_*` stops updating),
   which runs on another machine.
+
+**Implemented (14 Dec 2026).** How it works now, and where it differs
+from the plan above:
+
+| Part | How | Rating |
+|---|---|---|
+| Settings | `mail` section of the settings document (format 5): on/off, server, port, STARTTLS / TLS / unencrypted, user, sender, recipients, a link to the web interface, the minimum gap (15 min), and four switches: alarms, safety, CoSTOS itself, "also when it's over". Checked by `costos_config::mail` (addresses, no login over an unencrypted connection). Applies live, no restart | 🟢 |
+| Password | Its own file `mail-password` in the state directory (0600), set or removed on the page, never shown, never in a revision (like the metrics token) | 🟢 |
+| Settings → Integrations | The form (draft → review → apply), the password, and **Send test mail**, which sends with the saved settings and shows the server's answer | 🟢 |
+| What triggers a mail | **The event log** (7.4 slice 2): every alarm and warning of the switched-on kinds (sensor faults, no circulation, ΔT too high, night circulation, swapped sensors, the inhibit; supervisor interventions; the daemon's own problems: the watchdog, the clock, VictoriaMetrics unreachable), and with "cleared" the matching "it's over" events and acknowledgements. Not the store maximum (a full store on a sunny day is normal), not the pump, shadow differences, settings or users | 🟢 the same words as the overview and `/events` |
+| Unclean stop | A marker file `running` in the state directory, created at the start, removed at a clean stop; still there means a power cut, a crash, a kill or the stall guard, logged as a warning event (and mailed) | 🟢 |
+| No floods | `costosd` `mailer.rs`: the first event opens a batch, sent 30 s later (events that come together share a mail) and never sooner than the gap after the last one; everything in between joins it, at most 100 events a mail. A flapping sensor: one mail per gap | 🟢 tested |
+| Content | Subject: the first alarm or warning (+ how many more); text: each event with local date and time, then the values now (every configured sensor, the pump, the inhibit, active alarms and problems), then the links to the web interface and `/events` | 🟢 |
+| Never in the way | The web interface hands each event to the mail thread through a channel that never waits; the thread sends with `lettre` (rustls, ring, the Mozilla roots compiled in: the image has no CA store, no OpenSSL). A failure is retried every 5 min, given up after 6 h with a log line; a stop doesn't wait for a mail | 🟢 |
+| Not yet | The pump feedback, PWM readback and supply alarms of the list above come with the HAT's diagnostics as events once they exist; "buffer full" for the metrics | 🟡 |
 
 ---
 
@@ -2348,8 +2364,8 @@ come first.
 6. Shadow mode on the real system.
 7. Heat quantity, optional functions (cooling, tube collector, frost).
 8. Switch over.
-9. Optional: e-mail notifications (6.7, off by default). Useful already
-   during shadow mode, so it can move earlier.
+9. Optional: e-mail notifications (6.7, off by default). *Done* (14 Dec
+   2026), ahead of the switch-over, so they work in shadow mode already.
 10. Optional: MQTT + Home Assistant discovery (off by default).
 
 ### 10.1 Expected size

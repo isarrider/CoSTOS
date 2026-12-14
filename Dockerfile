@@ -1,7 +1,7 @@
 # CoSTOS daemon (costosd) as a small container image.
 #
-# Shadow mode next to vbus2influx (ARCHITECTURE 9), the simulator, or the
-# HAT (--hat). The image also holds the bring-up tool /costos-bringup
+# The HAT (no arguments), shadow mode next to vbus2influx (--shadow URL,
+# ARCHITECTURE 9), or the simulator (--sim). The image also holds the bring-up tool /costos-bringup
 # (docs/bring-up.md).
 #
 # Build (one architecture, the host's):
@@ -27,7 +27,7 @@
 #     ghcr.io/isarrider/costos --hat --shadow http://localhost:11110/
 # (after a boot the metrics wait until the host's kernel reports the
 # clock synchronized; the container shares that kernel, no mount needed).
-# (--hat alone once CoSTOS drives the pump.) The bring-up tool, with
+# (no arguments after the image name once CoSTOS drives the pump.) The bring-up tool, with
 # costosd stopped (a line can only be held once):
 #   docker run --rm --privileged --entrypoint /costos-bringup \
 #     ghcr.io/isarrider/costos s1 --ohms 1100
@@ -43,8 +43,9 @@
 # (BUILDPLATFORM) and cross-compiles a static musl binary for the target
 # with cargo-zigbuild, as in vbus2influx. No emulation, so an arm64 image
 # builds in about the same time as an amd64 one. The binaries need nothing
-# from the image (no libc, no CA certificates: vbus2influx is plain HTTP;
-# the time zone database is built in; GPIO goes through ioctls on
+# from the image (no libc; no CA certificates: vbus2influx is plain HTTP
+# and the alarm mails' TLS uses the Mozilla roots compiled in; the time
+# zone database is built in; GPIO goes through ioctls on
 # /dev/gpiochip*), so the final image is `scratch`.
 
 FROM --platform=$BUILDPLATFORM rust:1-bookworm AS build
