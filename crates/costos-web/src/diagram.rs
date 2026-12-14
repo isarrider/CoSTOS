@@ -1,6 +1,7 @@
 //! The system diagram: an SVG rendered by the server (ARCHITECTURE 7.4).
 //!
-//! **Layout** (first version: the reference installation, fixed):
+//! **Layout** (the store's shape from the settings, W6; the rest of
+//! the plant as in the reference installation):
 //!
 //! ```text
 //!  House ◄──┐                                ┌── flow ── collector ●S1
@@ -24,9 +25,14 @@
 //! (and S9/S10)
 //! show "–" where they aren't available (the simulator has none).
 //!
-//! The store is drawn to scale (1845 mm high, Ø 790 mm, solar coil
-//! 300–810 mm, sensors at their sleeves, installation.md); later the
-//! shape comes from the settings (Settings → System). Its fill is a
+//! The store is drawn to scale from the settings' `store` section
+//! (Settings → System → Store; the reference: 1845 mm high, Ø 790 mm,
+//! solar coil 300–810 mm, heat-pump coil 1060–1380 mm, S2/S3 at their
+//! sleeves, installation.md): always 300 units high, its width from the
+//! diameter in the same scale but kept between `MIN_W` and `MAX_W` so
+//! a slim or squat store still leaves room for the pipes and badges (`Geo`).
+//! Without a second coil the heating circuit (heat pump, house, S6–S8) is
+//! left out. Its fill is a
 //! vertical gradient from S2's colour up to S3's, so stratification is
 //! visible at a glance. Temperatures are coloured on a cool-warm scale,
 //! blue (10 °C) through grey (50 °C) to red (90 °C); a faulty sensor is
@@ -44,26 +50,36 @@ use maud::{Markup, html};
 
 use crate::snapshot::{Sensor, Snapshot};
 
-/// Store geometry of the reference installation, mm (installation.md).
-const STORE_MM: f64 = 1845.0;
-const S2_MM: f64 = 560.0;
-const S3_MM: f64 = 1270.0;
-const COIL_TOP_MM: f64 = 810.0;
-const COIL_BOTTOM_MM: f64 = 300.0;
-/// Upper coil (heat pump / heating water): in at the bottom connection,
-/// out at the top one.
-const UPPER_IN_MM: f64 = 1060.0;
-const UPPER_OUT_MM: f64 = 1380.0;
-
-/// Store drawing: x, width, top and bottom in SVG units.
+/// Store drawing: left edge, top and bottom in SVG units. The width
+/// follows the diameter (`Geo`).
 const ST_X: f64 = 400.0;
-const ST_W: f64 = 130.0;
 const ST_TOP: f64 = 50.0;
 const ST_BOTTOM: f64 = 350.0;
+/// Narrowest and widest store drawing: wider would push the badges on
+/// its right into the collector, narrower leaves no room for the coils.
+const MIN_W: f64 = 70.0;
+const MAX_W: f64 = 140.0;
 
-/// SVG y of a height in the store, mm above the floor.
-fn y_of(mm: f64) -> f64 {
-    ST_BOTTOM - mm * (ST_BOTTOM - ST_TOP) / STORE_MM
+/// The store's drawing, from its shape in the settings.
+struct Geo {
+    /// Height in mm (the drawing's 300 units).
+    height_mm: f64,
+    /// Width in SVG units.
+    w: f64,
+}
+
+impl Geo {
+    fn of(store: &costos_config::Store) -> Self {
+        let height_mm = f64::from(store.height_mm.max(1));
+        let w =
+            (f64::from(store.diameter_mm) * (ST_BOTTOM - ST_TOP) / height_mm).clamp(MIN_W, MAX_W);
+        Self { height_mm, w }
+    }
+
+    /// SVG y of a height in the store, mm above the floor.
+    fn y(&self, mm: u32) -> f64 {
+        ST_BOTTOM - f64::from(mm) * (ST_BOTTOM - ST_TOP) / self.height_mm
+    }
 }
 
 /// The temperature scale: a cool-warm diverging scale (Moreland), blue
@@ -132,8 +148,8 @@ fn sensor(s: &Sensor, dot: (f64, f64), badge: (f64, f64)) -> Markup {
 /// A zigzag coil inside the store, entering and leaving on side `x0`
 /// (the vessel edge) between heights `y_a` (where the fluid comes in) and
 /// `y_b` (where it leaves).
-fn coil(x0: f64, inward: f64, y_a: f64, y_b: f64, turns: u32) -> String {
-    let far = x0 + inward * (ST_W - 14.0);
+fn coil(x0: f64, width: f64, inward: f64, y_a: f64, y_b: f64, turns: u32) -> String {
+    let far = x0 + inward * (width - 14.0);
     let near = x0 + inward * 14.0;
     let mut d = format!("M{x0} {y_a:.1}");
     for i in 1..=turns {
@@ -162,10 +178,21 @@ pub fn render(snap: &Snapshot) -> Markup {
     let [s6, s7, s8, s9, s10] = &snap.extra;
     let running = snap.pump.percent > 0;
     let run = if running { " run" } else { "" };
-    let st_r = ST_X + ST_W;
-    let (y_in, y_out) = (y_of(COIL_TOP_MM), y_of(COIL_BOTTOM_MM));
-    let (y_hp_in, y_hp_out) = (y_of(UPPER_IN_MM), y_of(UPPER_OUT_MM));
-    let (y_s2, y_s3) = (y_of(S2_MM), y_of(S3_MM));
+    let st = &snap.store;
+    let g = Geo::of(st);
+    let st_w = g.w;
+    let st_r = ST_X + st_w;
+    let (y_in, y_out) = (g.y(st.solar_coil.top_mm), g.y(st.solar_coil.bottom_mm));
+    // The second coil, if any: the heating circuit is drawn with it.
+    let heating = match st.heating_coil {
+        costos_config::HeatingCoil::Coil { bottom_mm, top_mm } => {
+            Some((g.y(bottom_mm), g.y(top_mm)))
+        }
+        costos_config::HeatingCoil::None => None,
+    };
+    let (y_hp_in, y_hp_out) = heating.unwrap_or((0.0, 0.0));
+    let (y_s2, y_s3) = (g.y(st.s2_mm), g.y(st.s3_mm));
+    let rx = (st_w / 4.0).min(28.0);
     let off = |y: f64| (y - ST_TOP) / (ST_BOTTOM - ST_TOP);
 
     // Solar (right): collector outlet → flow → lower coil inlet (810 mm);
@@ -180,7 +207,8 @@ pub fn render(snap: &Snapshot) -> Markup {
     // Fresh water (top): cold in on the left, hot out on the right, both
     // at the store top (installation.md: KW/WW ¾" at the top), clear of
     // the rounded corners (rx 28).
-    let (x_cold, x_hot, y_fw) = (ST_X + 32.0, ST_X + ST_W - 32.0, -10.0);
+    let inset = (st_w / 4.0).min(32.0);
+    let (x_cold, x_hot, y_fw) = (ST_X + inset, ST_X + st_w - inset, -10.0);
     let cold_in = format!("M300 {y_fw} H{x_cold} V{ST_TOP}");
     let hot_out = format!("M{x_hot} {ST_TOP} V{y_fw} H560");
 
@@ -197,13 +225,13 @@ pub fn render(snap: &Snapshot) -> Markup {
             }
             // Heating circuit: drawn for orientation; S6–S8 are only
             // measured, nothing in it is controlled (installation.md).
-            g class="heating" {
+            @if heating.is_some() { g class="heating" {
                 path class="pipe warm" d=(to_store) {}
                 path class="pipe warm" d=(to_house) {}
                 path class="pipe cool" d=(house_return) {}
                 (unit("house", 20.0, 20.0, "House"))
                 (unit("heat-pump", 20.0, 250.0, "Heat pump"))
-            }
+            } }
             // Fresh water: drawn for orientation, only measured (S9, S10).
             g class="fresh-water" {
                 path class="pipe cool" d=(cold_in) {}
@@ -223,15 +251,19 @@ pub fn render(snap: &Snapshot) -> Markup {
             path class=(format!("pipe cold{run}")) d=(ret) {}
             // Store, to scale, with its stratification and both coils.
             g class="store" {
-                rect class="vessel" x=(ST_X) y=(ST_TOP) width=(ST_W) height=(ST_BOTTOM - ST_TOP)
-                    rx="28" fill="url(#store-fill)" {}
-                path class="coil upper" d=(coil(ST_X, 1.0, y_hp_in, y_hp_out, 5)) {}
-                path class="coil" d=(coil(st_r, -1.0, y_in, y_out, 7)) {}
-                text class="name" x=(ST_X + ST_W / 2.0) y=(ST_BOTTOM + 22.0) text-anchor="middle" { "Store 800 l" }
+                rect class="vessel" x=(ST_X) y=(ST_TOP) width=(st_w) height=(ST_BOTTOM - ST_TOP)
+                    rx=(format!("{rx:.1}")) fill="url(#store-fill)" {}
+                @if heating.is_some() {
+                    path class="coil upper" d=(coil(ST_X, st_w, 1.0, y_hp_in, y_hp_out, 5)) {}
+                }
+                path class="coil" d=(coil(st_r, st_w, -1.0, y_in, y_out, 7)) {}
+                text class="name" x=(ST_X + st_w / 2.0) y=(ST_BOTTOM + 22.0) text-anchor="middle" {
+                    "Store " (format!("{:.0}", st.volume_l)) " l"
+                }
                 @if snap.control.store_max_reached {
                     // Inside the vessel's top: above it run the fresh-water
                     // pipes.
-                    text class="warn" x=(ST_X + ST_W / 2.0) y=(ST_TOP + 20.0) text-anchor="middle" {
+                    text class="warn" x=(ST_X + st_w / 2.0) y=(ST_TOP + 20.0) text-anchor="middle" {
                         "store max " (format!("{:.0}", snap.control.store_max_c)) " °C"
                     }
                 }
@@ -256,9 +288,11 @@ pub fn render(snap: &Snapshot) -> Markup {
             (sensor(s2, (st_r - 12.0, y_s2), (st_r + 22.0, y_s2 - 22.0)))
             // Heating sensors: S6 before the upper coil, S7 after it, S8
             // on the way back from the house.
-            (sensor(s6, (250.0, 225.0), (262.0, 203.0)))
-            (sensor(s7, (250.0, 90.0), (262.0, 68.0)))
-            (sensor(s8, (75.0, 160.0), (87.0, 138.0)))
+            @if heating.is_some() {
+                (sensor(s6, (250.0, 225.0), (262.0, 203.0)))
+                (sensor(s7, (250.0, 90.0), (262.0, 68.0)))
+                (sensor(s8, (75.0, 160.0), (87.0, 138.0)))
+            }
             // Fresh-water sensors on the pipes close to the coil's
             // connections; badges above the pipes.
             (sensor(s9, (340.0, y_fw), (281.0, y_fw - 52.0)))
@@ -308,8 +342,41 @@ mod tests {
 
     #[test]
     fn store_to_scale() {
+        let g = Geo::of(&costos_config::Store::default());
         // 560 mm of 1845 mm from the bottom.
-        assert!((y_of(560.0) - (350.0 - 560.0 * 300.0 / 1845.0)).abs() < 1e-9);
-        assert!(y_of(1270.0) < y_of(560.0));
+        assert!((g.y(560) - (350.0 - 560.0 * 300.0 / 1845.0)).abs() < 1e-9);
+        assert!(g.y(1270) < g.y(560));
+        // Ø 790 of 1845 mm: 128.5 units wide, to scale.
+        assert!((g.w - 790.0 * 300.0 / 1845.0).abs() < 1e-9);
+        // A squat store is kept narrow enough for the badges.
+        let squat = costos_config::Store {
+            height_mm: 1000,
+            diameter_mm: 1200,
+            ..costos_config::Store::default()
+        };
+        assert!((Geo::of(&squat).w - MAX_W).abs() < 1e-9);
+    }
+
+    /// The shape follows the settings: another volume in the label, the
+    /// coils at their heights, no heating circuit without a second coil.
+    #[test]
+    fn shape_from_the_settings() {
+        let mut s = Snapshot::example();
+        let svg = render(&s).into_string();
+        assert!(svg.contains("Store 800 l") && svg.contains("class=\"heating\""));
+        assert!(svg.contains("S6 · "));
+        s.store.volume_l = 500.0;
+        s.store.heating_coil = costos_config::HeatingCoil::None;
+        let svg = render(&s).into_string();
+        assert!(svg.contains("Store 500 l"));
+        assert!(!svg.contains("class=\"heating\"") && !svg.contains("coil upper"));
+        assert!(
+            !svg.contains("S6 · "),
+            "S6-S8 belong to the heating circuit"
+        );
+        // The solar coil moved: its inlet is drawn at the new height.
+        s.store.solar_coil.top_mm = 1000;
+        let y = Geo::of(&s.store).y(1000);
+        assert!(render(&s).into_string().contains(&format!("V{y:.1}")));
     }
 }

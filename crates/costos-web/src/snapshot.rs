@@ -200,6 +200,9 @@ pub struct Snapshot {
     /// The metric samples are held until the clock is confirmed or
     /// synchronized (W3: the clock page offers the confirmation).
     pub clock_waiting: bool,
+    /// The store's volume and shape from the settings in use, for the
+    /// overview's drawing (W6; `crate::diagram`).
+    pub store: costos_config::Store,
 }
 
 impl Snapshot {
@@ -266,6 +269,7 @@ impl Snapshot {
             probes: Vec::new(),
             latched: false,
             clock_waiting: false,
+            store: costos_config::Store::default(),
         }
     }
 }

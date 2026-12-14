@@ -849,6 +849,7 @@ fn run(o: &Options) -> Result<Ended, String> {
                         probes: backend.probes(),
                         latched: state.latched().any(),
                         clock_waiting: clock_gate.holding(),
+                        store: &active.settings.store,
                     },
                 ),
                 i64::try_from(ts).unwrap_or(i64::MAX),

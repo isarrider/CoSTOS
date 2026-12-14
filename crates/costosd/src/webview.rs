@@ -47,6 +47,8 @@ pub struct Context<'a> {
     pub latched: bool,
     /// The metric samples wait for the clock.
     pub clock_waiting: bool,
+    /// The store's volume and shape, from the settings in use (W6).
+    pub store: &'a costos_config::Store,
 }
 
 /// A duration in words a person reads at a glance: "45 s", "7 min",
@@ -278,6 +280,7 @@ pub fn snapshot(out: &CycleOutput, ctx: Context<'_>) -> Snapshot {
         probes: ctx.probes,
         latched: ctx.latched,
         clock_waiting: ctx.clock_waiting,
+        store: ctx.store.clone(),
     }
 }
 
@@ -322,6 +325,7 @@ mod tests {
                 probes: Vec::new(),
                 latched: false,
                 clock_waiting: false,
+                store: &costos_config::Store::default(),
             },
         );
         assert_eq!(s.sensors[0].celsius, Some(60.0));
