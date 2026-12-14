@@ -287,6 +287,28 @@ impl Auth {
         self.lock().users.is_empty()
     }
 
+    /// Replaces every user with those of a backup (`users.json` as it
+    /// was): saved, every session ends (everyone logs in again, with the
+    /// old passwords), the setup code goes.
+    ///
+    /// # Errors
+    ///
+    /// Not a users file, no users in it, the file not written.
+    pub fn replace_users(&self, file: &serde_json::Value) -> Result<usize, AuthError> {
+        let f: UsersFile = serde_json::from_value(file.clone())
+            .map_err(|e| AuthError::Rule(format!("the backup's users: {e}")))?;
+        if f.users.is_empty() {
+            return Err(AuthError::Rule("the backup has no users".into()));
+        }
+        self.save(&f.users)?;
+        let n = f.users.len();
+        let mut g = self.lock();
+        g.users = f.users;
+        g.sessions.clear();
+        g.setup_code = None;
+        Ok(n)
+    }
+
     /// The user names, in the order they were made.
     #[must_use]
     pub fn user_names(&self) -> Vec<String> {

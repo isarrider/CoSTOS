@@ -229,6 +229,23 @@ impl Tokens {
         Ok(gone.name)
     }
 
+    /// Replaces every token with those of a backup (`tokens.json` as it
+    /// was); returns how many.
+    ///
+    /// # Errors
+    ///
+    /// Not a tokens file, the file not written.
+    pub fn replace(&self, file: &serde_json::Value) -> Result<usize, String> {
+        let f: TokensFile = serde_json::from_value(file.clone())
+            .map_err(|e| format!("the backup's API tokens: {e}"))?;
+        let mut g = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        self.save(&f.tokens)?;
+        let n = f.tokens.len();
+        g.0 = f.tokens;
+        g.1.clear();
+        Ok(n)
+    }
+
     /// The token's name if `token` is a valid one (and notes the use).
     #[must_use]
     pub fn check(&self, token: &str, now: u64) -> Option<String> {

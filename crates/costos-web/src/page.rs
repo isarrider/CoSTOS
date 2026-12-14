@@ -362,6 +362,7 @@ pub fn settings(who: Who<'_>, doc: &DocStatus, msg: Option<(bool, &str)>) -> Mar
                     li { a href="/settings/installation" { "Installation" } span class="hint" { " web address, history, metrics, PWM frequency" } }
                     li { a href="/settings/integrations" { "Integrations" } span class="hint" { " alarm mails" } }
                     li { a href="/settings/tokens" { "API tokens" } span class="hint" { " for Home Assistant and scripts" } }
+                    li { a href="/settings/backup" { "Backup" } span class="hint" { " download, or restore on a new device" } }
                     li { a href="/settings/users" { "Users" } span class="hint" { " who may change settings, passwords" } }
                 }
             }
@@ -1394,6 +1395,67 @@ pub fn tokens(
                     (csrf_field(who))
                     label { "What it is for" input name="name" placeholder="Home Assistant" autocomplete="off" required maxlength="60"; }
                     button type="submit" { "Make a token" }
+                }
+            }
+        },
+    )
+}
+
+/// Settings → Backup: download a backup file, restore one
+/// ([`crate::backup`]). `restored`: what a restore did, line by line.
+#[must_use]
+pub fn backup(who: Who<'_>, restored: &[(bool, String)], msg: Option<(bool, &str)>) -> Markup {
+    let check = |name: &str, text: &str| {
+        html! { label class="check" { input type="checkbox" name=(name) checked; " " (text) } }
+    };
+    frame(
+        "settings · backup",
+        Page::Settings,
+        Some(who),
+        &html! {
+            p class="crumbs" { a href="/settings" { "Settings" } " › Backup" }
+            (message(msg))
+            @if !restored.is_empty() {
+                section class="card form" {
+                    h2 { "Restored" }
+                    ul class="sections" {
+                        @for (ok, line) in restored {
+                            li { @if *ok { "✓ " } @else { strong { "✗ " } } (line) }
+                        }
+                    }
+                }
+            }
+            section class="card form" {
+                h2 { "Download a backup" }
+                p class="hint" {
+                    "One file with the settings in use, the users and API tokens (as hashes, never "
+                    "passwords) and the counters (heat, pump hours, starts). For a new SD card or a new "
+                    "device. Not in it: earlier revisions, the history, the events."
+                }
+                form method="get" action="/settings/backup/download" {
+                    label class="check" {
+                        input type="checkbox" name="secrets";
+                        " Include the metrics token and the mail password (in clear: keep such a file like a password)"
+                    }
+                    button type="submit" { "Download" }
+                }
+            }
+            section class="card form" {
+                h2 { "Restore" }
+                p class="hint" {
+                    "The settings go into the draft: review and apply them as usual. The rest takes "
+                    "effect at once: restoring the users logs everyone out (log in again with the old "
+                    "passwords); the counters are taken by CoSTOS within a second."
+                }
+                form method="post" action="/settings/backup/restore" enctype="multipart/form-data" {
+                    (csrf_field(who))
+                    label { "Backup file" input type="file" name="file" accept=".json,application/json" required; }
+                    (check("settings", "Settings (into the draft)"))
+                    (check("users", "Users (replaces them)"))
+                    (check("tokens", "API tokens (replaces them)"))
+                    (check("secrets", "Metrics token and mail password, if the file has them"))
+                    (check("counters", "Counters"))
+                    button type="submit" { "Restore" }
                 }
             }
         },

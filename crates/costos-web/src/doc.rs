@@ -252,6 +252,16 @@ fn write_request(dir: &Path, name: &str, text: &str) -> Result<(), String> {
 /// A revision in the list: read, or its number and why it couldn't be.
 pub type Listed = Result<Revision, (u64, String)>;
 
+/// For `costosd`: takes the counters of a restored backup if they wait
+/// ([`crate::backup::COUNTERS_REQUEST`]), removing the file.
+#[must_use]
+pub fn take_counters(state_dir: &Path) -> Option<Result<crate::backup::Counters, String>> {
+    let path = state_dir.join(crate::backup::COUNTERS_REQUEST);
+    let text = std::fs::read_to_string(&path).ok()?;
+    std::fs::remove_file(&path).ok()?;
+    Some(serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display())))
+}
+
 /// For `costosd`: takes an acknowledgement request if one waits, and
 /// returns who made it (removing the file, so it acts once).
 #[must_use]
@@ -273,6 +283,11 @@ impl Doc {
     /// Asks `costosd` to acknowledge the alarms, as `user`.
     pub fn request_acknowledge(&self, user: &str) -> Result<(), String> {
         write_request(&self.state_dir, ACKNOWLEDGE_FILE, user)
+    }
+
+    /// Hands counters from a backup to `costosd` ([`crate::backup`]).
+    pub fn request_counters(&self, json: &str) -> Result<(), String> {
+        write_request(&self.state_dir, crate::backup::COUNTERS_REQUEST, json)
     }
 
     /// Tells `costosd` the clock is right (set by hand), as `user`.

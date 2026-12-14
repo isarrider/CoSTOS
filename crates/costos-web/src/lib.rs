@@ -32,6 +32,7 @@
 //! | `GET/POST /settings/clock` | The device's time beside the browser's; confirming a clock set by hand (`clock-set`, W3) |
 //! | `GET /settings/revisions`, `GET …/{n}`, `POST /settings/restore` | Every revision, what each changed, restoring one into the draft (W3) |
 //! | `/settings/users…` | Users and passwords |
+//! | `GET /settings/backup`, `GET …/download`, `POST …/restore` | Backup and restore ([`backup`]): settings, users, API tokens, counters, the secrets when asked for |
 //! | `GET/POST /settings/tokens`, `POST …/revoke` | API tokens: make (shown once), list, revoke ([`tokens`]) |
 //!
 //! The settings pages never change the settings in use directly: they
@@ -49,6 +50,7 @@
 //! history (`installation.history_days`), which the web side reads under a lock.
 
 pub mod auth;
+pub mod backup;
 pub mod diagram;
 pub mod doc;
 pub mod events;
@@ -402,6 +404,9 @@ pub fn router(state: AppState) -> Router {
         .route("/settings/integrations/test", post(mail_test_post))
         .route("/settings/tokens", get(tokens_page).post(tokens_add))
         .route("/settings/tokens/revoke", post(tokens_revoke))
+        .route("/settings/backup", get(backup_page))
+        .route("/settings/backup/download", get(backup_download))
+        .route("/settings/backup/restore", post(backup_restore))
         .route("/api/settings", get(api_settings))
         .route("/api/alarms/acknowledge", post(api_acknowledge))
         .route("/settings/alarms", get(alarms_page).post(alarms_post))
@@ -1345,6 +1350,232 @@ async fn tokens_revoke(
         }
         Err(e) => tokens_view(&tokens, &s, None, Some((false, &e))),
     }
+}
+
+async fn backup_page(State(auth): State<Arc<Auth>>, headers: HeaderMap) -> Response {
+    match current(&auth, &headers) {
+        Some((_, s)) => {
+            let who = page::Who {
+                user: &s.user,
+                csrf: &s.csrf,
+            };
+            Html(page::backup(who, &[], None).into_string()).into_response()
+        }
+        None => to_login("/settings/backup"),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct BackupQuery {
+    #[serde(default)]
+    secrets: Option<String>,
+}
+
+/// The backup file. A GET behind the login (it holds password hashes,
+/// and with the box ticked the secrets); downloading is logged.
+async fn backup_download(
+    State(auth): State<Arc<Auth>>,
+    State(doc): State<Arc<doc::Doc>>,
+    State(events): State<SharedEvents>,
+    headers: HeaderMap,
+    Query(q): Query<BackupQuery>,
+) -> Response {
+    let Some((_, s)) = current(&auth, &headers) else {
+        return to_login("/settings/backup");
+    };
+    let secrets = q.secrets.is_some();
+    let user = s.user.clone();
+    let now = u64::try_from(now_ms() / 1000).unwrap_or(0);
+    let r = blocking(move || -> Result<backup::Backup, String> {
+        let rev = doc.active()?;
+        backup::make(
+            doc.state_dir(),
+            rev.revision,
+            rev.settings,
+            secrets,
+            &user,
+            now,
+        )
+    })
+    .await;
+    match r {
+        Some(Ok(b)) => {
+            let what = if secrets { " with the secrets" } else { "" };
+            eprintln!("web: {} downloaded a backup{what}", s.user);
+            user_event(&events, format!("{} downloaded a backup{what}", s.user));
+            let day = doc::utc_text(now).get(..10).unwrap_or("").to_owned();
+            let body = serde_json::to_string_pretty(&b).unwrap_or_default();
+            (
+                [
+                    (header::CONTENT_TYPE, "application/json".to_owned()),
+                    (
+                        header::CONTENT_DISPOSITION,
+                        format!("attachment; filename=\"costos-backup-{day}.json\""),
+                    ),
+                    (header::CACHE_CONTROL, "no-store".to_owned()),
+                ],
+                body,
+            )
+                .into_response()
+        }
+        Some(Err(e)) => (StatusCode::SERVICE_UNAVAILABLE, e).into_response(),
+        None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// A restore: the uploaded file and the boxes ticked, then each part in
+/// turn (module docs of [`backup`]), each with its own line of result.
+async fn backup_restore(
+    State(auth): State<Arc<Auth>>,
+    State(doc): State<Arc<doc::Doc>>,
+    State(tokens): State<Arc<tokens::Tokens>>,
+    State(events): State<SharedEvents>,
+    headers: HeaderMap,
+    mut form: axum::extract::Multipart,
+) -> Response {
+    let (mut csrf, mut file, mut ticked) = (String::new(), Vec::new(), Vec::new());
+    while let Ok(Some(field)) = form.next_field().await {
+        let name = field.name().unwrap_or("").to_owned();
+        let Ok(bytes) = field.bytes().await else {
+            return (StatusCode::BAD_REQUEST, "upload interrupted").into_response();
+        };
+        match name.as_str() {
+            "csrf" => csrf = String::from_utf8_lossy(&bytes).into_owned(),
+            "file" => file = bytes.to_vec(),
+            other => ticked.push(other.to_owned()),
+        }
+    }
+    let s = match check_post(&auth, &headers, &csrf) {
+        Ok((_, s)) => s,
+        Err(r) => return r,
+    };
+    let on = |k: &str| ticked.iter().any(|t| t == k);
+    let b = match backup::parse(&file) {
+        Ok(b) => b,
+        Err(e) => {
+            let who = page::Who {
+                user: &s.user,
+                csrf: &s.csrf,
+            };
+            return Html(
+                page::backup(who, &[], Some((false, &format!("Not restored: {e}")))).into_string(),
+            )
+            .into_response();
+        }
+    };
+    let mut lines: Vec<(bool, String)> = Vec::new();
+    let made = doc::utc_text(b.made_at);
+    if on("settings") {
+        let (d, user, settings) = (Arc::clone(&doc), s.user.clone(), b.settings.clone());
+        let note = format!(
+            "restore from the backup of {made} UTC (revision {})",
+            b.revision
+        );
+        let r = blocking(move || {
+            let (_, base) = d.editing()?;
+            d.save_draft_noted(&settings, base, &user, &note)
+        })
+        .await;
+        lines.push(match r {
+            Some(Ok(())) => (
+                true,
+                "Settings: in the draft; review and apply them (Settings → the draft)".into(),
+            ),
+            Some(Err(e)) => (false, format!("Settings: {e}")),
+            None => (false, "Settings: failed".into()),
+        });
+    }
+    if on("tokens") {
+        if let Some(t) = &b.tokens {
+            lines.push(match tokens.replace(t) {
+                Ok(n) => (true, format!("API tokens: {n} restored")),
+                Err(e) => (false, format!("API tokens: {e}")),
+            });
+        }
+    }
+    if on("secrets") {
+        if let Some(sec) = &b.secrets {
+            let dir = doc.state_dir();
+            for (name, file_name, value) in [
+                (
+                    "Metrics token",
+                    costos_config::installation::TOKEN_FILE,
+                    &sec.metrics_token,
+                ),
+                (
+                    "Mail password",
+                    costos_config::mail::PASSWORD_FILE,
+                    &sec.mail_password,
+                ),
+            ] {
+                if let Some(v) = value {
+                    lines.push(
+                        match costos_config::installation::write_secret(dir, file_name, Some(v)) {
+                            Ok(()) => (true, format!("{name}: restored")),
+                            Err(e) => (false, format!("{name}: {e}")),
+                        },
+                    );
+                }
+            }
+        }
+    }
+    if on("counters") && (b.counters.normal.is_some() || b.counters.shadow.is_some()) {
+        let text = serde_json::to_string(&b.counters).unwrap_or_default();
+        let d = Arc::clone(&doc);
+        let r = blocking(move || d.request_counters(&text)).await;
+        lines.push(match r {
+            Some(Ok(())) => (
+                true,
+                "Counters: handed to CoSTOS, taken within a second".into(),
+            ),
+            Some(Err(e)) => (false, format!("Counters: {e}")),
+            None => (false, "Counters: failed".into()),
+        });
+    }
+    // The users last: replacing them ends this session too.
+    let mut users_replaced = false;
+    if on("users") {
+        if let Some(u) = &b.users {
+            lines.push(match auth.replace_users(u) {
+                Ok(n) => {
+                    users_replaced = true;
+                    (
+                        true,
+                        format!(
+                            "Users: {n} restored; everyone logs in again with the old passwords"
+                        ),
+                    )
+                }
+                Err(e) => (false, format!("Users: {e}")),
+            });
+        }
+    }
+    let done: Vec<&str> = lines.iter().filter(|l| l.0).map(|l| l.1.as_str()).collect();
+    eprintln!(
+        "web: {} restored a backup of {made}: {}",
+        s.user,
+        done.join("; ")
+    );
+    user_event(
+        &events,
+        format!(
+            "{} restored the backup of {made} UTC ({} part(s))",
+            s.user,
+            done.len()
+        ),
+    );
+    if lines.is_empty() {
+        lines.push((
+            false,
+            "Nothing restored: none of the ticked parts is in the file".into(),
+        ));
+    }
+    let who = page::Who {
+        user: &s.user,
+        csrf: &s.csrf,
+    };
+    let msg = users_replaced.then_some((true, "The users were replaced: log in again."));
+    Html(page::backup(who, &lines, msg).into_string()).into_response()
 }
 
 /// The latest snapshot, if a control second has come.
@@ -2481,6 +2712,106 @@ mod tests {
         // The page now shows the draft, and the reference beside it.
         let r = send(app.clone(), "GET", "/settings/system", Some(&cookie), None).await;
         assert!(r.3.contains(r#"value="48""#) && r.3.contains("reference: 24"));
+    }
+
+    /// Backup and restore: the download holds the settings, users,
+    /// tokens and counters, the secrets only when asked; a restore puts
+    /// the settings into the draft, replaces users and tokens (ending the
+    /// session), writes the secrets and leaves the counters for costosd.
+    #[tokio::test]
+    async fn backup_download_and_restore() {
+        let (_tx, rx) = watch::channel::<Latest>(None);
+        let st = state(rx, 5);
+        let app = router(st.clone());
+        let (cookie, csrf) = logged_in(&st, &app).await;
+        let dir = st.doc.state_dir().to_path_buf();
+        // The test state keeps users and tokens in memory; files as a
+        // real installation has them.
+        std::fs::write(
+            dir.join(auth::USERS_FILE),
+            r#"{"users":[{"name":"old","hash":"$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHQ$aGFzaGhhc2hoYXNoaGFzaGhhc2hoYXNoaGFzaGhh","created":1}]}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join(tokens::FILE), r#"{"tokens":[]}"#).unwrap();
+        std::fs::write(dir.join(backup::COUNTERS), r#"{"heat_wh":5}"#).unwrap();
+        st.doc.set_mail_password(Some("pw-123")).unwrap();
+
+        assert_eq!(
+            send(app.clone(), "GET", "/settings/backup/download", None, None)
+                .await
+                .1,
+            "/login?next=/settings/backup",
+            "behind the login"
+        );
+        let r = send(
+            app.clone(),
+            "GET",
+            "/settings/backup/download",
+            Some(&cookie),
+            None,
+        )
+        .await;
+        assert_eq!(r.0, StatusCode::OK);
+        let plain: backup::Backup = serde_json::from_str(&r.3).unwrap();
+        assert!(plain.secrets.is_none() && !r.3.contains("pw-123"));
+        let r = send(
+            app.clone(),
+            "GET",
+            "/settings/backup/download?secrets=on",
+            Some(&cookie),
+            None,
+        )
+        .await;
+        assert!(r.3.contains("pw-123"));
+        let mut b: backup::Backup = serde_json::from_str(&r.3).unwrap();
+        b.settings.delta_t.on_k = 6.0;
+        std::fs::remove_file(dir.join(costos_config::mail::PASSWORD_FILE)).unwrap();
+
+        // The upload, as a browser sends it.
+        let boundary = "XyZ";
+        let mut body = String::new();
+        for (k, v) in [
+            ("csrf", csrf.as_str()),
+            ("settings", "on"),
+            ("tokens", "on"),
+            ("secrets", "on"),
+            ("counters", "on"),
+            ("users", "on"),
+        ] {
+            body.push_str(&format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n"
+            ));
+        }
+        body.push_str(&format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"b.json\"\r\nContent-Type: application/json\r\n\r\n{}\r\n--{boundary}--\r\n",
+            serde_json::to_string(&b).unwrap()
+        ));
+        let req = Request::builder()
+            .method("POST")
+            .uri("/settings/backup/restore")
+            .header(header::COOKIE, format!("{COOKIE}={cookie}"))
+            .header(
+                header::CONTENT_TYPE,
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .body(Body::from(body))
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let text = String::from_utf8_lossy(&resp.into_body().collect().await.unwrap().to_bytes())
+            .into_owned();
+        assert!(text.contains("Settings: in the draft"), "{text}");
+        assert!(
+            text.contains("Users: 1 restored") && text.contains("log in again"),
+            "{text}"
+        );
+        let d = st.doc.draft().unwrap();
+        assert!((d.settings.delta_t.on_k - 6.0).abs() < 1e-6);
+        assert!(d.note.contains("restore from the backup"));
+        assert_eq!(st.doc.mail_password().as_deref(), Some("pw-123"));
+        assert!(dir.join(backup::COUNTERS_REQUEST).exists());
+        assert_eq!(st.auth.user_names(), vec!["old".to_owned()]);
+        assert!(st.auth.session(&cookie).is_none(), "everyone logs in again");
     }
 
     /// API tokens: made on the page (shown once), accepted by the two
