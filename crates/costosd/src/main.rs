@@ -65,6 +65,7 @@ mod guard;
 mod hat;
 mod host;
 mod install;
+mod mailer;
 mod metrics;
 mod notify;
 mod persist;
@@ -388,6 +389,10 @@ enum Ended {
 /// `--restart unless-stopped` and systemd's `Restart=always`; the code
 /// tells it apart from a crash (1) and the stall guard (70) in the logs.
 const RESTART_EXIT: u8 = 75;
+
+/// In the state directory while costosd runs; still there at a start means
+/// the last run ended without a clean stop.
+const RUNNING_FILE: &str = "running";
 
 fn run(o: &Options) -> Result<Ended, String> {
     std::fs::create_dir_all(&o.state_dir).map_err(|e| format!("{}: {e}", o.state_dir.display()))?;
@@ -730,6 +735,29 @@ fn run(o: &Options) -> Result<Ended, String> {
     } else {
         sim_start_ms
     };
+    // Alarm mails (mailer.rs, ARCHITECTURE 6.7): a thread of their own
+    // that takes the events as they are logged. Started before the first
+    // event, so an unclean stop is mailed too.
+    let mailer = web.as_ref().map(|w| {
+        mailer::Mailer::start(
+            active.settings.mail.clone(),
+            w.subscribe(),
+            w.latest(),
+            o.state_dir.clone(),
+            zone(),
+        )
+    });
+    // An unclean stop (power cut, crash, kill -9, the stall guard): the
+    // marker of the last run is still there. Created now, removed at the
+    // end of a clean stop.
+    let running_marker = o.state_dir.join(RUNNING_FILE);
+    let unclean = running_marker.exists();
+    if let Err(e) = std::fs::write(&running_marker, b"") {
+        log_warn!("{}: {e}", running_marker.display());
+    }
+    if unclean {
+        log_warn!("the last run didn't stop cleanly (power cut, crash, kill or the stall guard)");
+    }
     {
         use costos_web::events::{Kind, Level};
         let t = t_start;
@@ -747,6 +775,16 @@ fn run(o: &Options) -> Result<Ended, String> {
             Level::Info,
             format!("CoSTOS started: {what}, {}", active.label),
         );
+        if unclean {
+            event(
+                web.as_ref(),
+                t,
+                Kind::System,
+                Level::Warning,
+                "CoSTOS started after an unclean stop (power cut, crash, kill or the stall guard): \
+                 the counters may have lost up to 10 minutes",
+            );
+        }
         if latched.any() {
             event(
                 web.as_ref(),
@@ -822,6 +860,11 @@ fn run(o: &Options) -> Result<Ended, String> {
                         what.join(", ")
                     ),
                 );
+            }
+            if let Some(m) = &mailer
+                && new.settings.mail != active.settings.mail
+            {
+                m.configure(new.settings.mail.clone());
             }
             active = new;
         }
@@ -1186,6 +1229,13 @@ fn run(o: &Options) -> Result<Ended, String> {
         c.pump_seconds / 3600,
         backend.status()
     );
+    if let Some(m) = mailer {
+        m.stop();
+    }
+    // A clean stop: the next start won't report an unclean one.
+    if let Err(e) = std::fs::remove_file(&running_marker) {
+        log_warn!("{}: {e}", running_marker.display());
+    }
     if restart_requested {
         eprintln!("restart: exiting with {RESTART_EXIT}; the restart policy starts costosd again");
         return Ok(Ended::Restart);
@@ -1318,6 +1368,14 @@ mod tests {
             "{log}"
         );
         assert_eq!(log.matches("\"CoSTOS stopped\"").count(), 2, "{log}");
+        // A clean stop removes the marker; one left behind (a power cut)
+        // is reported at the next start.
+        assert!(!dir.join(RUNNING_FILE).exists());
+        assert!(!log.contains("unclean"));
+        std::fs::write(dir.join(RUNNING_FILE), b"").unwrap();
+        run(&o).unwrap();
+        let log = std::fs::read_to_string(dir.join(costos_web::events::FILE)).unwrap();
+        assert!(log.contains("after an unclean stop"), "{log}");
     }
 
     /// A revision that changes what is read only at the start makes the
