@@ -1600,14 +1600,82 @@ of pumping on eight mornings in five months. The replay tests in
 `costos-replay` keep every day at 99 % or more, so a change to the ΔT
 control that breaks this has to explain why.
 
-### 8.2 Yield simulation (first pass)
+### 8.2 Yield simulation (first pass, recalibrated in SW10)
 
-> **Status:** the charts and tables in this section were made with the
-> first flow estimate, which turned out to be about twice the real flow,
-> and without three effects the recording shows (8.4). The defaults chosen
-> here stay until the model is recalibrated and rerun (10.2, SW10); 8.4
-> shows the rankings may move towards a lower ΔTset and a higher minimum
-> speed, by a few kWh of electricity a year.
+> **Status (14 Dec 2026):** the **charts** in this section are redrawn on
+> the calibrated model of SW10 (next subsection). The **tables and
+> numbers in the text further down** are the first pass, made with the
+> first flow estimate (about twice the real flow) and without the three
+> effects of 8.4; they are kept for the record, and where they disagree
+> with the charts, the charts and the SW10 subsection count.
+
+#### SW10: the calibrated model
+
+`tools/sim/yield_sim.py` now runs with the same calibration as
+`costos-sim` (8.4): the collector gives **90 % of the data sheet**, the
+water around the lower coil is **7 K colder than at S2**, the collector
+manifold holds **40 kJ/K**, and the calibrated flow table. The control
+sees the collector the way CoSTOS does, with the reference settings' +8 K
+S1 offset, i.e. the real temperature; for the check against the BX it
+sees the 8 K low reading instead. Every run includes the incidence angle
+(PVGIS beam/diffuse split) and the trees 30° to the south.
+
+**Against the recording** (`… check`, BX view, July–November): the model
+gives **620–673 kWh and 722–748 pump hours** (trees 30–20°), the recording
+**836 kWh** by the flow table (the store balance agrees within about 6 %)
+and **776 h**. The model runs on the mean weather of 2020–2023, and 2026
+was far sunnier: in Bavaria July to October had **121–141 % of the
+1991–2020 sunshine** (July 131 %, August 121 %, September 141 %, October
+120 %, November 99 %;
+[DWD figures via wetterkontor](https://www.wetterkontor.de/wetter-rueckblick/gebietsmittel/monatswerte/bayern)).
+Scaled by those ratios the model's months add up to about 820 kWh, close
+to the recording; single months differ more (July is low in the model,
+because its store is reset to the hot 68 °C of the recorded July
+mornings). Pump hours and the mean speed (30–32 % against 27–32 %) fit.
+So the calibration holds for the totals; a month-by-month check needs
+2026's own irradiance, which PVGIS doesn't have yet.
+
+**The year** (mean weather, ΔTset 10 K, 30 % minimum): **1723 kWh** into
+the store, 2035 pump hours, 22 kWh of pump electricity, mean speed 40 %.
+Lower than the first pass's 1900 kWh, mostly through the 90 % collector;
+the colder coil surroundings work the other way (with the coil seeing
+S2's temperature: 1508 kWh).
+
+**The sweeps** (`… sw10`, net = extra heat at heat-pump COP 3.5 minus
+extra pump electricity, in kWh of electricity a year, against 10 K /
+30 %):
+
+| ΔTset ↓ / minimum speed → | 30 % | 40 % | 50 % | 60 % |
+|---|---|---|---|---|
+| 4 K | +5.3 | +6.8 | +5.8 | +2.4 |
+| 6 K | +4.9 | **+7.6** | +7.1 | +3.6 |
+| 8 K | +3.2 | +7.2 | **+7.5** | +4.0 |
+| **10 K (default, BX)** | **0** | +5.7 | +6.8 | +3.4 |
+| 12 K | −4.2 | +3.3 | +5.5 | +2.3 |
+| 14 K | −8.6 | +1.0 | +4.4 | +1.5 |
+
+![ΔTset × minimum speed](img/sim-grid.svg)
+
+*The calibrated model moves the optimum the way 8.4 expected: a lower
+ΔTset and a higher minimum speed. The optimum is flat: everything from
+6 to 10 K at 40–50 % is within 2 kWh of electricity of the best.*
+
+| Finding | Numbers | Rating |
+|---|---|---|
+| Minimum speed matters more than ΔTset | 40 % instead of 30 % gains +5.7 at 10 K; ΔTset 8 instead of 10 K +3.2 at 30 % | 🟢 |
+| Best region | 6–8 K at 40–50 %: +7.1 … +7.6 kWh el a year, about **€2–3** | 🟢 small |
+| 20 % minimum | −33 kWh el against 30 % | 🔴 confirms the change of 16 Sep 2026 |
+| ΔTon / ΔToff | 3 / 1 K +3.2, 4 / 1.5 K +1.8, 6 / 3 K −4.4, 8 / 4 K −10.0 (more pump hours with lower values; starts not modelled) | 🟡 keep 5 / 2 K |
+| How much rests on the coil's surroundings | 10 K → 6 K at 30 %: −4.4 with the coil at S2's temperature, +4.9 at 7 K below, +8.6 at 11 K below; 50 % minimum +0.6 / +6.8 / +12.7 | 🟡 the 7 K is from the recording (S2 − S5), the direction is solid |
+| The flow estimate | With 40 % less or 50 % more flow a lower ΔTset still wins (4–8 K: +1.5 … +8.5) | 🟢 |
+
+**What follows.** The defaults stay **10 K / 30 % / 5 K / 2 K for now**:
+they are the BX's, so shadow mode compares like with like, and the gain
+is a few euros a year. **After the changeover**, 8 K at 40 % (+7.2) is the
+recommended setting for the reference installation, on Settings → System;
+the generic defaults for other installations stay at the RESOL values.
+
+#### First pass (SW7)
 
 **Question.** Which ΔTset (the collector-minus-store-bottom difference the
 speed control holds) gives the most solar heat, especially in spring and
@@ -1743,12 +1811,13 @@ their yield:
 
 ![Heat into store per month, without and with the trees](img/sim-monthly.svg)
 
-*Per month at ΔTset 10 K, with the incidence angle effect: without shading
-(light) and with trees 30° high to the south (dark). March and April come
-out about as high as summer: the store is cool then (guessed 30–40 °C in
-the morning) and the sun already stands above the trees, while from July
-the store is already hot (60–68 °C). The spring figures rest on guessed
-store temperatures; the recording starts in July.*
+*Per month at ΔTset 10 K, calibrated model (SW10), with the incidence
+angle effect: without shading (light) and with trees 30° high to the
+south (dark). March to June come out as high as or higher than July: the
+store is cool then (guessed 30–50 °C in the morning) and the sun already
+stands above the trees, while in July the store is already hot (68 °C).
+The spring figures rest on guessed store temperatures; the recording
+starts in July.*
 
 **The recommendations hold with the trees**: at ΔTset 6 / 8 / 10 / 12 K the
 heat is 1934 / 1912 / 1887 / 1866 kWh and the pump electricity 38.1 / 26.8 /
@@ -1771,10 +1840,12 @@ angle effect):**
 
 ![ΔTset sweep: heat, pump electricity and net](img/sim-dtset.svg)
 
-*Left: heat into the store falls steadily with ΔTset. Middle: the pump's
-electricity falls much faster, until the pump sits at its 30 % minimum
-from about 12 K. Right: the two combined, with the heat valued at what the
-heat pump would need for it (COP 3.5); 10 K is the reference, so it is 0.*
+*Calibrated model (SW10), 30 % minimum. Left: heat into the store falls
+steadily with ΔTset. Middle: the pump's electricity falls faster. Right:
+the two combined, with the heat valued at what the heat pump would need
+for it (COP 3.5); 10 K is the reference, so it is 0. With the colder coil
+surroundings a lower ΔTset now pays (the first pass, in the table above,
+had 8–10 K equal).*
 
 - **Lower ΔTset brings slightly more heat** (4 K instead of 10 K: +3.7 %),
   but the pump electricity eats it and more. Heat-pipe tubes barely lose
@@ -1786,9 +1857,9 @@ heat pump would need for it (COP 3.5); 10 K is the reference, so it is 0.*
 ![Net result for three flow estimates](img/sim-flow-sensitivity.svg)
 
 *The flow estimate is the least certain input (±30 %), so the sweep is
-repeated with 40 % less and 50 % more flow. The best ΔTset stays at 8–10 K
-in all three; with more flow the pump reaches its minimum earlier and
-everything above 10 K is the same.*
+repeated with 40 % less and 50 % more flow (calibrated model, SW10). In
+all three a lower ΔTset gains a little; how much depends on the flow
+(+2.4 to +8.5 at 4 K).*
 
 - **Spring and autumn don't behave differently**: the relative gain from a
   low ΔTset is about the same every month. The guess that the shoulder
@@ -1807,11 +1878,11 @@ everything above 10 K is the same.*
 
 ![Yield by variant at ΔTset 10 K](img/sim-variants.svg)
 
-*Every variant against the base case at ΔTset 10 K: the trees cost about
-10 % (incidence angle included) and a shorter pipe would gain about 15 %,
-far more than any control setting; the incidence angle effect and the flow
-estimate move the total by a few percent; the coil size and ΔTon/ΔToff
-hardly matter.*
+*Every variant against the calibrated base (SW10) at ΔTset 10 K: the
+trees cost about 12 % and a shorter pipe would gain about 14 %, far more
+than any control setting; the water around the coil matters as much (at
+S2's temperature −12.5 %, 11 K below +8.3 %); the flow estimate moves the
+total by a few percent; the coil size and ΔTon/ΔToff hardly matter.*
 
 ![Incidence angle modifiers](img/sim-iam.svg)
 
@@ -1826,10 +1897,12 @@ control, swept at ΔTset 8, 10 and 12 K (`… minspeed`):
 
 ![Minimum pump speed sweep](img/sim-minspeed.svg)
 
-*Heat into the store rises with the minimum speed: at very low flow the
-fluid takes long through 2 × 25 m of pipe and the collector runs hotter.
-The pump electricity rises too, so the net result is flat from 30 to 50 %
-and worse below 30 % and at 60 %.*
+*Calibrated model (SW10), ΔTset 10 K. Heat into the store rises with the
+minimum speed: at very low flow the fluid takes long through 2 × 25 m of
+pipe and the collector runs hotter. The pump electricity rises too, so
+the net result peaks at 40–50 % (+5.7 / +6.8 kWh el against 30 %) and
+falls again at 60 %; 20 % is clearly worse (the calibrated 0.34 l/min).
+The table below is the first pass.*
 
 | Minimum speed | Flow at minimum | Heat into store (10 K) | Pump electricity | Net vs 30 % | Rating |
 |---|---|---|---|---|---|
@@ -1871,7 +1944,11 @@ quickly (a "target temperature" mode); that is a comfort question, not a
 yield question, and not needed while the heat pump covers the heating
 season.
 
-**Reproduce.** `python3 tools/sim/yield_sim.py pvgis.csv` (all cases),
+**Reproduce.** SW10: `python3 tools/sim/yield_sim.py pvgis-components.csv
+check` (against the recording) and `… sw10` (all sweeps on the calibrated
+model, about half a minute); `tools/sim/plots.py pvgis-components.csv`
+redraws the charts (a minute). First pass:
+`python3 tools/sim/yield_sim.py pvgis.csv` (all cases),
 `… onoff` (ΔTon/ΔToff), `… iam` (incidence angle), `… minspeed`
 (minimum pump speed), `… trees` (shading fit), `… dynamic` (dynamic
 ΔTset), and
@@ -1879,7 +1956,9 @@ season.
 command is in the header of `yield_sim.py`. A full run takes about a
 minute.
 
-**Conclusion.** The default ΔTset for CoSTOS's speed control is **10 K**:
+**Conclusion of the first pass** (superseded by SW10 above, which keeps
+the same defaults for shadow mode and recommends 8 K / 40 % after the
+changeover). The default ΔTset for CoSTOS's speed control is **10 K**:
 as good as 8 K for the yield, the RESOL default, and the same as the BX, so
 shadow mode compares like with like. Configurable. ΔTon/ΔToff stay at the
 BX's 5 / 2 K, the minimum pump speed at 30 %. The realistic year for this
@@ -2116,11 +2195,12 @@ that the **rankings can move**:
 | Calibrated flow, coil surroundings = S2 | 10–12 K (8 K −1.4, 12 K 0.0 kWh el) | 40 % (+1.1 kWh el) |
 | Calibrated flow, coil surroundings 11 K colder | **6 K** (+8.7 kWh el), 8 K (+4.8) | **50 %** (+11.1), 40 % (+8.7) |
 | Flow rechecked (Dec 2026, 20 % at 0.34 l/min), coil surroundings = S2 | — | 40 % (+1.6), 30–50 % within 2 kWh el; 15–20 % −11 |
+| **SW10: fully calibrated** (90 % collector, coil 7 K below S2, 40 kJ/K, CoSTOS's corrected S1, incidence angle, trees) | **4–8 K** (+3.2 … +5.3 at 30 %) | **40–50 %** (+5.7 / +6.8); best together 6–8 K at 40–50 % (+7.6) |
 
 The amounts stay small (at most about 10 kWh of electricity a year, a few
-euros), so **the defaults stay** (10 K, 30 %, like the BX) until the yield
-model is recalibrated with the same parameters as `costos-sim` and rerun
-(10.2, SW10). The colder the water around the coil really is, the more a
+euros), so **the defaults stay** (10 K, 30 %, like the BX) for shadow mode; SW10
+(8.2) recommends 8 K at 40 % for the reference installation after the
+changeover. The colder the water around the coil really is, the more a
 lower ΔTset and a higher minimum speed pay off.
 
 ---
@@ -2346,7 +2426,7 @@ the two don't collide (older commit messages still use the old names).
 | SW7 | Best ΔTset for the yield | **Done** (8.2): ΔTset default **10 K**, minimum speed **30 %**, ΔTon/ΔToff 5 / 2 K; the coil is no bottleneck; incidence angle +3.8 %; trees about 30° high to the south fitted to the recorded hours, realistic year about **1900 kWh**. Open: the rest of the November gap (frost, fog, collector start), spring check next year | spring data | small | 🟢 |
 | SW8 | ~~"Flow/return swapped" check~~ | **Done** (2026-12-14): `costos-core::monitor`, 10 min of running, S1 − S2 ≥ 5 K, S4 ≥ 1 K below S5 for 5 min; never on the 147 recorded days, on the first sunny day with the sensors exchanged; a simulation scenario (8.3). The no-circulation check is now independent of which of S4/S5 is which (6.2) | — | — | 🟢 |
 | SW9 | ~~Recalibrate the flow table~~ | **Done** (8.4): 0.45 × the first table, from the store balance on 67 summer days; heat counter, `costos-sim` and the yield model use it | — | — | 🟢 |
-| SW10 | Recalibrate the yield model and rerun 8.2 | Give `tools/sim/yield_sim.py` the same calibration as `costos-sim` (collector sensor 8 K low, coil surroundings 7 K colder than S2, 90 % of the data sheet), check it against the recording's monthly store balance, rerun the ΔTset, minimum-speed and other sweeps and redraw the charts. The rankings may move towards a lower ΔTset and a higher minimum speed (8.4) | — | 1 session | 🟡 |
+| SW10 | ~~Recalibrate the yield model and rerun 8.2~~ | **Done** (2026-12-14): `yield_sim.py` with `costos-sim`'s calibration (`check`, `sw10`), checked against July–November 2026 (totals fit once 2026's 21–41 % extra sunshine is taken into account), all sweeps rerun, charts redrawn (8.2). The optimum moved as expected but stays flat: 6–8 K at 40–50 % gains about 7 kWh of electricity a year. Defaults unchanged for shadow mode; 8 K / 40 % recommended after the changeover | — | — | 🟢 |
 | D1 | ~~`AGENTS.md` / `GEMINI.md`~~ | **Done**: both point AI tools to CONTRIBUTING.md | — | — | 🟢 |
 | W1 | ~~Users and login~~ | **Done** (2026-12-08): 7.5 "Implemented" | — | — | 🟢 |
 | W2 | ~~Installation settings in the web interface~~ | **Done** (2026-12-13): the settings' `installation` section (web address, history days, metrics with the token in a secrets file, PWM frequency, the 1-Wire probes keyed by ROM ID with their offsets; `costos-config/src/installation.rs`), `costosd` running on it and restarting itself (exit 75) for a change it can only read at a start, the pages Installation (with the PWM note and guide), Sensors (found probes, values, clone chips, the Petrich box, assign, forget, add by ROM ID, S1's offset) and Review (6.3, 7, 7.3), the 1-Wire reader's scan and clone checks, the light / dark / auto switch on every page, `costos-bringup health` at the settings' web address. Tested over HTTP and end to end with the simulator and the simulated HAT. Not built from W2's list: the mockup's draft bar (the settings home says when a draft waits) | — | — | 🟢 |
