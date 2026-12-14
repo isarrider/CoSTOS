@@ -1568,22 +1568,37 @@ Results with the BX settings (ΔT_on 5 K, ΔT_off 2 K, collector minimum
 | **Total** | **99.92 %** | **33.2 h / 33.3 h** | **13 / 11** | |
 
 Without the flow/return switch-off, 2026-07-09 drops to 96.9 % and CoSTOS
-stops about 40 minutes before the BX. The 08-17 case is the only open
-detail: the BX sometimes stops on the collector difference alone while the
-loop is still more than 2.4 K warm. Over all 147 days that happened 14
-times, in two groups:
+stops about 40 minutes before the BX. The 08-17 case was the open
+detail: the BX sometimes stops on the collector difference alone while
+the loop is still warm. **Examined in SW3** (14 Dec 2026,
+[`tools/vbus/sw3_early_stops.py`](../tools/vbus/sw3_early_stops.py) on
+all 147 days): of the BX's 227 stops, 10 happen with S4 − S5 above
+2.4 K and the pump staying off, and a further 14 "stops" turned out to be
+pauses.
 
-| Group | Cases | Pattern | Hypothesis (not yet tested) |
+| Group | Cases | What the data shows | Verdict |
 |---|---|---|---|
-| Short runs | 7, all 4–9 min long, mostly late morning | Stopped as soon as S1 − S2 reached 2 K, S4 − S5 at 2.6–4.4 K | The BX uses flow/return only after the pump has run for some minutes (while the loop fills, S4 − S5 isn't meaningful yet) |
-| Fixed time of day | 4, at 14:57–14:58 (10-11, 10-13, 11-04, 11-16) | Long runs ended exactly at the time the blocking protection used to run, that is 12:00 on the BX clock | A daily event at 12:00 BX time re-evaluates the pump on S1 − S2 alone |
+| Daily pause | 14 (23 Sep – 21 Nov), at 14:58:36 drifting to 14:58:01 | While the pump runs, the relay goes off for 4–6 s and on again, whatever ΔT is (S1 − S2 from −4.6 to +10.5 K). Never before 23 Sep; on days the pump was off then, nothing happens. 12:00 on the BX clock, which runs about 2 h 58 min behind and loses about 0.6 s a day | 🟢 a BX quirk since the blocking protection was switched off on 16 Sep, not a stop: the run goes on. The "four runs ending at 14:57" were these pauses. CoSTOS doesn't copy it; in shadow mode it shows as one 5 s difference a day |
+| Evening at the threshold | 2 (07-16, 08-23), after 8 h runs | S4 − S5 at 2.4 / 2.5 K: the same rule with the BX's own unrounded values | 🟢 not a different rule |
+| Late-morning short runs | 8 (08-02 … 10-22), 4–9 min into the run, mostly 11:14–11:44 | S1 − S2 at 2.1 K, S4 − S5 2.5–4.4 K, the flow already at or below the store bottom (S4 − S2 −1.8 … +1.1 K) | 🟡 no rule found, see below |
 
-The steepness of the collector's fall (a "the sun is going" guess) doesn't
-separate these stops from the others: on 08-17 it was −0.38 K/min over 5
-min, the median of all stops. Either way the difference costs at most a
-few minutes of pumping. The replay tests in `costos-replay` keep
-every day at 99 % or more, so a change to the ΔT control that breaks this
-has to explain why.
+The tested rules, replayed on all days (CoSTOS today: 99.89 %, 32
+differences over a minute, 788.8 h pumping against the BX's 788.2 h):
+
+| Rule | Agreement | BX early stops reproduced | Wrong early stops | Rating |
+|---|---|---|---|---|
+| CoSTOS today (off at S1 − S2 ≤ 2.1 K and S4 − S5 ≤ 2.1 K) | 99.89 % | 4 of 10 | 0 | 🟢 kept |
+| H1: flow/return only after 6 / 10 min of running | 99.53 / 98.81 % | 7 / 8 | 49 / 107 | 🔴 the BX keeps running in hundreds of early-run moments like these |
+| H4: in the first 5 min flow/return only while S4 − S2 > 1 K | 99.88 % | 7 | 7 | 🟡 as many wrong stops as right ones |
+| H4: the same for 10 min | 99.75 % | 9 | 17 | 🔴 |
+
+So the BX's late-morning stops can't be told apart from the many
+moments where it runs on, with the five sensors CoSTOS sees. Physically
+CoSTOS's choice is the better one: S4 − S5 above 2 K means the coil
+still gives heat to the store. The difference costs the BX a few minutes
+of pumping on eight mornings in five months. The replay tests in
+`costos-replay` keep every day at 99 % or more, so a change to the ΔT
+control that breaks this has to explain why.
 
 ### 8.2 Yield simulation (first pass)
 
@@ -2202,10 +2217,11 @@ What `costosd` does in shadow mode (`crates/costosd/src/vbus.rs`,
 
 | Difference | Why | Rating |
 |---|---|---|
-| CoSTOS starts earlier and stops later | The reference settings correct S1 by +8 K (8.4); the BX decides on the uncorrected reading. To compare the logic like for like, save a revision without the offset: `--export-settings > s.json`, set `"collector_k": 0.0`, `--import-settings s.json --note "shadow: no S1 offset"` (used from the next second) | 🟢 understood |
+| CoSTOS starts earlier and stops later | The reference settings correct S1 by +8 K (8.4); the BX decides on the uncorrected reading. To compare the logic like for like, set S1's offset to 0 on Settings → Sensors, review and apply with a note such as "shadow: no S1 offset" (used from the next second) | 🟢 understood |
 | CoSTOS runs 10 s around 12:00 on days without a solar run, and 60 s at its first start | Anti-seize run and weekly purge; the BX has its blocking protection off since 16 Sep (8.1) | 🟢 understood |
 | Speed differs while both run | CoSTOS's PI control on ΔTset 10 K against the BX's steps on its ΔTsoll (8.1: probably 12–14 K, value still to come) | 🟡 the comparison measures exactly this |
-| Short differences at the end of a run | The BX's early stop on falling irradiance (8.1, S3) | 🟡 to be understood |
+| A 5 s difference every day at about 14:58, the pump running | The BX switches its relay off for 4–6 s at 12:00 on its own clock while the pump runs (since 23 Sep 2026; 8.1, SW3); CoSTOS doesn't copy it | 🟢 understood |
+| The BX stops 4–9 min into a late-morning run while CoSTOS runs on | The BX's early stop with the loop still warm (8.1, SW3): no rule on S1, S2, S4, S5 reproduces it without stopping wrongly elsewhere; CoSTOS's own rule keeps the heat that S4 − S5 shows arriving | 🟢 understood, not copied |
 
 **If the BX Plus fails before CoSTOS is ready:** with the Wilo PWM2 profile
 a missing PWM signal means *stop*, so the pump stands still and the
@@ -2319,10 +2335,10 @@ the two don't collide (older commit messages still use the old names).
 | H2 | ~~The 1-Wire edition's single Pt1000 input~~ | **Done by RevB**: the ramp front end replaces the MAX31865 (HAT-1wire 4.3) | — | — | 🟢 |
 | H3 | Real prices of the RevB board | From the JLCPCB quote when the board is ordered (`CoSTOS_Hats_2026_12_13`, checked with `tools/fab/fab.py`), into HAT-development 4 | the order | small | 🟡 |
 | H4 | ~~Re-review of the HAT pull request #2~~ | **Obsolete**: PR #2 was closed without merging; the board came as upload branches instead, the newest (`CoSTOS_Hats_2026_12_13`) checked and ready to order (HAT-development 4.2). After the order: merge it into `hardware/hat/`, then delete the older upload branches | — | — | 🟢 |
-| H5 | Sensors S2–S10 as DS18B20 for the switch to CoSTOS (HAT D31; installation.md) | **Onewire edition only** (all_pt1000 dropped for the reference installation, D31). S1 stays Pt1000 on the roof cable. Buy: genuine DS18B20 (Analog Devices) at least for S2–S5, **silicone-cable probes for S4/S5** (S4 reached 102 °C; PVC is good to about 100 °C), clamp-on or sleeve probes for the rest; ≈ €35–50. Fit them next to the BX's Pt1000s (store sleeves, pipes) during shadow mode, 3-wire, on two buses: 1W-A S2–S5 (control), 1W-B S6–S10 (measurement only), each through a junction box near the store (HAT-development 4.3); calibrate each once (ice water, near boiling); `costos-bringup onewire` lists the ROM IDs, which go into `hat.json` or `--onewire` (bring-up 3.5), and flags recognisable clones (`costos_hal::ds18b20`; most marketplace probes are clones). Spares: 2–3 genuine probes (one with silicone cable) and one Pt1000 for S1 | the HAT | small, ≈ €35–50 + an afternoon | 🟡 |
+| H5 | Sensors S2–S10 as DS18B20 for the switch to CoSTOS (HAT D31; installation.md) | **Onewire edition only** (all_pt1000 dropped for the reference installation, D31). S1 stays Pt1000 on the roof cable. Buy: genuine DS18B20 (Analog Devices) at least for S2–S5, **silicone-cable probes for S4/S5** (S4 reached 102 °C; PVC is good to about 100 °C), clamp-on or sleeve probes for the rest; ≈ €35–50. Fit them next to the BX's Pt1000s (store sleeves, pipes) during shadow mode, 3-wire, on two buses: 1W-A S2–S5 (control), 1W-B S6–S10 (measurement only), each through a junction box near the store (HAT-development 4.3); calibrate each once (ice water, near boiling); `costos-bringup onewire` lists the ROM IDs, which are assigned on Settings → Sensors (bring-up 3.5), and flags recognisable clones (`costos_hal::ds18b20`; most marketplace probes are clones). Spares: 2–3 genuine probes (one with silicone cable) and one Pt1000 for S1 | the HAT | small, ≈ €35–50 + an afternoon | 🟡 |
 | SW1 | ~~Speed control (PI)~~ | **Done**: `costos-core::speed`, PI (default) or BX-like steps, setpoint 10 K, minimum 30 %, start profiles; replay runs it and reports speeds | — | — | 🟢 |
 | SW2 | ~~Store maximum~~ | **Done**: `costos-core::store_max`, 60 °C / 2 K by default. The reference installation's BX value is still to be read off (section 11) | — | — | 🟢 |
-| SW3 | The 14 early BX stops (8.1) | Test both hypotheses in the replay: flow/return only after some minutes of running; a daily re-check at 12:00 BX time | — | small | 🟢 |
+| SW3 | ~~The 14 early BX stops (8.1)~~ | **Done** (2026-12-14, `tools/vbus/sw3_early_stops.py`): 14 of them are a daily 5 s relay pause at 12:00 BX time since 23 Sep, not stops; 2 are the same rule at the threshold; 8 late-morning stops fit no rule that doesn't stop wrongly elsewhere (H1, H4 tested on all 147 days). CoSTOS keeps its rule (8.1); both kinds are listed as expected shadow differences (9) | — | — | 🟢 |
 | SW4 | ~~Offset calibration per sensor~~ | **Done**: one offset per sensor in `costos-cycle`, applied before control **and** supervisor (scenario in 8.3), set in the settings document (at most ±20 K); the reference installation has S1 +8 K. Open only: offsets for the other sensors from the recorded BX readings once the DS18B20s measure beside them in HAT + shadow (H5) | H5 | small | 🟢 |
 | SW5 | ~~Start profiles and the purge~~ | **Done**: kick, ramp and soft kick (`start_profile`); anti-seize and purge follow the profile. The normal start uses it with the speed control (SW1) | — | — | 🟢 |
 | SW6 | ~~Export the BX PWM A series~~ | **Done**: PWM A is the eighth column of the replay days, and the findings are in 8.1. The speed is compared once SW1 exists | — | — | 🟢 |
