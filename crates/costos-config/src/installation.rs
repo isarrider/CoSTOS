@@ -4,12 +4,12 @@
 //! probe is which sensor.
 //!
 //! **Why in the document and not on the command line.** These used to be
-//! `costosd` options (`--web`, `--history`, `--metrics…`, `--pwm-hz`,
-//! `--onewire`) and a `hat.json` file. In the document they get the same
+//! `costosd` options and a `hat.json` file (removed, W4). In the
+//! document they get the same
 //! treatment as every control setting: edited in the web interface,
 //! saved as numbered revisions with author and note, reviewed as a diff
-//! before they apply, and restorable. The `docker run` line shrinks to the
-//! volume and a few Docker options (W4).
+//! before they apply, and restorable. The `docker run` line is just the
+//! volume and a few Docker options.
 //!
 //! **What is not here.** The VictoriaMetrics token: a secret must never
 //! end up in a revision (revisions are kept, exported and diffed), so it
@@ -77,8 +77,9 @@ pub const MAX_OFFSET_K: f32 = 20.0;
 #[serde(deny_unknown_fields)]
 pub struct Installation {
     /// Where the web interface listens, `HOST:PORT` (`0.0.0.0:8080`: on
-    /// every interface). Empty: no web interface (bring-up only; the
-    /// settings can then only be changed with the command line).
+    /// every interface). Required: the web interface is the only way to
+    /// change anything. If it can't be opened, `costosd` falls back to
+    /// `0.0.0.0:8080`.
     pub web: String,
     /// How many days of history the web interface keeps (1–31).
     pub history_days: u32,
@@ -168,7 +169,9 @@ impl Installation {
     /// Checks every field. Called by [`crate::Settings::to_cycle_config`],
     /// so no document with a bad installation section is ever saved.
     pub fn validate(&self) -> Result<(), ConfigError> {
-        if !self.web.is_empty() && self.web.parse::<SocketAddr>().is_err() {
+        // Required: the web interface is the only way to change anything
+        // (no settings commands, W4), so it can't be switched off.
+        if self.web.parse::<SocketAddr>().is_err() {
             return Err(bad(format!(
                 "installation.web: \"{}\" is not HOST:PORT (e.g. 0.0.0.0:8080)",
                 self.web
@@ -354,7 +357,10 @@ mod tests {
 
     #[test]
     fn addresses() {
-        with(|i| i.web = String::new()).unwrap();
+        assert!(
+            with(|i| i.web = String::new()).is_err(),
+            "the web interface can't be switched off"
+        );
         with(|i| i.web = "127.0.0.1:80".into()).unwrap();
         with(|i| i.web = "[::]:8080".into()).unwrap();
         assert!(
