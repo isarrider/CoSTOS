@@ -346,13 +346,75 @@ pub enum ConfigError {
     Installation(String),
 }
 
+/// What the control's own check says, in words a settings page can show
+/// (each names the fields to look at). One arm per variant, so a new
+/// variant fails to compile here until it has its sentence.
+#[must_use]
+pub const fn cycle_message(e: CycleConfigError) -> &'static str {
+    use costos_core::anti_seize::AntiSeizeConfigError as A;
+    use costos_core::delta_t::DeltaTConfigError as D;
+    use costos_core::solar::SolarConfigError as S;
+    use costos_core::speed::SpeedConfigError as P;
+    use costos_core::start_profile::StartProfileError as R;
+    use costos_core::store_max::StoreMaxConfigError as M;
+    use costos_safety::SafetyConfigError as F;
+    match e {
+        CycleConfigError::Solar(S::DeltaT(D::OnNotPositive)) => {
+            "delta_t.on_k: the switch-on ΔT must be above 0 K"
+        }
+        CycleConfigError::Solar(S::DeltaT(D::OffNotBelowOn)) => {
+            "delta_t.off_k: the switch-off ΔT must be below the switch-on ΔT"
+        }
+        CycleConfigError::Solar(S::StoreMax(M::MaxOutOfRange)) => {
+            "store_max.max_c: the store maximum must be 20-90 °C"
+        }
+        CycleConfigError::Solar(S::StoreMax(M::HysteresisOutOfRange)) => {
+            "store_max.hysteresis_k: above 0 K and below 20 K"
+        }
+        CycleConfigError::Solar(S::Speed(P::SetpointNotPositive)) => {
+            "speed.setpoint_k: the ΔT the speed aims for must be above 0 K"
+        }
+        CycleConfigError::Solar(S::Speed(P::BadRange)) => {
+            "speed.min_percent / max_percent: the lowest speed must be above 0 % and not above the highest"
+        }
+        CycleConfigError::Solar(S::Speed(P::BadGain)) => {
+            "speed.mode: the PI gains must be 0 or more"
+        }
+        CycleConfigError::Solar(S::Speed(P::BadSteps)) => {
+            "speed.mode: steps of 1-100 %, an interval above 0 s and a band of 0 K or more"
+        }
+        CycleConfigError::Solar(S::AntiSeize(A::WindowEmpty)) => {
+            "anti_seize.window_s: the start window must be longer than 0"
+        }
+        CycleConfigError::Solar(S::AntiSeize(A::WindowCrossesMidnight)) => {
+            "anti_seize.start / window_s: the start window must end before midnight"
+        }
+        CycleConfigError::Solar(
+            S::AntiSeize(A::Profile(R::StepOutOfRange)) | S::Speed(P::Profile(R::StepOutOfRange)),
+        ) => "speed.profile: a ramp of 1-100 % per second",
+        CycleConfigError::Solar(S::ProfileMismatch) => {
+            "speed.profile: the speed control and the anti-seize run must use the same start profile"
+        }
+        CycleConfigError::Safety(F::CollectorAboveHardLimit) => {
+            "safety.collector_emergency_c: at most 130 °C"
+        }
+        CycleConfigError::Safety(F::StoreAboveHardLimit) => {
+            "safety.store_emergency_c: at most 95 °C"
+        }
+        CycleConfigError::Safety(F::HysteresisNotPositive) => {
+            "safety.restart_hysteresis_k: must be above 0 K"
+        }
+        CycleConfigError::OffsetTooLarge => "an offset is larger than ±20 K",
+    }
+}
+
 impl fmt::Display for ConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Format(v) => write!(f, "document format {v}, this program reads {FORMAT}"),
             Self::Value(field) => write!(f, "{field}: not a valid value"),
             Self::TimeOfDay(field) => write!(f, "{field}: expected \"HH:MM\""),
-            Self::Cycle(e) => write!(f, "settings rejected by the control: {e:?}"),
+            Self::Cycle(e) => f.write_str(cycle_message(*e)),
             Self::Installation(msg) => f.write_str(msg),
         }
     }
