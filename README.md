@@ -136,8 +136,12 @@ docker run -d --name costos --restart unless-stopped --network host \
 Then open `http://<pi>:8080/` for the live overview, readable without a
 login; `http://<pi>:8080/history` shows charts of the last hours from
 CoSTOS's own memory (7 days kept by default, packed to about 0.1–0.5 MB
-a day), and `/api/history?seconds=3600` gives the same data as JSON. The
-header switches between light, dark and auto.
+a day), and `/api/history?seconds=3600` gives the same data as JSON.
+`/events` lists what happened (the pump on and off, alarms, safety
+interventions, sensor faults, differences to the BX, settings changes
+and who made them, starts and stops), newest first and filtered by kind;
+`/api/events?since=N` gives the same as JSON. The header switches between
+light, dark and auto.
 
 **Settings** (login; the first user is made with a setup code from
 `docker logs costos 2>&1 | grep setup`): **Installation** holds the web
