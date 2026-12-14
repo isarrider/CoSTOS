@@ -380,3 +380,5 @@ table.events td.when { white-space: nowrap; font-variant-numeric: tabular-nums; 
 }
 /* Settings → Integrations: a choice list looks like the text fields. */
 .card.form select { font: inherit; padding: 0.45rem 0.5rem; border: 1px solid var(--line); border-radius: 0.35rem; background: var(--card); color: inherit; }
+/* Settings → API tokens: the new token, wide enough to read and copy. */
+.card.form input.token { width: 100%; font-family: ui-monospace, monospace; font-size: 0.85rem; }

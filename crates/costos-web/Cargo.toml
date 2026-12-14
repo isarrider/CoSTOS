@@ -13,6 +13,8 @@ costos-config.workspace = true
 argon2 = "0.6.0"
 axum = "0.8"
 getrandom = "0.4.4"
+# API tokens are kept as SHA-256 hashes (tokens.rs).
+sha2 = "0.10"
 maud = "0.27"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

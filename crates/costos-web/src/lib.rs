@@ -11,6 +11,8 @@
 //! | `GET /api/events` | The same as JSON, oldest first: `?since=SEQ` (the last one seen; default 0 = all kept) and `&limit=N` (default 500, at most 5000) |
 //! | `GET /api/status` | The latest [`Snapshot`] as JSON (with the 1-Wire probes on the HAT), for scripts and Home Assistant |
 //! | `GET /api/history` | CoSTOS's own short-term history ([`history`]), averaged down: `?seconds=3600` (the last hour; default: all kept) or `?from=MS&to=MS` (Unix ms), and `&points=N` (default 720, at most 5000). Columnar JSON |
+//! | `GET /api/settings` | The settings in use as JSON (the settings document; no secrets are in it). **Needs an API token** ([`tokens`]) |
+//! | `POST /api/alarms/acknowledge` | Acknowledges the latched alarms and the inhibit, as Settings → Alarms does, logged with the token's name. **Needs an API token** |
 //! | `GET /healthz` | for monitors (Docker's `HEALTHCHECK` via `costos-bringup health`, Uptime Kuma …): `ok` while control seconds arrive; 503 `starting` before the first, 503 `stalled` when none came for [`STALE_AFTER`] |
 //! | `GET /assets/…` | htmx, its SSE extension, the stylesheet, the history charts and the theme switch, embedded in the binary |
 //! | `GET/POST /login`, `/setup`, `POST /logout` | The login ([`auth`]); the first user with the setup code from the log |
@@ -30,6 +32,7 @@
 //! | `GET/POST /settings/clock` | The device's time beside the browser's; confirming a clock set by hand (`clock-set`, W3) |
 //! | `GET /settings/revisions`, `GET …/{n}`, `POST /settings/restore` | Every revision, what each changed, restoring one into the draft (W3) |
 //! | `/settings/users…` | Users and passwords |
+//! | `GET/POST /settings/tokens`, `POST …/revoke` | API tokens: make (shown once), list, revoke ([`tokens`]) |
 //!
 //! The settings pages never change the settings in use directly: they
 //! save a draft into the same revision store `costosd` reads ([`doc`]),
@@ -54,6 +57,7 @@ pub mod mail;
 pub mod page;
 pub mod snapshot;
 pub mod system;
+pub mod tokens;
 
 use std::convert::Infallible;
 use std::io;
@@ -99,6 +103,14 @@ pub struct AppState {
     pub doc: Arc<doc::Doc>,
     /// The event log (`/events`, `/api/events`).
     pub events: SharedEvents,
+    /// The API tokens ([`tokens`]).
+    pub tokens: Arc<tokens::Tokens>,
+}
+
+impl FromRef<AppState> for Arc<tokens::Tokens> {
+    fn from_ref(s: &AppState) -> Self {
+        Arc::clone(&s.tokens)
+    }
 }
 
 /// The event log, shared between the control loop (writes, through
@@ -182,6 +194,24 @@ impl Web {
             eprintln!("events: {w}");
         }
         let events: SharedEvents = Arc::new(Mutex::new(log));
+        // The API tokens. A damaged file is moved aside (as users.json is):
+        // its tokens stop working, which is said, rather than CoSTOS
+        // refusing to start or accepting what it can't check.
+        let toks = match tokens::Tokens::open(doc.state_dir()) {
+            Ok(t) => t,
+            Err(e) => {
+                let path = doc.state_dir().join(tokens::FILE);
+                let aside = path.with_extension("json.damaged");
+                let _ = std::fs::rename(&path, &aside);
+                eprintln!(
+                    "web: {}: {e}; moved to {} and starting without API tokens (make new ones on Settings -> API tokens)",
+                    path.display(),
+                    aside.display()
+                );
+                tokens::Tokens::open(doc.state_dir())
+                    .unwrap_or_else(|_| tokens::Tokens::in_memory())
+            }
+        };
         let state = AppState {
             latest: rx,
             history: Arc::clone(&history),
@@ -189,6 +219,7 @@ impl Web {
             beat: Arc::clone(&beat),
             doc,
             events: Arc::clone(&events),
+            tokens: Arc::new(toks),
         };
         std::thread::Builder::new()
             .name("costos-web".into())
@@ -369,6 +400,10 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/settings/integrations/password", post(mail_password_post))
         .route("/settings/integrations/test", post(mail_test_post))
+        .route("/settings/tokens", get(tokens_page).post(tokens_add))
+        .route("/settings/tokens/revoke", post(tokens_revoke))
+        .route("/api/settings", get(api_settings))
+        .route("/api/alarms/acknowledge", post(api_acknowledge))
         .route("/settings/alarms", get(alarms_page).post(alarms_post))
         .route("/settings/clock", get(clock_page).post(clock_post))
         .route("/settings/revisions", get(revisions_page))
@@ -1141,6 +1176,177 @@ async fn mail_test_post(
     }
 }
 
+/// The token of an `Authorization: Bearer …` header, checked: the
+/// token's name, or the response to give (401).
+// The error is a ready 401, handed straight back (as in check_post).
+#[allow(clippy::result_large_err)]
+fn bearer(tokens: &tokens::Tokens, headers: &HeaderMap) -> Result<String, Response> {
+    let deny = |why: &str| {
+        (
+            StatusCode::UNAUTHORIZED,
+            [(header::WWW_AUTHENTICATE, "Bearer")],
+            Json(serde_json::json!({ "error": why })),
+        )
+            .into_response()
+    };
+    let Some(value) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return Err(deny(
+            "an API token is needed: Authorization: Bearer costos_… (Settings -> API tokens)",
+        ));
+    };
+    let token = value.strip_prefix("Bearer ").unwrap_or("").trim();
+    let now = u64::try_from(now_ms() / 1000).unwrap_or(0);
+    tokens
+        .check(token, now)
+        .ok_or_else(|| deny("unknown or revoked API token"))
+}
+
+async fn api_settings(
+    State(tokens): State<Arc<tokens::Tokens>>,
+    State(doc): State<Arc<doc::Doc>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(r) = bearer(&tokens, &headers) {
+        return r;
+    }
+    match blocking(move || doc.active()).await {
+        Some(Ok(rev)) => Json(serde_json::json!({
+            "revision": rev.revision,
+            "settings": rev.settings,
+        }))
+        .into_response(),
+        Some(Err(e)) => (StatusCode::SERVICE_UNAVAILABLE, e).into_response(),
+        None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+async fn api_acknowledge(
+    State(tokens): State<Arc<tokens::Tokens>>,
+    State(doc): State<Arc<doc::Doc>>,
+    headers: HeaderMap,
+) -> Response {
+    let name = match bearer(&tokens, &headers) {
+        Ok(n) => n,
+        Err(r) => return r,
+    };
+    let who = format!("API token \"{name}\"");
+    let w = who.clone();
+    match blocking(move || doc.request_acknowledge(&w)).await {
+        Some(Ok(())) => {
+            eprintln!("web: {who} acknowledged the alarms");
+            (
+                StatusCode::ACCEPTED,
+                Json(serde_json::json!({
+                    "ok": true,
+                    "note": "taken by CoSTOS within a second; nothing changes if nothing is latched",
+                })),
+            )
+                .into_response()
+        }
+        Some(Err(e)) => (StatusCode::SERVICE_UNAVAILABLE, e).into_response(),
+        None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// The tokens page for a session.
+fn tokens_view(
+    tokens: &tokens::Tokens,
+    s: &Session,
+    new: Option<(&str, &str)>,
+    msg: Option<(bool, &str)>,
+) -> Response {
+    let who = page::Who {
+        user: &s.user,
+        csrf: &s.csrf,
+    };
+    Html(page::tokens(who, &tokens.list(), new, msg).into_string()).into_response()
+}
+
+async fn tokens_page(
+    State(auth): State<Arc<Auth>>,
+    State(tokens): State<Arc<tokens::Tokens>>,
+    headers: HeaderMap,
+) -> Response {
+    match current(&auth, &headers) {
+        Some((_, s)) => tokens_view(&tokens, &s, None, None),
+        None => to_login("/settings/tokens"),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct TokenNameForm {
+    #[serde(default)]
+    csrf: String,
+    #[serde(default)]
+    name: String,
+}
+
+async fn tokens_add(
+    State(auth): State<Arc<Auth>>,
+    State(tokens): State<Arc<tokens::Tokens>>,
+    State(events): State<SharedEvents>,
+    headers: HeaderMap,
+    Form(f): Form<TokenNameForm>,
+) -> Response {
+    let s = match check_post(&auth, &headers, &f.csrf) {
+        Ok((_, s)) => s,
+        Err(r) => return r,
+    };
+    let now = u64::try_from(now_ms() / 1000).unwrap_or(0);
+    match tokens.create(&f.name, &s.user, now) {
+        Ok(token) => {
+            let name = f.name.trim();
+            eprintln!("web: {} made the API token \"{name}\"", s.user);
+            user_event(&events, format!("{} made the API token \"{name}\"", s.user));
+            tokens_view(&tokens, &s, Some((name, &token)), None)
+        }
+        Err(e) => tokens_view(&tokens, &s, None, Some((false, &e))),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct TokenIdForm {
+    #[serde(default)]
+    csrf: String,
+    #[serde(default)]
+    id: String,
+}
+
+async fn tokens_revoke(
+    State(auth): State<Arc<Auth>>,
+    State(tokens): State<Arc<tokens::Tokens>>,
+    State(events): State<SharedEvents>,
+    headers: HeaderMap,
+    Form(f): Form<TokenIdForm>,
+) -> Response {
+    let s = match check_post(&auth, &headers, &f.csrf) {
+        Ok((_, s)) => s,
+        Err(r) => return r,
+    };
+    match tokens.revoke(&f.id) {
+        Ok(name) => {
+            eprintln!("web: {} revoked the API token \"{name}\"", s.user);
+            user_event(
+                &events,
+                format!("{} revoked the API token \"{name}\"", s.user),
+            );
+            tokens_view(
+                &tokens,
+                &s,
+                None,
+                Some((
+                    true,
+                    &format!("\"{name}\" revoked: it stops working at once."),
+                )),
+            )
+        }
+        Err(e) => tokens_view(&tokens, &s, None, Some((false, &e))),
+    }
+}
+
 /// The latest snapshot, if a control second has come.
 fn latest_snapshot(latest: &watch::Receiver<Latest>) -> Option<Arc<Snapshot>> {
     latest.borrow().clone()
@@ -1907,6 +2113,7 @@ mod tests {
                 std::thread::current().id()
             )),
             events: Arc::new(Mutex::new(events::EventLog::memory(100))),
+            tokens: Arc::new(tokens::Tokens::in_memory()),
         }
     }
 
@@ -2274,6 +2481,87 @@ mod tests {
         // The page now shows the draft, and the reference beside it.
         let r = send(app.clone(), "GET", "/settings/system", Some(&cookie), None).await;
         assert!(r.3.contains(r#"value="48""#) && r.3.contains("reference: 24"));
+    }
+
+    /// API tokens: made on the page (shown once), accepted by the two
+    /// token endpoints, refused without or after revoking; the open API
+    /// needs none.
+    #[tokio::test]
+    async fn api_tokens() {
+        let (_tx, rx) = watch::channel::<Latest>(None);
+        let st = state(rx, 4);
+        let app = router(st.clone());
+        let (cookie, csrf) = logged_in(&st, &app).await;
+        let call = |method: &'static str, uri: &'static str, token: Option<String>| {
+            let app = app.clone();
+            async move {
+                let mut r = Request::builder().method(method).uri(uri);
+                if let Some(t) = token {
+                    r = r.header(header::AUTHORIZATION, format!("Bearer {t}"));
+                }
+                let resp = app.oneshot(r.body(Body::empty()).unwrap()).await.unwrap();
+                let status = resp.status();
+                let b = resp.into_body().collect().await.unwrap().to_bytes();
+                (status, String::from_utf8_lossy(&b).into_owned())
+            }
+        };
+        assert_eq!(
+            call("GET", "/api/settings", None).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(call("GET", "/api/events", None).await.0, StatusCode::OK);
+
+        let r = send(
+            app.clone(),
+            "POST",
+            "/settings/tokens",
+            Some(&cookie),
+            Some(&format!("csrf={csrf}&name=Home+Assistant")),
+        )
+        .await;
+        let start = r.3.find("value=\"costos_").unwrap() + 7;
+        let token = r.3[start..start + 50].to_owned();
+        assert!(token.starts_with("costos_"), "{token}");
+        // Listed, never shown again.
+        let r = send(app.clone(), "GET", "/settings/tokens", Some(&cookie), None).await;
+        assert!(r.3.contains("Home Assistant") && !r.3.contains(&token));
+
+        let (code, body) = call("GET", "/api/settings", Some(token.clone())).await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        assert!(body.contains("\"revision\":1") && body.contains("delta_t"));
+        let (code, _) = call("POST", "/api/alarms/acknowledge", Some(token.clone())).await;
+        assert_eq!(code, StatusCode::ACCEPTED);
+        let req = std::fs::read_to_string(st.doc.state_dir().join(doc::ACKNOWLEDGE_FILE)).unwrap();
+        assert!(req.contains("API token \"Home Assistant\""), "{req}");
+        assert_eq!(
+            call("GET", "/api/settings", Some("costos_nope".into()))
+                .await
+                .0,
+            StatusCode::UNAUTHORIZED
+        );
+
+        let id = st.tokens.list()[0].id.clone();
+        let r = send(
+            app.clone(),
+            "POST",
+            "/settings/tokens/revoke",
+            Some(&cookie),
+            Some(&format!("csrf={csrf}&id={id}")),
+        )
+        .await;
+        assert!(r.3.contains("revoked"));
+        assert_eq!(
+            call("GET", "/api/settings", Some(token)).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        // Both changes are in the event log.
+        let log = st
+            .events
+            .lock()
+            .unwrap()
+            .page(Some(events::Kind::Users), None, 10);
+        assert!(log.iter().any(|e| e.text.contains("made the API token")));
+        assert!(log.iter().any(|e| e.text.contains("revoked the API token")));
     }
 
     /// Settings → Integrations: a wrong address is refused with its

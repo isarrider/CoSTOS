@@ -361,6 +361,7 @@ pub fn settings(who: Who<'_>, doc: &DocStatus, msg: Option<(bool, &str)>) -> Mar
                     li { a href="/settings/sensors" { "Sensors" } span class="hint" { " which 1-Wire probe is which, offsets, genuine or clone" } }
                     li { a href="/settings/installation" { "Installation" } span class="hint" { " web address, history, metrics, PWM frequency" } }
                     li { a href="/settings/integrations" { "Integrations" } span class="hint" { " alarm mails" } }
+                    li { a href="/settings/tokens" { "API tokens" } span class="hint" { " for Home Assistant and scripts" } }
                     li { a href="/settings/users" { "Users" } span class="hint" { " who may change settings, passwords" } }
                 }
             }
@@ -1322,6 +1323,78 @@ pub fn users(who: Who<'_>, names: &[String], msg: Option<(bool, &str)>) -> Marku
                     button type="submit" { "Change" }
                 }
                 p class="hint" { "Your other logged-in browsers are logged out." }
+            }
+        },
+    )
+}
+
+/// Settings → API tokens (ARCHITECTURE 7.5): one per integration, made
+/// here, shown once, revocable. `new`: a token just made (name, token),
+/// shown this one time.
+#[must_use]
+pub fn tokens(
+    who: Who<'_>,
+    list: &[crate::tokens::Listed],
+    new: Option<(&str, &str)>,
+    msg: Option<(bool, &str)>,
+) -> Markup {
+    let when = |t: u64| crate::doc::utc_text(t);
+    frame(
+        "settings · API tokens",
+        Page::Settings,
+        Some(who),
+        &html! {
+            p class="crumbs" { a href="/settings" { "Settings" } " › API tokens" }
+            (message(msg))
+            @if let Some((name, token)) = new {
+                section class="card form" {
+                    h2 { "New token: " (name) }
+                    p class="note" { strong { "Copy it now: " } "it is shown only this once (CoSTOS keeps only a hash of it)." }
+                    input class="token" readonly value=(token) onfocus="this.select()";
+                }
+            }
+            section class="card form" {
+                h2 { "API tokens" }
+                p class="hint" {
+                    "For integrations that do more than look: a token may read the settings in use "
+                    "(" code { "GET /api/settings" } ") and acknowledge the latched alarms ("
+                    code { "POST /api/alarms/acknowledge" } "), sent as " code { "Authorization: Bearer costos_…" } ". "
+                    "Looking needs none: " code { "/api/status" } ", " code { "/api/history" } " and "
+                    code { "/api/events" } " are open like the pages. Changing settings stays with this web interface."
+                }
+                @if list.is_empty() {
+                    p { "No tokens yet." }
+                } @else {
+                    div class="twrap" {
+                        table class="changes" {
+                            thead { tr { th { "Name" } th { "Made (UTC)" } th { "Last used (UTC)" } th {} } }
+                            tbody {
+                                @for t in list {
+                                    tr {
+                                        td { (t.name) br; span class="hint" { "by " (t.by) } }
+                                        td { (when(t.created)) }
+                                        td { @match t.last_used { Some(u) => { (when(u)) } None => { span class="hint" { "not since the start" } } } }
+                                        td {
+                                            form method="post" action="/settings/tokens/revoke" {
+                                                (csrf_field(who))
+                                                input type="hidden" name="id" value=(t.id);
+                                                button type="submit" class="link danger" { "revoke" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            section class="card form" {
+                h2 { "New token" }
+                form method="post" action="/settings/tokens" {
+                    (csrf_field(who))
+                    label { "What it is for" input name="name" placeholder="Home Assistant" autocomplete="off" required maxlength="60"; }
+                    button type="submit" { "Make a token" }
+                }
             }
         },
     )
