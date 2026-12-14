@@ -387,16 +387,13 @@ fn run_onewire(mut bus: Box<dyn OneWire>, rounds: u32) -> Result<Verdict, String
     }
     verdict = verdict.max(genuine_or_clone(bus.as_mut(), &roms));
     // Assigning is done on the web interface (Settings -> Sensors, W2),
-    // which lists the same probes with their values and checks; the
-    // --onewire form stays for bring-up until W4.
+    // which lists the same probes with their values and checks.
     println!(
         "\n{} {} sensor(s). Assign them in the web interface (Settings -> Sensors; \
-         S2 = store bottom: without it the pump stays off), or for a bring-up run:",
+         S2 = store bottom: without it the pump stays off).",
         verdict.mark(),
         roms.len()
     );
-    let pairs: Vec<String> = roms.iter().map(|r| format!("S?={r}")).collect();
-    println!("  costosd --onewire {}", pairs.join(","));
     Ok(verdict)
 }
 
@@ -643,7 +640,15 @@ fn run(cmd: &Cmd, sim: bool) -> Result<Verdict, String> {
                 return Ok(Verdict::Red);
             }
         };
-        return Ok(match health::check(addr) {
+        // No answer at the settings' address: costosd may have fallen
+        // back to 0.0.0.0:8080 (it couldn't open that address).
+        let answer = match health::check(addr) {
+            Err(e) if addr != health::FALLBACK => {
+                health::check(health::FALLBACK).map_err(|f| format!("{e}; {f}"))
+            }
+            a => a,
+        };
+        return Ok(match answer {
             Ok((200, body)) => {
                 println!("{body}");
                 Verdict::Green

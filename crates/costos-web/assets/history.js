@@ -59,7 +59,7 @@
 
   if (capacityS <= 0) {
     status.textContent =
-      "History is switched off (costosd --history 0). Start with --history HOURS to keep it.";
+      "No history is kept. Set the days on Settings -> Installation.";
     return;
   }
 

@@ -69,8 +69,10 @@ COPY --from=build /costosd /costosd
 COPY --from=build /costos-bringup /costos-bringup
 # Local time for the anti-seize window and the night check.
 ENV TZ=Europe/Berlin
-# The state directory is fixed to the mount point; everything else comes
-# from the arguments after the image name, e.g. `--shadow URL`, or
+# The state directory is fixed to the mount point. Without arguments
+# after the image name it runs the HAT; everything else of an
+# installation is set on the web interface. Bring-up and development
+# only: `--hat --shadow URL` beside the BX, `--shadow URL` with no HAT,
 # `--sim --days 2` for a simulated run.
 # Is the control loop running? `costos-bringup health` asks costosd's
 # /healthz on 127.0.0.1:8080 (the image has no shell or curl). 503 when no
@@ -78,7 +80,8 @@ ENV TZ=Europe/Berlin
 # isn't up. The start period covers the HAT's self-test (about 20 s) before
 # the web interface starts. Docker only marks the container unhealthy
 # (docker ps, monitors); restarting is --restart's job when the process
-# exits. A web interface on another port than 8080 makes this check fail.
+# exits. It asks at the web address in the settings, and at 8080 too
+# (where costosd listens when it can't open that address).
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
   CMD ["/costos-bringup", "health"]
 ENTRYPOINT ["/costosd", "--state-dir", "/data"]

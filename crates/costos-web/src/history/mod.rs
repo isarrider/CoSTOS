@@ -3,7 +3,7 @@
 //! **Why.** VictoriaMetrics is the long-term store, but it is a separate
 //! service: when it is down, not set up, or the network is gone, the web
 //! interface should still answer "what happened this afternoon?". So the
-//! daemon keeps the last `--history DAYS` of every control second here,
+//! daemon keeps the last `installation.history_days` of every control second here,
 //! independent of the metrics push.
 //!
 //! **What.** One [`Sample`] per control second, the values a chart needs:
@@ -58,7 +58,7 @@ use std::sync::Arc;
 
 use serde::Serialize;
 
-/// The largest history: 31 days of seconds (`--history 31`). Longer
+/// The largest history: 31 days of seconds (`installation.history_days` 31). Longer
 /// would fit in memory (about 11 MB for 31 days of HAT data), but a query over
 /// all of it unpacks every second; per-block summaries would lift that.
 pub const MAX_SECONDS: u64 = 31 * 86_400;
@@ -336,7 +336,7 @@ impl History {
     /// half. A full block (ten minutes) stays packed as it was; a shorter
     /// one (the open block at saving) becomes the open block again, so
     /// the next pushes continue it. If `seconds` is smaller than what was
-    /// saved (`--history` lowered), the oldest blocks go.
+    /// saved (the history days lowered), the oldest blocks go.
     ///
     /// # Errors
     ///
@@ -905,7 +905,7 @@ mod tests {
         }
         assert_eq!(back.blocks.len(), 3);
         assert!(back.open.is_empty());
-        // `--history` lowered to one block: the oldest go.
+        // The history days lowered to one block: the oldest go.
         let small = History::from_bytes(BLOCK as u64, &bytes).unwrap();
         assert!(small.len() <= 2 * BLOCK && small.newest_ms() == h.newest_ms());
         // Damage: refused whole.

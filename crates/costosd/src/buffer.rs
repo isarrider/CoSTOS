@@ -9,7 +9,7 @@
 //!
 //! | Age of a waiting sample | Kept as | Size | Why |
 //! |---|---|---|---|
-//! | newer than `--metrics-raw-hours` (default 1 h) | text, as it will be sent | 2.3 KB, **≈ 8 MB an hour** | sent as it is; nothing to undo |
+//! | newer than `installation.metrics.raw_hours` (default 1 h) | text, as it will be sent | 2.3 KB, **≈ 8 MB an hour** | sent as it is; nothing to undo |
 //! | older | **blocks of 600 samples** (10 minutes): the time stamp once per sample instead of on every line, then zstd level 3 | ≈ 13 B, **≈ 1.1 MB a day** (≈ 176×) | lossless; most of the text is the same 13-digit time stamp repeated on all 56 lines, which no compressor removes by itself |
 //!
 //! **The stored form** of a block, before zstd (a format of this file
@@ -51,7 +51,7 @@
 //! zstd is the C library (`zstd` crate, statically built in); the pure-Rust
 //! encoder is too weak today.
 //!
-//! **The limit** is `--metrics-buffer-mb` (default 512 MB) for both kinds
+//! **The limit** is `installation.metrics.buffer_mb` (default 512 MB) for both kinds
 //! together: 1 h uncompressed plus far more than a year compressed. It is a
 //! ceiling, not a reservation: memory grows only while VictoriaMetrics is
 //! unreachable. Beyond it the oldest block (or, without blocks, the oldest
@@ -72,7 +72,7 @@
 //! of them: the uncompressed ones are rewritten at once (at most an hour's
 //! worth), a block only remembers the shift ([`Time::Shift`]) and applies
 //! it when it is sent, so releasing a year of held blocks costs nothing.
-//! There is no time limit; `--metrics-buffer-mb` is the only limit, as for
+//! There is no time limit; `installation.metrics.buffer_mb` is the only limit, as for
 //! everything else. The sender waits for *sendable* samples, so held ones
 //! don't keep it busy.
 //!
@@ -116,9 +116,9 @@ const MAX_UNPACKED: usize = 64 * 1024 * 1024;
 /// The limits of the buffer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BufferConfig {
-    /// Samples kept uncompressed (the newest): `--metrics-raw-hours` × 3600.
+    /// Samples kept uncompressed (the newest): `installation.metrics.raw_hours` × 3600.
     pub raw_samples: usize,
-    /// Everything together at most this many bytes: `--metrics-buffer-mb`.
+    /// Everything together at most this many bytes: `installation.metrics.buffer_mb`.
     pub max_bytes: usize,
 }
 
@@ -367,7 +367,7 @@ impl Buffer {
         }
     }
 
-    /// The limit in bytes (`--metrics-buffer-mb`).
+    /// The limit in bytes (`installation.metrics.buffer_mb`).
     #[must_use]
     pub const fn max_bytes(&self) -> usize {
         self.cfg.max_bytes

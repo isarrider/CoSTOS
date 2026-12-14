@@ -13,13 +13,15 @@
 //! the image): an address bound to every interface (`0.0.0.0:8080`) is
 //! asked on the loopback, a specific one (`192.168.1.5:8080`) there.
 //! Without settings yet (a first start still running): `127.0.0.1:8080`.
+//! No answer there: `127.0.0.1:8080` once more ([`FALLBACK`]), where
+//! costosd listens when it can't open the settings' address.
 //!
 //! | `/healthz` says | When | Docker shows |
 //! |---|---|---|
 //! | 200 `ok` | control seconds arrive | `healthy` |
 //! | 503 `starting` | before the first (the HAT's self-test, about 20 s) | `starting` (within the start period) |
 //! | 503 `stalled: …` | none for 10 s: the loop or its backend hangs | `unhealthy` after 3 failed checks |
-//! | no answer | costosd isn't running or the web interface is off | `unhealthy` |
+//! | no answer | costosd isn't running, or its web interface couldn't be opened at all | `unhealthy` |
 //!
 //! Docker itself doesn't restart an unhealthy container; the state is for
 //! `docker ps`, monitors (Uptime Kuma …) and a watchdog container if one
@@ -33,6 +35,10 @@ use std::time::Duration;
 
 /// The port of the web interface when the settings don't say.
 pub const DEFAULT_PORT: u16 = 8080;
+
+/// Where costosd's web interface is when the settings' address can't be
+/// opened (`costosd` `install::FALLBACK_WEB`), asked on the loopback.
+pub const FALLBACK: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), DEFAULT_PORT);
 
 /// The state directory in the Docker image.
 pub const DEFAULT_STATE_DIR: &str = "/data";
@@ -55,9 +61,6 @@ pub fn address(port: Option<u16>, state_dir: &Path) -> Result<SocketAddr, String
         Ok((Some(rev), _)) => rev.settings.installation.web,
         _ => return Ok(SocketAddr::from(([127, 0, 0, 1], DEFAULT_PORT))),
     };
-    if web.is_empty() {
-        return Err("the web interface is off in the settings (installation.web is empty)".into());
-    }
     let a: SocketAddr = web
         .parse()
         .map_err(|e| format!("installation.web {web}: {e}"))?;
@@ -167,9 +170,6 @@ mod tests {
         s.installation.web = "[::]:8080".into();
         store.save(&s, 2, "t", "", 3).unwrap();
         assert_eq!(address(None, &dir).unwrap(), "[::1]:8080".parse().unwrap());
-        s.installation.web.clear();
-        store.save(&s, 3, "t", "", 4).unwrap();
-        assert!(address(None, &dir).unwrap_err().contains("off"));
         assert_eq!(
             address(Some(9000), &dir).unwrap(),
             lo(9000),

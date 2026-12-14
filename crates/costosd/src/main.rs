@@ -16,16 +16,19 @@
 //!    start, so the yield statistics are never silently reset.
 //! 3. Runs one control second after the other through
 //!    [`costos_cycle::step`], the very function the simulation tests run,
-//!    against a [`Backend`]: the simulator (real time or accelerated), or
-//!    for shadow mode the BX Plus's readings from vbus2influx
-//!    (`--shadow URL`, [`vbus`]); the hardware backend comes with the HAT.
+//!    against a [`Backend`]: the HAT ([`hat`], the default: no options
+//!    but `--state-dir`), the simulator (`--sim`, real time or
+//!    accelerated), or for shadow mode the BX Plus's readings from
+//!    vbus2influx (`--shadow URL`, [`vbus`]; with `--hat` beside the
+//!    HAT's own sensors).
 //! 4. Prints a status line every `--status-every` seconds and logs every
 //!    change of the supervisor's interventions and of the alarms
 //!    (ARCHITECTURE 6.4: every safety intervention is logged).
 //! 5. Saves the counters every [`SAVE_EVERY`] and at the end, and the
 //!    latched alarms with the pump inhibit (`alarms.json`) whenever they
 //!    change, so a restart keeps them (milestone M2). On start it loads
-//!    them back; `--acknowledge-alarms` clears them.
+//!    them back; an acknowledgement (the file `acknowledge-alarms`,
+//!    written by Settings → Alarms) clears them.
 //! 6. In shadow mode, compares every second's decision with the BX's
 //!    ([`shadow`]): each difference is logged when it starts (with what
 //!    CoSTOS's control was doing) and when it ends (with its length), and
@@ -36,13 +39,18 @@
 //! summary printed as at a normal end. A second signal while saving does
 //! nothing more: the save always completes.
 //!
-//! **Not yet:** acknowledging alarms from the web interface (W3). The
-//! hardware backend and the watchdog are in [`hat`]; outside systemd a
-//! hung loop ends the process ([`guard`]).
+//! **No production options** (W4, ARCHITECTURE 1): everything an
+//! installation needs is set on the web interface; the options left are
+//! for bring-up and development (simulator, shadow mode, the watchdog
+//! self-test). Recovery goes through files in the state directory
+//! (`USAGE`). The hardware backend and the watchdog are in [`hat`];
+//! outside systemd a hung loop ends the process ([`guard`]).
 //!
 //! ```text
-//! costosd --state-dir /var/lib/costos --sim --day-of-year 196 --days 3 --speed 0
-//! costosd --state-dir /var/lib/costos --shadow http://localhost:11110/
+//! costosd --state-dir /data                       # the HAT (the Docker image)
+//! costosd --state-dir /tmp/costos --sim --day-of-year 196 --days 3 --speed 0
+//! costosd --state-dir /data --shadow http://localhost:11110/
+//! costosd --state-dir /data --hat --shadow http://localhost:11110/
 //! ```
 
 // First: its macros (log_err!, log_warn!, log_notice!) are used below.
@@ -97,57 +105,43 @@ struct Options {
     /// Stop after this many control seconds (vbus: otherwise runs until
     /// stopped).
     seconds: Option<u64>,
-    /// A settings command instead of running (`settings`).
-    settings_cmd: Option<settings::Cmd>,
-    /// `--author` for the settings commands that save.
-    author: Option<String>,
-    /// `--note` for them.
-    note: Option<String>,
-    /// The installation options given on the command line (web, history,
-    /// metrics, PWM, 1-Wire map). Each overrides its field of the
-    /// settings' `installation` section until W4 removes them
-    /// (`install.rs`).
-    flags: install::Flags,
-    /// Clear the saved latched alarms and the inhibit at the start.
-    acknowledge: bool,
-    /// The HAT backend (`--hat`, `--hat-sim`); `None` = no HAT.
+    /// Tests only: the web interface's address instead of the settings'
+    /// (the tests run in parallel in one process, so each takes a free
+    /// port). Not an option: production has none (ARCHITECTURE 1).
+    web_override: Option<std::net::SocketAddr>,
+    /// The HAT backend: the real one by default, `--hat-sim` the
+    /// simulated one; `None` with `--sim` or `--shadow URL` alone.
     hat: Option<hat::HatKind>,
     /// Run the watchdog self-test at the start (`--no-watchdog-test`).
     watchdog_test: bool,
 }
 
 const USAGE: &str = "\
-usage: costosd --state-dir DIR [--sim | --shadow URL | --hat [--shadow URL]] [options]
+usage: costosd --state-dir DIR [--sim [simulator options] | --shadow URL [--hat]] [options]
 
-  --state-dir DIR      settings revisions, counters and latched alarms
-                       (created if missing)
-  --sim                simulator backend (default)
-  --acknowledge-alarms clear the saved latched alarms and the pump inhibit
-                       at the start (after the cause has been fixed)
+Without further options costosd runs the HAT on this Raspberry Pi, as
+the Docker image does: S1 Pt1000, S2-S10 1-Wire, pump PWM, watchdog.
+Everything else is set on the web interface (Settings): its address,
+history, metrics, PWM frequency, which 1-Wire probe is which, the
+control. The options below are for bring-up and development only.
 
-HAT (CoSTOS's own sensors and pump output, ARCHITECTURE 10.1 M4):
-  --hat                the HAT on this Raspberry Pi: S1 Pt1000, S2-S10
-                       1-Wire, pump PWM, watchdog. With --shadow URL too:
-                       own sensors, the BX's decision as reference, the
-                       pump NOT driven (before the changeover)
-  --hat-sim            the same with a simulated HAT (any machine)
-  --onewire MAP        which 1-Wire sensor is which, e.g.
-                       S2=28-0123456789ab,S3=28-... (default: the probes
-                       assigned in the settings, web: Settings -> Sensors;
-                       without S2 the pump stays off until one is)
-  --pwm-hz N           pump PWM frequency, 100-4000 Hz (default: the
-                       settings, 500; higher is not better)
+  --state-dir DIR      settings revisions, counters, latched alarms, users
+                       (created if missing; the Docker image sets /data)
   --no-watchdog-test   skip the watchdog self-test at the start (10-20 s)
                        and the nightly one
+  --hat-sim            a simulated HAT instead of the real one (any machine)
 
 shadow mode (the BX Plus controls, CoSTOS only decides):
-  --shadow URL         read the BX values from vbus2influx's endpoint,
-                       e.g. http://localhost:11110/ (real time, nothing
-                       switched)
+  --shadow URL         the BX values from vbus2influx's endpoint, e.g.
+                       http://localhost:11110/ (real time, nothing switched)
+  --hat                with --shadow: the HAT's own sensors beside the BX
+                       (S1 and the decision from the BX, the pump NOT
+                       driven; before the changeover)
   --vbus-sensors LIST  vbus2influx temperature_NN for S1..S5, 0 = none
                        (default 1,2,3,4,5)
-  --vbus-extra LIST    temperature_NN for S6..S8 (or S6..S10), measured only and shown in
-                       the web interface, 0 = none (default 6,7,8)
+  --vbus-extra LIST    temperature_NN for S6..S8 (or S6..S10), measured
+                       only and shown in the web interface, 0 = none
+                       (default 6,7,8)
   --vbus-stale S       data older than S seconds counts as a sensor fault
                        (default 60)
   --seconds N          stop after N control seconds (default: run until
@@ -155,63 +149,23 @@ shadow mode (the BX Plus controls, CoSTOS only decides):
   Local time of day for the anti-seize window comes from the TZ
   environment variable (e.g. TZ=Europe/Berlin), else the system zone.
 
-installation options: each overrides its field of the settings'
-installation section (web: Settings -> Installation), which is where
-they belong; they remain until W4 for bring-up and old scripts. A new
-revision that changes one of these fields makes costosd restart itself
-(exit 75; Docker's --restart unless-stopped starts it again).
-  --metrics URL        push every second to VictoriaMetrics, e.g.
-                       http://localhost:8428 (series costos_*)
-  --metrics-token T    sent as Authorization: Bearer T (default: the file
-                       metrics-token in the state directory)
-  --web ADDR           serve the web interface, e.g. 0.0.0.0:8080
-                       (default: the settings, 0.0.0.0:8080)
-  --history DAYS       per-second history kept in memory (packed) for the
-                       web interface and /api/history, independent of
-                       VictoriaMetrics; about 0.05 MB a day in shadow mode,
-                       0.35 MB with the HAT; saved at a clean stop
-                       (default: the settings, 7; 0 = off, at most 31)
-  --no-clock-wait      send metrics at once after a boot, even before NTP
-                       has set the clock (default: hold them until the
-                       kernel reports the clock synchronized, as chrony
-                       or systemd-timesyncd make it, then shift them to
-                       real time; or until the clock is set by hand and
-                       the file clock-set is created in the state
-                       directory. No time limit, only the buffer's)
-  --metrics-raw-hours H
-                       while VictoriaMetrics is unreachable, samples stay
-                       uncompressed this long (default 1, about 8 MB an
-                       hour), then are compressed losslessly (zstd, about
-                       1.1 MB a day) until it answers again; sent as zstd,
-                       so VictoriaMetrics v1.114.0 or later (LTS v1.110.4)
-                       is required
-  --metrics-buffer-mb MB
-                       all waiting samples together at most this much
-                       memory (default 512: well over a year); beyond it
-                       the oldest are dropped
-
-settings (instead of running, also while a costosd runs on the same
-state directory: it uses a new revision from its next control second;
-in Docker: docker exec costos /costosd --state-dir /data ...):
-  --list-settings      the revisions (time, author, based on, note), the draft
-  --export-settings    print the settings in use as JSON
-  --draft-settings F   validate the JSON file F and save it as the draft;
-                       prints what it would change
-  --show-draft         the draft's changes against the settings in use
-  --apply-draft        the draft becomes the next revision
-  --discard-draft      remove the draft
-  --import-settings F  --draft-settings F and --apply-draft in one step
-  --restore-settings N revision N's settings again, as the next revision
-  --author NAME        who makes the change (default: $SUDO_USER or $USER)
-  --note TEXT          what it changes and why (default: from FILE)
-
-simulator:
+simulator (the reference installation on clear days, no hardware):
+  --sim                the simulator instead of the HAT
   --day-of-year N      first simulated day, 1-365 (default 196, mid-July)
   --days N             simulated days to run (default 1)
   --speed N            1 = real time, 60 = a minute per second, 0 = as fast
                        as possible (default 0)
-  --status-every S     status line every S control seconds (default 900)
   --store B,T          store bottom/top at the start, °C (default 40,45)
+  --status-every S     status line every S control seconds (default 900)
+
+recovery (files in the state directory, no options):
+  users.json           delete it and restart for a new setup code (lost
+                       password)
+  acknowledge-alarms   create it to acknowledge the latched alarms and the
+                       pump inhibit (as Settings -> Alarms)
+  clock-set            create it to confirm a clock set by hand (as
+                       Settings -> Clock)
+  A web address that can't be opened falls back to 0.0.0.0:8080.
 ";
 
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String> {
@@ -227,34 +181,29 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String>
         vbus_extra: vbus::DEFAULT_EXTRA,
         vbus_stale: 60,
         seconds: None,
-        settings_cmd: None,
-        author: None,
-        note: None,
-        flags: install::Flags::default(),
-        acknowledge: false,
-        hat: None,
+        web_override: None,
+        hat: Some(hat::HatKind::Real),
         watchdog_test: true,
     };
+    // Which backend: the HAT unless --sim, or --shadow without --hat.
+    let (mut sim, mut hat_given, mut sim_option) = (false, false, None);
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         let mut value = |name: &str| it.next().ok_or(format!("{name} needs a value"));
         match a.as_str() {
             "--state-dir" => o.state_dir = PathBuf::from(value("--state-dir")?),
-            "--sim" => {}
-            "--no-clock-wait" => o.flags.clock_wait = Some(false),
-            "--hat" => o.hat = Some(hat::HatKind::Real),
-            "--hat-sim" => o.hat = Some(hat::HatKind::Sim),
-            "--onewire" => o.flags.onewire = Some(value("--onewire")?),
-            "--no-watchdog-test" => o.watchdog_test = false,
-            "--pwm-hz" => {
-                let v = value("--pwm-hz")?;
-                let hz = v.parse().map_err(|e| format!("--pwm-hz {v}: {e}"))?;
-                o.flags.pwm_hz = Some(hz);
-                if !costos_hal::pump::FREQ_RANGE_HZ.contains(&hz) {
-                    return Err(format!("--pwm-hz {v}: 100-4000 (the pumps' range)"));
-                }
+            "--sim" => sim = true,
+            "--hat" => {
+                o.hat = Some(hat::HatKind::Real);
+                hat_given = true;
             }
+            "--hat-sim" => {
+                o.hat = Some(hat::HatKind::Sim);
+                hat_given = true;
+            }
+            "--no-watchdog-test" => o.watchdog_test = false,
             "--day-of-year" => {
+                sim_option = Some("--day-of-year");
                 o.day_of_year = value("--day-of-year")?
                     .parse()
                     .map_err(|e| format!("--day-of-year: {e}"))?;
@@ -263,11 +212,13 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String>
                 }
             }
             "--days" => {
+                sim_option = Some("--days");
                 o.days = value("--days")?
                     .parse()
                     .map_err(|e| format!("--days: {e}"))?
             }
             "--speed" => {
+                sim_option = Some("--speed");
                 o.speed = value("--speed")?
                     .parse()
                     .map_err(|e| format!("--speed: {e}"))?
@@ -278,6 +229,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String>
                     .map_err(|e| format!("--status-every: {e}"))?;
             }
             "--store" => {
+                sim_option = Some("--store");
                 let v = value("--store")?;
                 let (b, t) = v.split_once(',').ok_or("--store: B,T")?;
                 o.store = (
@@ -300,78 +252,23 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String>
                         .map_err(|e| format!("--seconds: {e}"))?,
                 );
             }
-            "--web" => {
-                let v = value("--web")?;
-                o.flags.web = Some(
-                    v.parse()
-                        .map_err(|e| format!("--web {v}: {e} (e.g. 0.0.0.0:8080)"))?,
-                );
-            }
-            "--history" => {
-                let v = value("--history")?;
-                let d: u32 = v
-                    .parse()
-                    .map_err(|e| format!("--history {v}: {e} (whole days)"))?;
-                if d > 31 {
-                    return Err(format!("--history {d}: at most 31 days"));
-                }
-                o.flags.history_days = Some(d);
-            }
-            "--metrics" => {
-                let v = value("--metrics")?;
-                if !v.starts_with("http://") {
-                    return Err(format!("--metrics {v}: expected http://HOST:PORT"));
-                }
-                o.flags.metrics = Some(v);
-            }
-            "--metrics-token" => o.flags.metrics_token = Some(value("--metrics-token")?),
-            "--metrics-raw-hours" => {
-                o.flags.raw_hours = Some(
-                    value("--metrics-raw-hours")?
-                        .parse()
-                        .map_err(|e| format!("--metrics-raw-hours: {e}"))?,
-                );
-            }
-            "--metrics-buffer-mb" => {
-                let mb = value("--metrics-buffer-mb")?
-                    .parse()
-                    .map_err(|e| format!("--metrics-buffer-mb: {e}"))?;
-                o.flags.buffer_mb = Some(mb);
-                if mb == 0 {
-                    return Err("--metrics-buffer-mb: at least 1".into());
-                }
-            }
-            "--acknowledge-alarms" => o.acknowledge = true,
-            "--list-settings" => o.settings_cmd = Some(settings::Cmd::List),
-            "--export-settings" => o.settings_cmd = Some(settings::Cmd::Export),
-            "--show-draft" => o.settings_cmd = Some(settings::Cmd::ShowDraft),
-            "--apply-draft" => o.settings_cmd = Some(settings::Cmd::ApplyDraft),
-            "--discard-draft" => o.settings_cmd = Some(settings::Cmd::DiscardDraft),
-            "--draft-settings" => {
-                o.settings_cmd = Some(settings::Cmd::Draft(PathBuf::from(value(
-                    "--draft-settings",
-                )?)));
-            }
-            "--import-settings" => {
-                o.settings_cmd = Some(settings::Cmd::Import(PathBuf::from(value(
-                    "--import-settings",
-                )?)));
-            }
-            "--restore-settings" => {
-                o.settings_cmd = Some(settings::Cmd::Restore(
-                    value("--restore-settings")?
-                        .parse()
-                        .map_err(|e| format!("--restore-settings: {e}"))?,
-                ));
-            }
-            "--author" => o.author = Some(value("--author")?),
-            "--note" => o.note = Some(value("--note")?),
             "-h" | "--help" => return Err(String::new()),
             other => return Err(format!("unknown option {other}")),
         }
     }
     if o.state_dir.as_os_str().is_empty() {
         return Err("--state-dir is required".into());
+    }
+    if sim {
+        if hat_given || o.vbus.is_some() {
+            return Err("--sim runs the simulator: not with --hat, --hat-sim or --shadow".into());
+        }
+        o.hat = None;
+    } else if let Some(name) = sim_option {
+        return Err(format!("{name} is a simulator option: add --sim"));
+    } else if o.vbus.is_some() && !hat_given {
+        // --shadow alone: the BX's sensors only, no HAT.
+        o.hat = None;
     }
     Ok(o)
 }
@@ -479,22 +376,19 @@ enum Ended {
 const RESTART_EXIT: u8 = 75;
 
 fn run(o: &Options) -> Result<Ended, String> {
-    if let Some(cmd) = &o.settings_cmd {
-        let author = o.author.clone().unwrap_or_else(settings::default_author);
-        return settings::command(&o.state_dir, cmd, &author, o.note.as_deref(), unix_now())
-            .map(|()| Ended::Done);
-    }
     std::fs::create_dir_all(&o.state_dir).map_err(|e| format!("{}: {e}", o.state_dir.display()))?;
     let store = settings::open(&o.state_dir)?;
     let mut active = settings::load(&store, unix_now(), true)?;
-    // A newer revision (a settings command, later the web interface) is
-    // used from the next control second on, without a restart.
+    // A newer revision (applied on the web interface) is used from the
+    // next control second on, without a restart.
     let mut live = settings::Live::new(store, &active);
     // Addresses, recording, PWM and the 1-Wire map: the settings'
-    // installation section, overridden by any option given (install.rs).
-    // Read once here; a revision that changes them restarts costosd (in
-    // the loop below).
-    let inst = install::resolve(&o.flags, &active.settings.installation, &o.state_dir)?;
+    // installation section (install.rs). Read once here; a revision that
+    // changes them restarts costosd (in the loop below).
+    let mut inst = install::resolve(&active.settings.installation, &o.state_dir)?;
+    if let Some(a) = o.web_override {
+        inst.web = a;
+    }
     // Shadow mode counts what CoSTOS *would* have done with the BX's
     // readings (its own pump decision, no real flow behind it): kept in a
     // file of its own, so it never mixes with the real counters later.
@@ -512,27 +406,19 @@ fn run(o: &Options) -> Result<Ended, String> {
         "alarms.json"
     });
     let saved_alarms = persist::load_alarms(&alarms_path)?;
-    let latched = if o.acknowledge {
-        if saved_alarms.latched().any() {
-            eprintln!("alarms: acknowledged, cleared {saved_alarms:?}");
-        }
-        persist::save_alarms(&alarms_path, persist::SavedAlarms::default())
-            .map_err(|e| format!("alarms: {e}"))?;
-        costos_cycle::Latched::default()
-    } else {
-        let l = saved_alarms.latched();
-        if l.any() {
-            log_warn!(
-                "alarms: restored {saved_alarms:?}{}",
-                if l.inhibit {
-                    " - the pump stays inhibited until --acknowledge-alarms"
-                } else {
-                    ""
-                }
-            );
-        }
-        l
-    };
+    // Acknowledged (the file acknowledge-alarms, from the web interface or
+    // created by hand) is taken by the loop in its first second.
+    let latched = saved_alarms.latched();
+    if latched.any() {
+        log_warn!(
+            "alarms: restored {saved_alarms:?}{}",
+            if latched.inhibit {
+                " - the pump stays inhibited until acknowledged (Settings -> Alarms)"
+            } else {
+                ""
+            }
+        );
+    }
     eprintln!(
         "counters: {} Wh, {} starts, {} h pump",
         counters.heat_wh,
@@ -569,7 +455,7 @@ fn run(o: &Options) -> Result<Ended, String> {
     let mut backend: Box<dyn Backend> = match (o.hat, vbus) {
         (Some(kind), reference) => {
             let onewire = match kind {
-                hat::HatKind::Real => hat::onewire_map(inst.onewire_cli.as_deref(), &inst.onewire)?,
+                hat::HatKind::Real => hat::onewire_map(&inst.onewire),
                 hat::HatKind::Sim => std::collections::BTreeMap::new(),
             };
             let drive = reference.is_none();
@@ -667,10 +553,10 @@ fn run(o: &Options) -> Result<Ended, String> {
             m.release(shift);
         }
     }
-    // Always said at a real-time start, with or without --metrics: the one
+    // Always said at a real-time start, with or without metrics: the one
     // check of the kernel's clock status that needs no D-Bus (DietPi has
     // none, so `timedatectl` fails there): `docker logs costos 2>&1 | grep
-    // clock:`. With --metrics it also says what that means for them.
+    // clock:`. With metrics it also says what that means for them.
     if real_time {
         let held = if metrics.is_none() {
             " (no metrics: nothing to hold)"
@@ -704,8 +590,9 @@ fn run(o: &Options) -> Result<Ended, String> {
     // Docker creates this file in every container: the clock hint in the
     // web interface then names the directory on the host too.
     let in_docker = std::path::Path::new("/.dockerenv").exists();
-    let web = match inst.web {
-        Some(addr) => {
+    let web = {
+        let addr = inst.web;
+        {
             // Users and sessions (costos_web::auth): `users.json` in the
             // state directory. Without users, a one-time setup code is
             // logged; the page /setup asks for it, so only someone who can
@@ -726,56 +613,79 @@ fn run(o: &Options) -> Result<Ended, String> {
             // its next second (settings::Live).
             let doc = costos_web::doc::Doc::open(&o.state_dir, settings::KEEP_REVISIONS)
                 .map_err(|e| format!("web: settings: {e}"))?;
-            let w = costos_web::Web::start(
-                addr,
-                u64::from(inst.history_days).saturating_mul(86_400),
-                std::sync::Arc::new(auth),
-                std::sync::Arc::new(doc),
-            )
-            .map_err(|e| format!("web {addr}: {e}"))?;
-            if inst.history_days > 0 {
-                // Measured (ARCHITECTURE 7.1): ≈ 0.6 B/s on vbus2influx
-                // data, ≈ 3.2 B/s with HAT-like noise on S1-S8; with all
-                // ten sensors noisy (the HAT's S1-S10) about 4 B/s,
-                // 0.35 MB a day (estimate: two more noisy columns).
-                eprintln!(
-                    "history: {} days in memory, packed (about {:.1}-{:.1} MB when full)",
-                    inst.history_days,
-                    f64::from(inst.history_days) * 0.05,
-                    f64::from(inst.history_days) * 0.35
-                );
-            }
-            // The history saved at the last clean stop. The file is removed
-            // once read: after a crash or a power cut (nothing saved) the
-            // history must start empty, not with an older one again.
-            if inst.history_days > 0 {
-                match std::fs::read(&history_path) {
-                    Ok(bytes) => {
-                        match w.restore_history(&bytes) {
-                            Ok((n, newest)) => {
-                                eprintln!(
-                                    "history: {} from the last run restored",
-                                    webview::human(Duration::from_secs(n as u64))
-                                );
-                                restored_newest = newest;
+            let (auth, doc) = (std::sync::Arc::new(auth), std::sync::Arc::new(doc));
+            let history_s = u64::from(inst.history_days).saturating_mul(86_400);
+            let start =
+                |a| costos_web::Web::start(a, history_s, Arc::clone(&auth), Arc::clone(&doc));
+            // The web interface is the only way to change anything, so an
+            // address that can't be opened (an IP this host no longer has,
+            // a port taken) must not lock it out: 0.0.0.0:8080 instead,
+            // said loudly. The control runs on either way.
+            let w = match start(addr) {
+                Ok(w) => Some(w),
+                Err(e) if addr != install::FALLBACK_WEB => {
+                    log_err!(
+                        "web: {addr}: {e}; using {} instead (correct it on Settings -> Installation)",
+                        install::FALLBACK_WEB
+                    );
+                    start(install::FALLBACK_WEB)
+                        .map_err(|e| {
+                            log_err!("web: {}: {e}; no web interface", install::FALLBACK_WEB)
+                        })
+                        .ok()
+                }
+                Err(e) => {
+                    log_err!("web: {addr}: {e}; no web interface");
+                    None
+                }
+            };
+            match w {
+                Some(w) => {
+                    if inst.history_days > 0 {
+                        // Measured (ARCHITECTURE 7.1): ≈ 0.6 B/s on vbus2influx
+                        // data, ≈ 3.2 B/s with HAT-like noise on S1-S8; with all
+                        // ten sensors noisy (the HAT's S1-S10) about 4 B/s,
+                        // 0.35 MB a day (estimate: two more noisy columns).
+                        eprintln!(
+                            "history: {} days in memory, packed (about {:.1}-{:.1} MB when full)",
+                            inst.history_days,
+                            f64::from(inst.history_days) * 0.05,
+                            f64::from(inst.history_days) * 0.35
+                        );
+                    }
+                    // The history saved at the last clean stop. The file is removed
+                    // once read: after a crash or a power cut (nothing saved) the
+                    // history must start empty, not with an older one again.
+                    if inst.history_days > 0 {
+                        match std::fs::read(&history_path) {
+                            Ok(bytes) => {
+                                match w.restore_history(&bytes) {
+                                    Ok((n, newest)) => {
+                                        eprintln!(
+                                            "history: {} from the last run restored",
+                                            webview::human(Duration::from_secs(n as u64))
+                                        );
+                                        restored_newest = newest;
+                                    }
+                                    Err(e) => log_warn!(
+                                        "history: {} not used ({e}); starting empty",
+                                        history_path.display()
+                                    ),
+                                }
+                                if let Err(e) = std::fs::remove_file(&history_path) {
+                                    log_warn!("history: {}: {e}", history_path.display());
+                                }
                             }
-                            Err(e) => log_warn!(
-                                "history: {} not used ({e}); starting empty",
-                                history_path.display()
-                            ),
-                        }
-                        if let Err(e) = std::fs::remove_file(&history_path) {
-                            log_warn!("history: {}: {e}", history_path.display());
+                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                            Err(e) => log_warn!("history: {}: {e}", history_path.display()),
                         }
                     }
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(e) => log_warn!("history: {}: {e}", history_path.display()),
+                    eprintln!("web: http://{}/", w.addr());
+                    Some(w)
                 }
+                None => None,
             }
-            eprintln!("web: http://{}/", w.addr());
-            Some(w)
         }
-        None => None,
     };
     // VBus channel numbers of S1..S5 for the series names: the shadow
     // mapping, or 1..5 for the simulator and the HAT (whose S1..S5 replace
@@ -1196,67 +1106,69 @@ mod tests {
         s.split_whitespace().map(String::from).collect()
     }
 
+    /// The simulator for these tests: `--sim` with the given options,
+    /// the web interface on a free port.
+    fn sim(dir: &std::path::Path, more: &str) -> Options {
+        let mut o = parse_args(args(&format!(
+            "--state-dir {} --sim --status-every 0 {more}",
+            dir.display()
+        )))
+        .unwrap();
+        o.web_override = Some("127.0.0.1:0".parse().unwrap());
+        o
+    }
+
     #[test]
     fn options() {
-        let o = parse_args(args("--state-dir /tmp/x --days 3 --store 50,60")).unwrap();
-        assert_eq!(o.days, 3);
+        // Nothing but the state directory: the HAT (ARCHITECTURE 1).
+        let o = parse_args(args("--state-dir x")).unwrap();
+        assert_eq!(o.hat, Some(hat::HatKind::Real));
+        assert!(o.watchdog_test && o.vbus.is_none());
+        assert!(parse_args(args("--days 3")).is_err(), "no state directory");
+        // The simulator, with its options; those need --sim.
+        let o = parse_args(args("--state-dir /tmp/x --sim --days 3 --store 50,60")).unwrap();
+        assert_eq!((o.hat, o.days), (None, 3));
         assert!((o.store.1 - 60.0).abs() < 1e-6);
-        assert!(parse_args(args("--days 3")).is_err());
-        assert!(parse_args(args("--state-dir x --day-of-year 400")).is_err());
+        let e = parse_args(args("--state-dir x --days 3")).unwrap_err();
+        assert!(e.contains("--sim"), "{e}");
+        assert!(parse_args(args("--state-dir x --sim --day-of-year 400")).is_err());
+        assert!(parse_args(args("--state-dir x --sim --hat-sim")).is_err());
+        assert!(parse_args(args("--state-dir x --sim --shadow http://h:1/")).is_err());
         assert!(parse_args(args("--state-dir x --bogus")).is_err());
+        // Shadow mode: the BX alone, or beside the HAT with --hat.
         let o = parse_args(args("--state-dir x --shadow http://192.168.1.20:11110/")).unwrap();
         assert_eq!(o.vbus.as_deref(), Some("http://192.168.1.20:11110/"));
-        assert!(parse_args(args("--state-dir x --shadow")).is_err());
-        // The HAT: alone or with --shadow; the PWM within the board's range.
-        let o = parse_args(args(
-            "--state-dir x --hat --onewire S2=28-0123456789ab --pwm-hz 250",
-        ))
-        .unwrap();
+        assert_eq!(o.hat, None);
+        let o = parse_args(args("--state-dir x --hat --shadow http://h:1/")).unwrap();
         assert_eq!(o.hat, Some(hat::HatKind::Real));
-        assert_eq!(o.flags.pwm_hz, Some(250));
-        assert!(o.watchdog_test);
-        let o = parse_args(args("--state-dir x --hat-sim --no-watchdog-test")).unwrap();
-        assert_eq!(o.hat, Some(hat::HatKind::Sim));
-        assert!(!o.watchdog_test);
-        assert!(parse_args(args("--state-dir x --hat --pwm-hz 50")).is_err());
-        assert!(parse_args(args("--state-dir x --hat --pwm-hz 4001")).is_err());
-        assert!(parse_args(args("--state-dir x --hat --pwm-hz 4000")).is_ok());
-        // Not given: None, so the settings' value applies (install.rs).
-        assert_eq!(
-            parse_args(args("--state-dir x")).unwrap().flags,
-            install::Flags::default()
-        );
-        assert_eq!(
-            parse_args(args("--state-dir x --no-clock-wait"))
-                .unwrap()
-                .flags
-                .clock_wait,
-            Some(false)
-        );
-        let o = parse_args(args(
-            "--state-dir x --metrics-raw-hours 2 --metrics-buffer-mb 64",
-        ))
-        .unwrap();
-        assert_eq!((o.flags.raw_hours, o.flags.buffer_mb), (Some(2), Some(64)));
-        assert!(parse_args(args("--state-dir x --metrics-buffer-mb 0")).is_err());
+        assert!(parse_args(args("--state-dir x --shadow")).is_err());
         assert!(parse_args(args("--state-dir x --shadow https://x/")).is_err());
         assert!(parse_args(args("--state-dir x --shadow 192.168.1.20")).is_err());
         assert!(parse_args(args("--state-dir x --shadow http://")).is_err());
-        assert!(
-            parse_args(args("--state-dir x --acknowledge-alarms"))
-                .unwrap()
-                .acknowledge
-        );
-        assert!(!parse_args(args("--state-dir x")).unwrap().acknowledge);
-        assert_eq!(
-            parse_args(args("--state-dir x --history 31"))
-                .unwrap()
-                .flags
-                .history_days,
-            Some(31)
-        );
-        assert!(parse_args(args("--state-dir x --history 32")).is_err());
-        assert!(parse_args(args("--state-dir x --history 1.5")).is_err());
+        let o = parse_args(args("--state-dir x --hat-sim --no-watchdog-test")).unwrap();
+        assert_eq!(o.hat, Some(hat::HatKind::Sim));
+        assert!(!o.watchdog_test);
+        // The production options are gone (W4): set on the web interface.
+        for gone in [
+            "--web 0.0.0.0:8080",
+            "--history 7",
+            "--metrics http://vm:8428",
+            "--metrics-token t",
+            "--metrics-raw-hours 1",
+            "--metrics-buffer-mb 64",
+            "--no-clock-wait",
+            "--pwm-hz 500",
+            "--onewire S2=28-0123456789ab",
+            "--acknowledge-alarms",
+            "--list-settings",
+            "--import-settings f",
+            "--restore-settings 1",
+        ] {
+            assert!(
+                parse_args(args(&format!("--state-dir x {gone}"))).is_err(),
+                "{gone}"
+            );
+        }
     }
 
     /// A whole simulated summer day through the daemon: settings saved on
@@ -1266,17 +1178,7 @@ mod tests {
     fn first_start_and_continue() {
         let dir = std::env::temp_dir().join(format!("costosd-run-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let o = parse_args(vec![
-            "--state-dir".into(),
-            dir.display().to_string(),
-            "--status-every".into(),
-            "0".into(),
-            // The settings turn the web interface on at :8080; the tests
-            // run in parallel in one process, so each takes a free port.
-            "--web".into(),
-            "127.0.0.1:0".into(),
-        ])
-        .unwrap();
+        let o = sim(&dir, "");
         run(&o).unwrap();
         let first = persist::load(&dir.join("counters.json")).unwrap();
         assert!(first.heat_wh > 5_000, "{first:?}");
@@ -1290,11 +1192,6 @@ mod tests {
         assert!(!dir.join("settings/rev-000002.json").exists());
     }
 
-    /// Milestone M2: an inhibit saved by an earlier run (a pump that did
-    /// not circulate) holds through a restart. A whole sunny simulated day
-    /// gives no single start and the file keeps the alarm; only
-    /// `--acknowledge-alarms` releases the pump, and then the day runs as
-    /// normal and the file is cleared.
     /// A revision that changes what is read only at the start makes the
     /// running daemon stop cleanly and ask for a restart; one that only
     /// changes control settings doesn't (ARCHITECTURE 10.2 W2).
@@ -1305,11 +1202,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         // Long enough to still be running when the revisions come: 60
         // simulated days as fast as possible.
-        let o = parse_args(args(&format!(
-            "--state-dir {} --status-every 0 --web 127.0.0.1:0 --days 60",
-            dir.display()
-        )))
-        .unwrap();
+        let o = sim(&dir, "--days 60");
         let daemon = std::thread::spawn(move || run(&o));
         // The first start saves revision 1; wait for it.
         let store = settings::open(&dir).unwrap();
@@ -1363,11 +1256,7 @@ mod tests {
         };
         persist::save_alarms(&alarms, persist::SavedAlarms::new(saved, 0)).unwrap();
         std::fs::write(dir.join(costos_web::doc::ACKNOWLEDGE_FILE), "alex\n").unwrap();
-        let o = parse_args(args(&format!(
-            "--state-dir {} --status-every 0 --web 127.0.0.1:0",
-            dir.display()
-        )))
-        .unwrap();
+        let o = sim(&dir, "");
         run(&o).unwrap();
         assert!(
             !dir.join(costos_web::doc::ACKNOWLEDGE_FILE).exists(),
@@ -1380,6 +1269,11 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Milestone M2: an inhibit saved by an earlier run (a pump that did
+    /// not circulate) holds through a restart. A whole sunny simulated day
+    /// gives no single start and the file keeps the alarm; only an
+    /// acknowledgement releases the pump, and then the day runs as
+    /// normal and the file is cleared.
     #[test]
     fn latched_alarms_survive_a_restart() {
         let dir = std::env::temp_dir().join(format!("costosd-latched-{}", std::process::id()));
@@ -1395,11 +1289,7 @@ mod tests {
             inhibit: true,
         };
         persist::save_alarms(&alarms, persist::SavedAlarms::new(saved, 0)).unwrap();
-        let mut o = parse_args(args(&format!(
-            "--state-dir {} --status-every 0 --web 127.0.0.1:0",
-            dir.display()
-        )))
-        .unwrap();
+        let o = sim(&dir, "");
 
         run(&o).unwrap();
         let c = persist::load(&dir.join("counters.json")).unwrap();
@@ -1408,7 +1298,9 @@ mod tests {
         let kept = persist::load_alarms(&alarms).unwrap();
         assert_eq!(kept.latched(), saved, "the alarm must stay latched");
 
-        o.acknowledge = true;
+        // Acknowledged: the request file (the web interface writes it;
+        // created by hand it does the same).
+        std::fs::write(dir.join(costos_web::doc::ACKNOWLEDGE_FILE), "").unwrap();
         run(&o).unwrap();
         let c = persist::load(&dir.join("counters.json")).unwrap();
         assert!(c.starts > 0 && c.heat_wh > 5_000, "{c:?}");
@@ -1416,7 +1308,6 @@ mod tests {
 
         // A damaged file stops the start instead of lifting an inhibit.
         std::fs::write(&alarms, "{ broken").unwrap();
-        o.acknowledge = false;
         assert!(run(&o).is_err());
     }
 }

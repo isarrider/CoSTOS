@@ -28,7 +28,7 @@
 //!
 //! **The 1-Wire map** (which ROM ID is S2…S10) comes from the settings'
 //! `installation.onewire` (assigned on the web interface's sensors page,
-//! W2), or from `--onewire S2=28-…,S3=…` for bring-up until W4. A map
+//! W2). A map
 //! without S2 is allowed: the store bottom then reads "missing", which
 //! holds the pump off (a sensor fault always does) until a probe is
 //! assigned. `costos-bringup onewire` lists the ROM IDs found on the
@@ -91,7 +91,7 @@ use std::time::{Duration, Instant};
 use costos_core::{Duty, Reading, SensorFault};
 use costos_cycle::Readings;
 use costos_hal::io::{HatLines, Input, Output};
-use costos_hal::onewire::{self, OneWireConfig, OneWireReader, Slot};
+use costos_hal::onewire::{OneWireConfig, OneWireReader, Slot};
 use costos_hal::pump::{Pump, PwmCheck};
 use costos_hal::s1::{S1, S1Config};
 use costos_hal::sim::{SimHat, SimParams, SimSensor};
@@ -298,26 +298,19 @@ fn log_selftest(what: &str, r: &Result<SelfTestReport, SelfTestError>) {
     }
 }
 
-/// The 1-Wire map: `--onewire` if given (bring-up, until W4), else the
-/// settings' assigned probes (`Installation::slot_map`, already
-/// validated: ROM IDs, S2-S10, each slot once). Without S2 the map is
-/// still used: the pump stays off ("store bottom missing") until a probe
-/// is assigned, and a warning says where to do that.
-pub fn onewire_map(
-    cli: Option<&str>,
-    settings: &BTreeMap<u8, String>,
-) -> Result<BTreeMap<Slot, String>, String> {
-    let map = match cli {
-        Some(text) => onewire::parse_map(text)?,
-        None => settings.clone(),
-    };
-    if !map.contains_key(&2) {
+/// The 1-Wire map: the settings' assigned probes
+/// (`Installation::slot_map`, already validated: ROM IDs, S2-S10, each
+/// slot once). Without S2 the map is still used: the pump stays off
+/// ("store bottom missing") until a probe is assigned, and a warning says
+/// where to do that.
+pub fn onewire_map(settings: &BTreeMap<u8, String>) -> BTreeMap<Slot, String> {
+    if !settings.contains_key(&2) {
         log_warn!(
             "1-Wire: no probe is assigned to S2 (store bottom): the pump stays off until one is \
              (web interface: Settings -> Sensors)"
         );
     }
-    Ok(map)
+    settings.clone()
 }
 
 /// The simulated HAT's 1-Wire sensors: S2…S10 with plausible values, m°C.
@@ -961,22 +954,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn map_from_the_settings_or_the_cli() {
+    fn map_from_the_settings() {
         let settings: BTreeMap<u8, String> = [
             (2, "28-0123456789ab".to_owned()),
             (9, "28-0123456789ac".to_owned()),
         ]
         .into();
-        let m = onewire_map(None, &settings).unwrap();
+        let m = onewire_map(&settings);
         assert_eq!(m.get(&2).map(String::as_str), Some("28-0123456789ab"));
         assert_eq!(m.len(), 2);
-        // The command line wins (bring-up, until W4), and is checked.
-        let m = onewire_map(Some("S2=28-aaaaaaaaaaaa"), &settings).unwrap();
-        assert_eq!(m.len(), 1);
-        assert!(onewire_map(Some("S1=28-aaaaaaaaaaaa"), &settings).is_err());
         // Without S2 the daemon still starts (the pump stays off until a
         // probe is assigned), so the sensors page can be used.
-        assert!(onewire_map(None, &BTreeMap::new()).unwrap().is_empty());
+        assert!(onewire_map(&BTreeMap::new()).is_empty());
     }
 
     /// The watchdog banners: one per failure, the drift, "off while

@@ -23,29 +23,13 @@
 //! is read unless the newest number changed. A damaged newest revision is
 //! reported once and skipped; the daemon keeps what it has.
 //!
-//! **Changing them**: on the web interface (Settings → Installation and
-//! Sensors, W2; `costos_web::doc`), or with the commands of [`command`],
-//! run as a second `costosd` process on the same state directory (in Docker: `docker exec costos /costosd --state-dir /data
-//! …`). The store's atomic writes make that safe while the daemon runs.
-//!
-//! | Command | What it does |
-//! |---|---|
-//! | `--list-settings` | the revisions (number, time, author, based on, note) and the draft |
-//! | `--export-settings` | the settings in use, as JSON |
-//! | `--draft-settings FILE` | validates FILE and saves it as the draft; prints what it would change |
-//! | `--show-draft` | the review: the draft's changes against the settings in use |
-//! | `--apply-draft` | the draft becomes the next revision; the daemon uses it from its next second |
-//! | `--discard-draft` | removes the draft |
-//! | `--import-settings FILE` | draft and apply in one step |
-//! | `--restore-settings N` | revision N's settings again, as the next revision |
-//!
-//! `--author NAME` (default: the user, `$SUDO_USER` or `$USER`, else
-//! `cli`) and `--note TEXT` go with the commands that save. A change that
-//! someone else overtook (another revision saved since the draft was
-//! made) is refused with "reload and decide again"; nothing is silently
-//! overwritten.
+//! **Changing them**: on the web interface only (Settings, W2-W5;
+//! `costos_web::doc`, draft -> review -> apply into the same store). The
+//! store's atomic writes make that safe while the daemon runs. There are
+//! no settings commands any more (W4, ARCHITECTURE 1: nothing for
+//! production on the command line).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use costos_config::Settings;
 use costos_config::diff::{Change, diff};
@@ -212,196 +196,12 @@ impl Live {
     }
 }
 
-/// A settings command instead of running (module docs).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Cmd {
-    /// `--list-settings`.
-    List,
-    /// `--export-settings`.
-    Export,
-    /// `--draft-settings FILE`.
-    Draft(PathBuf),
-    /// `--show-draft`.
-    ShowDraft,
-    /// `--apply-draft`.
-    ApplyDraft,
-    /// `--discard-draft`.
-    DiscardDraft,
-    /// `--import-settings FILE`.
-    Import(PathBuf),
-    /// `--restore-settings N`.
-    Restore(u64),
-}
-
-/// Who makes a change from the command line: `--author`, else the user
-/// who ran it (`$SUDO_USER` first, so `sudo costosd …` names the person,
-/// not root), else `cli` (in Docker the variables are usually unset).
-#[must_use]
-pub fn default_author() -> String {
-    ["SUDO_USER", "USER", "LOGNAME"]
-        .iter()
-        .filter_map(|v| std::env::var(v).ok())
-        .find(|v| !v.trim().is_empty())
-        .unwrap_or_else(|| "cli".into())
-}
-
-/// Reads and parses a settings file.
-fn read_file(path: &Path) -> Result<Settings, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    Settings::from_json(&text).map_err(|e| format!("{}: {e}", path.display()))
-}
-
-/// The changes as a list, one per line, for the review.
-fn print_changes(changes: &[Change]) {
-    if changes.is_empty() {
-        println!("  (no field changes)");
-    }
-    for c in changes {
-        println!("  {c}");
-    }
-}
-
-/// A Unix time as `YYYY-MM-DD HH:MM UTC`.
-fn when(t: u64) -> String {
-    i64::try_from(t)
-        .ok()
-        .and_then(|s| jiff::Timestamp::from_second(s).ok())
-        .map_or_else(
-            || t.to_string(),
-            |ts| ts.strftime("%Y-%m-%d %H:%M UTC").to_string(),
-        )
-}
-
-/// Runs a settings command on the store in `state_dir`. `note` defaults
-/// per command; `now` is Unix seconds.
-pub fn command(
-    state_dir: &Path,
-    cmd: &Cmd,
-    author: &str,
-    note: Option<&str>,
-    now: u64,
-) -> Result<(), String> {
-    let store = open(state_dir)?;
-    let err = |e: costos_config::store::StoreError| format!("settings: {e}");
-    let running_note = "the running costosd uses it from its next control second";
-    match cmd {
-        Cmd::List => {
-            for n in store.revisions().map_err(|e| format!("settings: {e}"))? {
-                match store.load(n) {
-                    Ok(r) => println!(
-                        "{:>6}  {}  {:<12} based on {:<5} {}",
-                        r.revision,
-                        when(r.saved_at),
-                        r.author,
-                        r.based_on,
-                        r.note
-                    ),
-                    Err(e) => println!("{n:>6}  (unusable: {e})"),
-                }
-            }
-            if let Some(d) = store.draft().map_err(err)? {
-                println!(
-                    " draft  {}  {:<12} based on {:<5} {}",
-                    when(d.saved_at),
-                    d.author,
-                    d.based_on,
-                    d.note
-                );
-            }
-        }
-        Cmd::Export => {
-            let active = load(&store, now, false)?;
-            println!(
-                "{}",
-                active
-                    .settings
-                    .to_json()
-                    .map_err(|e| format!("settings: {e}"))?
-            );
-        }
-        Cmd::Draft(path) => {
-            let settings = read_file(path)?;
-            let active = load(&store, now, false)?;
-            let base = store.newest().map_err(|e| format!("settings: {e}"))?;
-            let default_note = format!("from {}", path.display());
-            let d = store
-                .save_draft(&settings, base, author, note.unwrap_or(&default_note), now)
-                .map_err(err)?;
-            println!(
-                "draft saved (based on revision {}, by {}: {}); it would change:",
-                d.based_on, d.author, d.note
-            );
-            print_changes(&diff(&active.settings, &d.settings));
-            println!("apply it with --apply-draft, or remove it with --discard-draft");
-        }
-        Cmd::ShowDraft => {
-            let d = store
-                .draft()
-                .map_err(err)?
-                .ok_or("settings: there is no draft")?;
-            let active = load(&store, now, false)?;
-            println!(
-                "draft by {} ({}), based on revision {}, against {}:",
-                d.author, d.note, d.based_on, active.label
-            );
-            print_changes(&diff(&active.settings, &d.settings));
-            let newest = store.newest().map_err(|e| format!("settings: {e}"))?;
-            if newest != d.based_on {
-                println!(
-                    "revision {newest} was saved since the draft: --apply-draft will refuse it; \
-                     make a new draft from the current settings (--export-settings)"
-                );
-            }
-        }
-        Cmd::ApplyDraft => {
-            let r = store.apply_draft(now).map_err(err)?;
-            println!(
-                "draft applied as revision {} ({}, {}); {running_note}",
-                r.revision, r.note, r.author
-            );
-        }
-        Cmd::DiscardDraft => {
-            store
-                .discard_draft()
-                .map_err(|e| format!("settings: {e}"))?;
-            println!("draft removed");
-        }
-        Cmd::Import(path) => {
-            let settings = read_file(path)?;
-            let active = load(&store, now, false)?;
-            let base = store.newest().map_err(|e| format!("settings: {e}"))?;
-            let default_note = format!("from {}", path.display());
-            let r = store
-                .save(&settings, base, author, note.unwrap_or(&default_note), now)
-                .map_err(err)?;
-            println!(
-                "saved as revision {} ({}, {}):",
-                r.revision, r.note, r.author
-            );
-            print_changes(&diff(&active.settings, &r.settings));
-            println!("{running_note}");
-        }
-        Cmd::Restore(n) => {
-            let active = load(&store, now, false)?;
-            let base = store.newest().map_err(|e| format!("settings: {e}"))?;
-            let r = store.restore(*n, base, author, now).map_err(err)?;
-            println!(
-                "saved as revision {} ({}, {}):",
-                r.revision, r.note, r.author
-            );
-            print_changes(&diff(&active.settings, &r.settings));
-            println!("{running_note}");
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
 
-    fn dir(name: &str) -> PathBuf {
+    fn dir(name: &str) -> std::path::PathBuf {
         let d =
             std::env::temp_dir().join(format!("costosd-settings-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -409,8 +209,8 @@ mod tests {
         d
     }
 
-    /// The daemon's view: nothing new, then a revision saved by a command
-    /// (another process in real life) is picked up once; a damaged newer
+    /// The daemon's view: nothing new, then a revision applied in the
+    /// store (by the web interface in real life) is picked up once; a damaged newer
     /// one is skipped and the active settings stay.
     #[test]
     fn live_picks_up_new_revisions() {
@@ -424,11 +224,9 @@ mod tests {
         // A draft is not applied; the applied draft is.
         let mut s = Settings::reference();
         s.delta_t.on_k = 7.0;
-        let file = d.join("new.json");
-        std::fs::write(&file, s.to_json().unwrap()).unwrap();
-        command(&d, &Cmd::Draft(file.clone()), "alex", Some("ΔT on 7 K"), 2).unwrap();
+        store.save_draft(&s, 1, "alex", "ΔT on 7 K", 2).unwrap();
         assert!(live.poll(&active).is_none(), "only a draft");
-        command(&d, &Cmd::ApplyDraft, "x", None, 3).unwrap();
+        store.apply_draft(3).unwrap();
         let new = live.poll(&active).unwrap();
         assert_eq!(new.revision, 2);
         assert!((new.config.solar.delta_t.on.get() - 7.0).abs() < 1e-6);
@@ -439,38 +237,15 @@ mod tests {
         std::fs::write(store.dir().join("rev-000003.json"), "{").unwrap();
         assert!(live.poll(&new).is_none());
         // Restore of 1 (based on the newest, 3): back to the reference.
-        command(&d, &Cmd::Restore(1), "sam", None, 4).unwrap();
+        store.restore(1, 3, "sam", 4).unwrap();
         let back = live.poll(&new).unwrap();
         assert_eq!(back.revision, 4);
         assert!((back.config.solar.delta_t.on.get() - 5.0).abs() < 1e-6);
         std::fs::remove_dir_all(&d).unwrap();
     }
 
-    /// Import is draft + apply; a draft overtaken by another change is
-    /// refused when applied.
     #[test]
-    fn import_and_overtaken_draft() {
-        let d = dir("cmd");
-        let file = d.join("s.json");
-        std::fs::write(&file, Settings::generic().to_json().unwrap()).unwrap();
-        command(&d, &Cmd::Draft(file.clone()), "a", None, 1).unwrap();
-        command(&d, &Cmd::ShowDraft, "a", None, 1).unwrap();
-        command(&d, &Cmd::Import(file.clone()), "b", Some("generic"), 2).unwrap();
-        let e = command(&d, &Cmd::ApplyDraft, "a", None, 3).unwrap_err();
-        assert!(e.contains("reload"), "{e}");
-        command(&d, &Cmd::DiscardDraft, "a", None, 4).unwrap();
-        command(&d, &Cmd::List, "a", None, 4).unwrap();
-        let store = open(&d).unwrap();
-        assert_eq!(store.revisions().unwrap(), vec![1, 2]);
-        assert_eq!(store.load(2).unwrap().author, "b");
-        assert!(command(&d, &Cmd::ShowDraft, "a", None, 5).is_err());
-        std::fs::remove_dir_all(&d).unwrap();
-    }
-
-    #[test]
-    fn times_and_authors() {
-        assert_eq!(when(1_764_000_000), "2025-11-24 16:00 UTC");
-        assert!(!default_author().is_empty());
+    fn no_change_said() {
         assert_eq!(changes_line(&[]), "no field changed");
     }
 }

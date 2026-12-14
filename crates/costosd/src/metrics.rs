@@ -40,9 +40,9 @@
 //! **Sending** happens in a thread of its own, so a slow or unreachable
 //! database never delays the control second. Each second's sample goes
 //! into the buffer (`crate::buffer`): uncompressed for the newest
-//! `--metrics-raw-hours` (default 1), then compressed losslessly in
+//! `installation.metrics.raw_hours` (default 1), then compressed losslessly in
 //! blocks of 10 minutes (the time stamp once per sample, then zstd: about
-//! 176×), at most `--metrics-buffer-mb` (default 512) in all. Every request
+//! 176×), at most `installation.metrics.buffer_mb` (default 512) in all. Every request
 //! carries either the newest samples (the newest always, so live dashboards
 //! recover at once, plus up to 599 of the oldest) as plain text, or one
 //! block, unpacked and sent as zstd with `Content-Encoding: zstd`: that
@@ -370,7 +370,7 @@ struct State {
 }
 
 /// After this long without a successful request, the web interface shows
-/// a warning (the samples are kept, up to `--metrics-buffer-mb`).
+/// a warning (the samples are kept, up to `installation.metrics.buffer_mb`).
 pub const UNREACHABLE_WARN: Duration = Duration::from_secs(24 * 3600);
 
 /// The push's health for the web interface (`webview::problems`).
@@ -384,7 +384,7 @@ pub struct Health {
     pub held: usize,
     /// Memory they take, and the limit.
     pub bytes: usize,
-    /// `--metrics-buffer-mb` in bytes.
+    /// `installation.metrics.buffer_mb` in bytes.
     pub max_bytes: usize,
     /// The last request's error, if it failed.
     pub last_error: Option<String>,

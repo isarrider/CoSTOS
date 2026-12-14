@@ -1,12 +1,7 @@
 //! The installation values `costosd` starts with (ARCHITECTURE 10.2 W2):
-//! the settings document's `installation` section, with any command-line
-//! option given overriding its field.
-//!
-//! **Why the options still exist.** They are the old way of setting
-//! these values and stay until W4 removes them, for bring-up and for
-//! scripts that already use them. Each override is logged at the start,
-//! so a page that shows one value while the daemon runs on another is
-//! explained in `docker logs`.
+//! the settings document's `installation` section and the metrics token
+//! file. There are no options for them (W4): they are set on the web
+//! interface, Settings -> Installation and Sensors.
 //!
 //! **Read once, at the start.** These values open sockets, size buffers
 //! and configure the PWM and the 1-Wire readers, so they can't change
@@ -23,39 +18,22 @@ use costos_config::installation::{self, Installation};
 use costos_core::{Kelvin, Reading, SensorFault};
 use costos_web::snapshot::EXTRA;
 
-/// The values given on the command line (each `None` when not given).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Flags {
-    /// `--web ADDR`.
-    pub web: Option<SocketAddr>,
-    /// `--history DAYS` (0 = no history, which the document can't say).
-    pub history_days: Option<u32>,
-    /// `--metrics URL`.
-    pub metrics: Option<String>,
-    /// `--metrics-token T`.
-    pub metrics_token: Option<String>,
-    /// `--metrics-raw-hours H`.
-    pub raw_hours: Option<u32>,
-    /// `--metrics-buffer-mb MB`.
-    pub buffer_mb: Option<u32>,
-    /// `--no-clock-wait` (`Some(false)`).
-    pub clock_wait: Option<bool>,
-    /// `--pwm-hz N`.
-    pub pwm_hz: Option<u32>,
-    /// `--onewire MAP`.
-    pub onewire: Option<String>,
-}
+/// Where the web interface listens when the settings' address can't be
+/// opened (`main.rs`): the default, on every interface, so a wrong
+/// address never locks out the only way to correct it.
+pub const FALLBACK_WEB: SocketAddr =
+    SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED), 8080);
 
 /// What `costosd` runs with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Effective {
-    /// Web interface address; `None` = no web interface.
-    pub web: Option<SocketAddr>,
+    /// Web interface address.
+    pub web: SocketAddr,
     /// Days of web history (0 = none).
     pub history_days: u32,
     /// VictoriaMetrics; `None` = no metrics.
     pub metrics: Option<String>,
-    /// Its token, from the secrets file or `--metrics-token`.
+    /// Its token, from the file `metrics-token`.
     pub token: Option<String>,
     /// Hours of samples kept uncompressed.
     pub raw_hours: u32,
@@ -65,91 +43,33 @@ pub struct Effective {
     pub clock_wait: bool,
     /// PWM frequency, Hz.
     pub pwm_hz: u32,
-    /// `--onewire`, if given (else the document's probes).
-    pub onewire_cli: Option<String>,
     /// The document's probes, slot → ROM ID.
     pub onewire: BTreeMap<u8, String>,
 }
 
-/// Document values, overridden by the flags given; logs each override.
-/// The document is already validated (`Settings::to_cycle_config` ran
-/// when its revision was loaded), so its web address parses.
-pub fn resolve(f: &Flags, i: &Installation, state_dir: &Path) -> Result<Effective, String> {
-    // Says which option overrides which document field.
-    let over = |flag: &str, field: &str| {
-        eprintln!("installation: {flag} overrides the settings' {field} (until W4 removes {flag})");
-    };
-    let web = if let Some(a) = f.web {
-        over("--web", "installation.web");
-        Some(a)
-    } else if i.web.is_empty() {
-        None
-    } else {
-        Some(
-            i.web
-                .parse()
-                .map_err(|e| format!("installation.web {}: {e}", i.web))?,
+/// The document's values and the token file. The document is already
+/// validated (`Settings::to_cycle_config` ran when its revision was
+/// loaded), so its web address parses.
+pub fn resolve(i: &Installation, state_dir: &Path) -> Result<Effective, String> {
+    let web = i
+        .web
+        .parse()
+        .map_err(|e| format!("installation.web {}: {e}", i.web))?;
+    let token = installation::read_token(state_dir).map_err(|e| {
+        format!(
+            "{}: {e}",
+            state_dir.join(installation::TOKEN_FILE).display()
         )
-    };
-    let pick = |flag: &str, field: &str, given: Option<u32>, doc: u32| {
-        given.map_or(doc, |v| {
-            over(flag, field);
-            v
-        })
-    };
-    let history_days = pick(
-        "--history",
-        "installation.history_days",
-        f.history_days,
-        i.history_days,
-    );
-    let raw_hours = pick(
-        "--metrics-raw-hours",
-        "installation.metrics.raw_hours",
-        f.raw_hours,
-        i.metrics.raw_hours,
-    );
-    let buffer_mb = pick(
-        "--metrics-buffer-mb",
-        "installation.metrics.buffer_mb",
-        f.buffer_mb,
-        i.metrics.buffer_mb,
-    );
-    let pwm_hz = pick("--pwm-hz", "installation.pwm_hz", f.pwm_hz, i.pwm_hz);
-    let metrics = if let Some(u) = &f.metrics {
-        over("--metrics", "installation.metrics.url");
-        Some(u.clone())
-    } else {
-        (!i.metrics.url.is_empty()).then(|| i.metrics.url.clone())
-    };
-    let clock_wait = f.clock_wait.map_or(i.metrics.clock_wait, |v| {
-        over("--no-clock-wait", "installation.metrics.clock_wait");
-        v
-    });
-    let token = if let Some(t) = &f.metrics_token {
-        over("--metrics-token", installation::TOKEN_FILE);
-        Some(t.clone())
-    } else {
-        installation::read_token(state_dir).map_err(|e| {
-            format!(
-                "{}: {e}",
-                state_dir.join(installation::TOKEN_FILE).display()
-            )
-        })?
-    };
-    if f.onewire.is_some() {
-        over("--onewire", "installation.onewire");
-    }
+    })?;
     Ok(Effective {
         web,
-        history_days,
-        metrics,
+        history_days: i.history_days,
+        metrics: (!i.metrics.url.is_empty()).then(|| i.metrics.url.clone()),
         token,
-        raw_hours,
-        buffer_mb,
-        clock_wait,
-        pwm_hz,
-        onewire_cli: f.onewire.clone(),
+        raw_hours: i.metrics.raw_hours,
+        buffer_mb: i.metrics.buffer_mb,
+        clock_wait: i.metrics.clock_wait,
+        pwm_hz: i.pwm_hz,
         onewire: i.slot_map(),
     })
 }
@@ -220,8 +140,10 @@ mod tests {
         assert!(out[2].is_none());
     }
 
+    /// The document's values and the token file; an empty metrics URL
+    /// means no metrics.
     #[test]
-    fn document_then_flags() {
+    fn from_the_document() {
         let dir = std::env::temp_dir().join(format!("costosd-install-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut i = Installation::default();
@@ -234,49 +156,16 @@ mod tests {
             },
         );
         installation::write_token(&dir, Some("abc")).unwrap();
-
-        // Nothing given: the document, and the token file.
-        let e = resolve(&Flags::default(), &i, &dir).unwrap();
-        assert_eq!(e.web, Some("0.0.0.0:8080".parse().unwrap()));
+        let e = resolve(&i, &dir).unwrap();
+        assert_eq!(e.web, FALLBACK_WEB, "the default is the fallback");
         assert_eq!(e.metrics.as_deref(), Some("http://vm:8428"));
         assert_eq!(e.token.as_deref(), Some("abc"));
         assert_eq!((e.history_days, e.pwm_hz, e.clock_wait), (7, 500, true));
         assert_eq!(e.onewire[&2], "28-0123456789ab");
-        assert!(e.onewire_cli.is_none());
-
-        // Every flag wins over its field.
-        let f = Flags {
-            web: Some("127.0.0.1:9000".parse().unwrap()),
-            history_days: Some(0),
-            metrics: Some("http://other:8428".into()),
-            metrics_token: Some("xyz".into()),
-            raw_hours: Some(3),
-            buffer_mb: Some(64),
-            clock_wait: Some(false),
-            pwm_hz: Some(1000),
-            onewire: Some("S2=28-aaaaaaaaaaaa".into()),
-        };
-        let e = resolve(&f, &i, &dir).unwrap();
-        assert_eq!(e.web, Some("127.0.0.1:9000".parse().unwrap()));
-        assert_eq!(e.metrics.as_deref(), Some("http://other:8428"));
-        assert_eq!(e.token.as_deref(), Some("xyz"));
-        assert_eq!(
-            (
-                e.history_days,
-                e.raw_hours,
-                e.buffer_mb,
-                e.pwm_hz,
-                e.clock_wait
-            ),
-            (0, 3, 64, 1000, false)
-        );
-        assert_eq!(e.onewire_cli.as_deref(), Some("S2=28-aaaaaaaaaaaa"));
-
-        // An empty web address and metrics URL: both off.
-        i.web.clear();
         i.metrics.url.clear();
-        let e = resolve(&Flags::default(), &i, &dir).unwrap();
-        assert_eq!((e.web, e.metrics), (None, None));
+        installation::write_token(&dir, None).unwrap();
+        let e = resolve(&i, &dir).unwrap();
+        assert_eq!((e.metrics, e.token), (None, None));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

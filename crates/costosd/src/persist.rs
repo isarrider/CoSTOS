@@ -14,8 +14,9 @@
 //! acknowledgement), so the file costs no SD wear; without it, a restart
 //! would give a pump that did not circulate three fresh starts and drop
 //! the alarm. A damaged file stops the start like damaged counters: an
-//! inhibit is never silently lifted. `costosd --acknowledge-alarms`
-//! clears them on purpose.
+//! inhibit is never silently lifted. An acknowledgement (Settings →
+//! Alarms, or the file `acknowledge-alarms`) clears them on purpose; a
+//! damaged file can only be deleted by hand, which clears them too.
 //!
 //! Every write is atomic (temporary file, `fsync`, rename, directory
 //! `fsync`), so the file is always either the old or the new state.
@@ -124,7 +125,7 @@ pub fn load_alarms(path: &Path) -> Result<SavedAlarms, String> {
     match fs::read_to_string(path) {
         Ok(text) => serde_json::from_str::<SavedAlarms>(&text).map_err(|e| {
             format!(
-                "{}: {e} (check the file, or start once with --acknowledge-alarms)",
+                "{}: {e} (check the file; deleting it clears the latched alarms and the pump inhibit, so only after the cause is fixed)",
                 path.display()
             )
         }),
@@ -225,6 +226,6 @@ mod tests {
         assert_eq!(back.since, 1_764_612_000);
         fs::write(&path, "{ broken").unwrap();
         let e = load_alarms(&path).unwrap_err();
-        assert!(e.contains("--acknowledge-alarms"), "{e}");
+        assert!(e.contains("deleting it"), "{e}");
     }
 }

@@ -121,7 +121,7 @@ pub fn problems(
             out.push(format!(
                 "VictoriaMetrics unreachable for {}{}: {} samples wait in memory ({mb:.1} MB of \
                  {max_mb:.0} MB, room for about {room_days:.0} more days), nothing is lost until \
-                 then. Check the --metrics address and that VictoriaMetrics runs \
+                 then. Check the metrics address (Settings -> Installation) and that VictoriaMetrics runs \
                  (v1.114.0 or later).",
                 human(d),
                 h.last_error

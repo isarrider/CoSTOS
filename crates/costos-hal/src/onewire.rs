@@ -418,35 +418,6 @@ fn scan(bus: &mut dyn OneWire, map: &BTreeMap<Slot, String>, state: &Mutex<State
     }
 }
 
-/// Parses a sensor map such as `S2=28-0123456789ab,S4=28-…`, the form of
-/// the `--onewire` option (the settings hold the same map as probes keyed
-/// by ROM ID).
-pub fn parse_map(text: &str) -> Result<BTreeMap<Slot, String>, String> {
-    let mut map = BTreeMap::new();
-    for part in text.split(',').map(str::trim).filter(|p| !p.is_empty()) {
-        let (name, rom) = part
-            .split_once('=')
-            .ok_or_else(|| format!("{part}: expected S<n>=<ROM ID>"))?;
-        let slot: Slot = name
-            .trim()
-            .strip_prefix(['S', 's'])
-            .and_then(|n| n.parse().ok())
-            .filter(|n| (2..=10).contains(n))
-            .ok_or_else(|| format!("{name}: a sensor S2 … S10 (S1 is the Pt1000)"))?;
-        let rom = rom.trim();
-        if !is_rom_id(rom) {
-            return Err(format!("{rom}: not a 1-Wire ROM ID like 28-0123456789ab"));
-        }
-        if map.values().any(|r| r == rom) {
-            return Err(format!("{rom}: used twice"));
-        }
-        if map.insert(slot, rom.to_owned()).is_some() {
-            return Err(format!("S{slot} given twice"));
-        }
-    }
-    Ok(map)
-}
-
 /// `28-0123456789ab`: family code, a dash, 12 hex digits.
 #[must_use]
 pub fn is_rom_id(s: &str) -> bool {
@@ -464,6 +435,11 @@ pub fn is_rom_id(s: &str) -> bool {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    /// A slot map from pairs.
+    fn map(pairs: &[(Slot, &str)]) -> BTreeMap<Slot, String> {
+        pairs.iter().map(|&(s, r)| (s, r.to_owned())).collect()
+    }
     use crate::sim::{SimHat, SimParams, SimSensor};
 
     fn c(v: f32) -> Reading {
@@ -508,18 +484,6 @@ mod tests {
         assert_eq!(judge(&mut t, Ok(55_500)), c(55.5));
     }
 
-    #[test]
-    fn maps() {
-        let m = parse_map("S2=28-0123456789ab, S10=28-aaaaaaaaaaaa").unwrap();
-        assert_eq!(m.get(&2).map(String::as_str), Some("28-0123456789ab"));
-        assert_eq!(m.len(), 2);
-        assert!(parse_map("S1=28-0123456789ab").is_err(), "S1 is the Pt1000");
-        assert!(parse_map("S2=nope").is_err());
-        assert!(parse_map("S2=28-0123456789ab,S3=28-0123456789ab").is_err());
-        assert!(parse_map("S2=28-0123456789ab,S2=28-aaaaaaaaaaaa").is_err());
-        assert!(parse_map("").unwrap().is_empty());
-    }
-
     /// The thread: one bulk conversion per round, values and faults per
     /// slot, unmapped slots `None`.
     #[test]
@@ -527,7 +491,11 @@ mod tests {
         let (hat, lines) = SimHat::new(SimParams::default());
         hat.set_onewire("28-000000000002", SimSensor::Value(45_250));
         hat.set_onewire("28-000000000003", SimSensor::PowerOnThen(60_000));
-        let map = parse_map("S2=28-000000000002,S3=28-000000000003,S4=28-000000000004").unwrap();
+        let map = map(&[
+            (2, "28-000000000002"),
+            (3, "28-000000000003"),
+            (4, "28-000000000004"),
+        ]);
         let cfg = OneWireConfig {
             period: Duration::from_millis(20),
             conversion: Duration::from_millis(5),
@@ -561,7 +529,7 @@ mod tests {
         let (hat, lines) = SimHat::new(SimParams::default());
         hat.set_onewire("28-000000000002", SimSensor::Value(45_000));
         hat.set_onewire("28-0000071a2b3c", SimSensor::Value(30_500));
-        let map = parse_map("S2=28-000000000002,S4=28-000000000004").unwrap();
+        let map = map(&[(2, "28-000000000002"), (4, "28-000000000004")]);
         let cfg = OneWireConfig {
             period: Duration::from_millis(20),
             conversion: Duration::from_millis(5),
@@ -606,8 +574,7 @@ mod tests {
             stale_after: Duration::from_secs(2),
             hold: Duration::from_millis(300),
         };
-        let r = OneWireReader::start(lines.onewire, parse_map(&format!("S2={rom}")).unwrap(), cfg)
-            .unwrap();
+        let r = OneWireReader::start(lines.onewire, map(&[(2, rom)]), cfg).unwrap();
         let wait = |want: Reading| {
             let t0 = Instant::now();
             while r.reading(2) != Some(want) && t0.elapsed() < Duration::from_secs(3) {
@@ -671,12 +638,8 @@ mod tests {
             stale_after: Duration::from_millis(100),
             hold: Duration::from_millis(50),
         };
-        let r = OneWireReader::start(
-            Box::new(SlowBus),
-            parse_map("S2=28-000000000002").unwrap(),
-            cfg,
-        )
-        .unwrap();
+        let r =
+            OneWireReader::start(Box::new(SlowBus), map(&[(2, "28-000000000002")]), cfg).unwrap();
         let t0 = Instant::now();
         while r.rounds().0 < 3 && t0.elapsed() < Duration::from_secs(3) {
             thread::sleep(Duration::from_millis(5));

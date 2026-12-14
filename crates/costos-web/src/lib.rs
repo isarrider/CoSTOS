@@ -40,7 +40,7 @@
 //! replaces the latest snapshot in a `watch` channel. Every open page
 //! receives the newest one; a slow browser skips seconds instead of
 //! holding anything up. The same call adds the second to the in-memory
-//! history (`--history`), which the web side reads under a lock.
+//! history (`installation.history_days`), which the web side reads under a lock.
 
 pub mod auth;
 pub mod diagram;

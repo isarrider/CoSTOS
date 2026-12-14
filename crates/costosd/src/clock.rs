@@ -19,7 +19,7 @@
 //! wrong wall clock nor a step of it disturbs them) and kept in the
 //! metric buffer as *held* (`crate::buffer`, "Held samples"): compressed
 //! like any other after the first hour, never sent, never given up on.
-//! The buffer's limit (`--metrics-buffer-mb`, 512 MB: over a year) is the
+//! The buffer's limit (`installation.metrics.buffer_mb`, 512 MB: over a year) is the
 //! only limit. When the clock is set, one shift (real time minus time
 //! since boot, [`ClockGate::poll`]) moves every held stamp to real time
 //! and they go out.
@@ -32,7 +32,7 @@
 //! | Set by hand (`date -s …`, then the file `clock-set` in the state directory) | the same: the file says "the clock is right now" (the kernel keeps reporting "unsynchronized" after a manual set, so it can't tell by itself); the file is removed once used |
 //! | Restart of costosd while holding | the held samples are saved with this boot's id and taken back after the start; after a reboot their stamps mean nothing any more and they are dropped (logged) |
 //! | Status can't be read (not Linux; a seccomp filter without `adjtimex`) | samples go out at once (logged once at the start) |
-//! | `--no-clock-wait` | the same, by choice |
+//! | clock wait off (Settings → Installation) | the same, by choice |
 //!
 //! **The status must not lapse.** The kernel's error estimate grows by
 //! 0.5 ms a second without a correction; past 16 s (32 000 s, about
