@@ -355,6 +355,7 @@ pub fn settings(who: Who<'_>, doc: &DocStatus, msg: Option<(bool, &str)>) -> Mar
                     li { a href="/settings/alarms" { "Alarms" } span class="hint" { " acknowledge latched alarms and the pump inhibit" } }
                     li { a href="/settings/clock" { "Clock" } span class="hint" { " confirm a clock set by hand" } }
                     li { a href="/settings/revisions" { "Revisions" } span class="hint" { " every applied change, restore an earlier one" } }
+                    li { a href="/settings/system" { "System" } span class="hint" { " when the pump runs, its speed, store maximum, anti-seize, emergency limits, checks" } }
                     li { a href="/settings/sensors" { "Sensors" } span class="hint" { " which 1-Wire probe is which, offsets, genuine or clone" } }
                     li { a href="/settings/installation" { "Installation" } span class="hint" { " web address, history, metrics, PWM frequency" } }
                     li { a href="/settings/users" { "Users" } span class="hint" { " who may change settings, passwords" } }
@@ -706,6 +707,157 @@ pub fn sensors(
     )
 }
 
+/// The text of `name` in a form (`None`: not in it, a switch that is off).
+fn form_text<'a>(form: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    form.iter()
+        .find(|(n, _)| n == name)
+        .map(|(_, v)| v.as_str())
+}
+
+/// One field of the system page: its input in the page's unit, its help,
+/// and the reference installation's value when the current one differs.
+fn system_field(
+    f: &crate::system::Field,
+    name: &str,
+    form: &[(String, String)],
+    reference: &[(String, String)],
+) -> Markup {
+    use crate::system::Kind;
+    let text = form_text(form, name).unwrap_or_default();
+    let refer = form_text(reference, name).unwrap_or_default();
+    let unit = match f.kind {
+        Kind::Num { unit, .. } | Kind::OptNum { unit, .. } | Kind::List { unit } => unit,
+        _ => "",
+    };
+    let changed = text.trim() != refer;
+    html! {
+        @match f.kind {
+            Kind::Bool => {
+                label class="check" {
+                    input type="checkbox" name=(name) checked[!text.is_empty()];
+                    " " (f.label)
+                }
+            }
+            _ => {
+                label {
+                    (f.label) @if !unit.is_empty() { ", " (unit) }
+                    @match f.kind {
+                        Kind::Num { min, max, step, .. } => {
+                            input name=(name) type="number" inputmode="decimal" required
+                                min=(min) max=(max) step=(step) value=(text);
+                        }
+                        Kind::OptNum { min, max, .. } => {
+                            input name=(name) type="number" inputmode="decimal"
+                                min=(min) max=(max) step="any" value=(text) placeholder="none";
+                        }
+                        Kind::Time => {
+                            input name=(name) type="time" required value=(text);
+                        }
+                        _ => {
+                            input name=(name) required value=(text) autocomplete="off";
+                        }
+                    }
+                }
+            }
+        }
+        @if !f.help.is_empty() || changed {
+            p class="hint" {
+                (f.help)
+                @if changed {
+                    " " span class="chip" title="the reference installation's value" {
+                        "reference: "
+                        @match f.kind {
+                            Kind::Bool => { @if refer.is_empty() { "off" } @else { "on" } }
+                            _ => { @if refer.is_empty() { "none" } @else { (refer) } @if !unit.is_empty() { " " (unit) } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Settings → System (W5): every control setting, by section, from the
+/// table in [`crate::system`]. `form`: what the fields show (the editing
+/// document, or what was typed when saving failed); `reference`: the
+/// reference installation as a form, shown beside a field that differs.
+#[must_use]
+pub fn system(
+    who: Who<'_>,
+    form: &[(String, String)],
+    reference: &[(String, String)],
+    msg: Option<(bool, &str)>,
+) -> Markup {
+    use crate::system::{Kind, SECTIONS, variant_name};
+    let body = |sec: &crate::system::Section| {
+        html! {
+            p class="hint" { (sec.intro) }
+            @for f in sec.fields {
+                @if let Kind::Variant(vars) = f.kind {
+                    @let kname = format!("{}.kind", f.path);
+                    @let chosen = form_text(form, &kname).unwrap_or_default();
+                    @let refer = form_text(reference, &kname).unwrap_or_default();
+                    fieldset class="variants" {
+                        legend { (f.label) }
+                        @for v in vars {
+                            div class="variant" {
+                                label class="check" {
+                                    input type="radio" name=(kname) value=(v.kind) checked[v.kind == chosen];
+                                    " " (v.label)
+                                    @if v.kind == refer && chosen != refer { " " span class="chip" { "reference" } }
+                                }
+                                @if !v.fields.is_empty() {
+                                    div class="sub" {
+                                        @for sub in v.fields {
+                                            (system_field(sub, &variant_name(f, v.kind, sub), form, reference))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        p class="hint" { (f.help) }
+                    }
+                } @else {
+                    (system_field(f, f.path, form, reference))
+                }
+            }
+        }
+    };
+    frame(
+        "settings · system",
+        Page::Settings,
+        Some(who),
+        &html! {
+            p class="crumbs" { a href="/settings" { "Settings" } " › System" }
+            (message(msg))
+            form method="post" action="/settings/system" {
+                (csrf_field(who))
+                @for sec in SECTIONS {
+                    @if sec.advanced {
+                        details class="card form" {
+                            summary { h2 { (sec.title) } }
+                            (body(sec))
+                        }
+                    } @else {
+                        section class="card form" {
+                            h2 { (sec.title) }
+                            (body(sec))
+                        }
+                    }
+                }
+                section class="card form" {
+                    p class="hint" {
+                        "Saving makes a draft; nothing changes before you apply it on the review page. "
+                        "These settings take effect within a second of applying, without a restart. "
+                        "A chip shows the reference installation's value where yours differs."
+                    }
+                    button type="submit" { "Save as draft and review" }
+                }
+            }
+        },
+    )
+}
+
 /// The alarms page (W3): what is active, what acknowledging clears, and
 /// the button when something is latched. `snap` is `None` before the
 /// first control second.
@@ -956,7 +1108,11 @@ pub fn review(who: Who<'_>, r: Option<&Review>, msg: Option<(bool, &str)>) -> Ma
                             tbody {
                                 @for row in &r.rows {
                                     tr {
-                                        td { code { (row.field) } @if row.restart { " " span class="chip" title="read at the start" { "restart" } } }
+                                        td {
+                                            code { (row.field) }
+                                            @if row.restart { " " span class="chip" title="read at the start" { "restart" } }
+                                            @if let Some(l) = crate::system::label_of(&row.field) { br; span class="hint" { (l) } }
+                                        }
                                         td { (row.from) }
                                         td { (row.to) }
                                     }

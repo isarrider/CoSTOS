@@ -348,3 +348,14 @@ details.htable summary { cursor: pointer; color: var(--muted); }
 .twrap table { border-collapse: collapse; font-size: 0.8rem; font-variant-numeric: tabular-nums; }
 .twrap th, .twrap td { padding: 0.2rem 0.5rem; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
 .twrap th { position: sticky; top: 0; background: var(--card); color: var(--muted); font-weight: 600; }
+/* Settings → System (W5). A choice (controller, start profile, flow)
+   is a set of radio buttons; only the chosen one's fields show (CSS
+   :has; a browser without it shows them all, which still works: only the
+   chosen one's fields are read). The advanced sections fold away. */
+fieldset.variants { border: 1px solid var(--line); border-radius: 0.35rem; margin: 0.6rem 0; padding: 0.3rem 0.7rem 0.5rem; }
+fieldset.variants legend { font-size: 0.95rem; padding: 0 0.3rem; }
+.variant .sub { margin-left: 1.6rem; }
+.variant:not(:has(> label input:checked)) > .sub { display: none; }
+.card.form input[type="radio"] { padding: 0; }
+details.card.form > summary { cursor: pointer; list-style-position: inside; }
+details.card.form > summary h2 { display: inline; }

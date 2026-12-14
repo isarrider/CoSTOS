@@ -21,6 +21,7 @@
 //! | `GET /settings` | The settings home: the revision in use, a waiting draft, the sections |
 //! | `GET/POST /settings/installation`, `POST …/token` | Web address, history, metrics, PWM frequency ([`doc`], W2); the metrics token (a file of its own) |
 //! | `GET/POST /settings/sensors` | Which 1-Wire probe is which, offsets, the clone check (W2) |
+//! | `GET/POST /settings/system` | The control settings: ΔT, store maximum, speed, anti-seize, emergency limits, plausibility checks, heat quantity, store ([`system`], W5) |
 //! | `GET /settings/review`, `POST /settings/apply`, `POST /settings/discard` | The draft's changes against the revision in use, apply or discard |
 //! | `GET/POST /settings/alarms` | Active alarms; acknowledging leaves a request for `costosd` ([`doc::ACKNOWLEDGE_FILE`], W3) |
 //! | `GET/POST /settings/clock` | The device's time beside the browser's; confirming a clock set by hand (`clock-set`, W3) |
@@ -47,6 +48,7 @@ pub mod doc;
 pub mod history;
 pub mod page;
 pub mod snapshot;
+pub mod system;
 
 use std::convert::Infallible;
 use std::io;
@@ -273,6 +275,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/settings/installation/token", post(token_post))
         .route("/settings/sensors", get(sensors_page).post(sensors_post))
+        .route("/settings/system", get(system_page).post(system_post))
         .route("/settings/alarms", get(alarms_page).post(alarms_post))
         .route("/settings/clock", get(clock_page).post(clock_post))
         .route("/settings/revisions", get(revisions_page))
@@ -785,6 +788,92 @@ async fn sensors_post(
             Redirect::to("/settings/review").into_response()
         }
         Some(Err(e)) => sensors_view(doc, &latest, &s, Some(f), Some((false, e))).await,
+        None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// The system page for a session. `posted`: the form as sent, when
+/// saving failed, so what was typed is shown again with the reason.
+async fn system_view(
+    doc: Arc<doc::Doc>,
+    s: &Session,
+    posted: Option<Vec<(String, String)>>,
+    msg: Option<(bool, String)>,
+) -> Response {
+    let r = blocking(move || -> Result<Vec<(String, String)>, String> {
+        match posted {
+            Some(f) => Ok(f),
+            None => Ok(system::form_of(&doc.editing()?.0)),
+        }
+    })
+    .await;
+    let Some(r) = r else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let who = page::Who {
+        user: &s.user,
+        csrf: &s.csrf,
+    };
+    match r {
+        Ok(form) => Html(
+            page::system(
+                who,
+                &form,
+                &system::form_of(&costos_config::Settings::reference()),
+                msg.as_ref().map(|(ok, m)| (*ok, m.as_str())),
+            )
+            .into_string(),
+        )
+        .into_response(),
+        Err(e) => (StatusCode::SERVICE_UNAVAILABLE, e).into_response(),
+    }
+}
+
+async fn system_page(
+    State(auth): State<Arc<Auth>>,
+    State(doc): State<Arc<doc::Doc>>,
+    headers: HeaderMap,
+) -> Response {
+    match current(&auth, &headers) {
+        Some((_, s)) => system_view(doc, &s, None, None).await,
+        None => to_login("/settings/system"),
+    }
+}
+
+async fn system_post(
+    State(auth): State<Arc<Auth>>,
+    State(doc): State<Arc<doc::Doc>>,
+    headers: HeaderMap,
+    Form(f): Form<Vec<(String, String)>>,
+) -> Response {
+    let csrf = f
+        .iter()
+        .find(|(k, _)| k == "csrf")
+        .map_or("", |(_, v)| v.as_str());
+    let s = match check_post(&auth, &headers, csrf) {
+        Ok((_, s)) => s,
+        Err(r) => return r,
+    };
+    let d = Arc::clone(&doc);
+    let user = s.user.clone();
+    let fields = f.clone();
+    let r = blocking(move || {
+        let (st, base) = d.editing()?;
+        // The page's own checks (numbers, ranges, times), then the
+        // document's (the control's, with the field named) when saving.
+        let new = system::apply(&fields, &st)?;
+        if new == st {
+            return Err("Nothing changed, so no draft was made.".to_owned());
+        }
+        d.save_draft(&new, base, &user)
+    })
+    .await;
+    match r {
+        Some(Ok(())) => {
+            eprintln!("web: {} saved a draft (system)", s.user);
+            Redirect::to("/settings/review").into_response()
+        }
+        Some(Err(e)) => system_view(doc, &s, Some(f), Some((false, e))).await,
         None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
@@ -1697,6 +1786,98 @@ mod tests {
     /// settings don't know is listed as found, with its value and check;
     /// giving it a slot makes a draft whose review marks the slot
     /// "restart"; two probes in one slot are refused with the reason.
+    #[tokio::test]
+    async fn system_page_edits_the_control_settings() {
+        let (_tx, rx) = watch::channel::<Latest>(None);
+        let st = state(rx, 2);
+        let app = router(st.clone());
+        let (cookie, csrf) = logged_in(&st, &app).await;
+
+        let r = send(app.clone(), "GET", "/settings/system", Some(&cookie), None).await;
+        assert_eq!(r.0, StatusCode::OK);
+        assert!(r.3.contains("Switch on at") && r.3.contains("Plausibility checks"));
+        // Durations in the page's units: 24 h, 7 days.
+        assert!(r.3.contains(r#"name="anti_seize.idle_limit_s""#) && r.3.contains(r#"value="24""#));
+
+        // The page's form, as a browser posts it, with edits.
+        let reference = costos_config::Settings::reference();
+        let mut form = system::form_of(&reference);
+        let mut set = |k: &str, v: &str| {
+            form.iter_mut().find(|(n, _)| n == k).unwrap().1 = v.into();
+        };
+        set("delta_t.on_k", "7");
+        set("delta_t.off_k", "9");
+        // URL-encoded as a browser does (°, spaces and commas included).
+        let enc = |t: &str| -> String {
+            t.bytes()
+                .map(|b| match b {
+                    b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' => {
+                        char::from(b).to_string()
+                    }
+                    _ => format!("%{b:02X}"),
+                })
+                .collect()
+        };
+        let body = |form: &[(String, String)]| {
+            let mut b = format!("csrf={}", enc(&csrf));
+            for (k, v) in form {
+                b.push_str(&format!("&{}={}", enc(k), enc(v)));
+            }
+            b
+        };
+        // Refused by the control's own check, named, shown again as typed.
+        let r = send(
+            app.clone(),
+            "POST",
+            "/settings/system",
+            Some(&cookie),
+            Some(&body(&form)),
+        )
+        .await;
+        assert_eq!(r.0, StatusCode::OK, "refused, shown again");
+        assert!(
+            r.3.contains("delta_t.off_k") && r.3.contains(r#"value="9""#),
+            "{}",
+            r.3
+        );
+        assert!(st.doc.draft().is_none());
+
+        let mut set = |k: &str, v: &str| {
+            form.iter_mut().find(|(n, _)| n == k).unwrap().1 = v.into();
+        };
+        set("delta_t.off_k", "3");
+        set("anti_seize.idle_limit_s", "48");
+        set("speed.profile.kind", "ramp");
+        let r = send(
+            app.clone(),
+            "POST",
+            "/settings/system",
+            Some(&cookie),
+            Some(&body(&form)),
+        )
+        .await;
+        assert_eq!(r.1, "/settings/review");
+        let d = st.doc.draft().unwrap();
+        assert!((d.settings.delta_t.on_k - 7.0).abs() < 1e-6);
+        assert_eq!(d.settings.anti_seize.idle_limit_s, 172_800);
+        assert_eq!(
+            d.settings.speed.profile,
+            costos_config::Profile::Ramp {
+                percent_per_second: 10
+            }
+        );
+        // Applies without a restart.
+        let r = send(app.clone(), "GET", "/settings/review", Some(&cookie), None).await;
+        assert!(
+            r.3.contains("delta_t.on_k") && !r.3.contains(">restart<"),
+            "{}",
+            r.3
+        );
+        // The page now shows the draft, and the reference beside it.
+        let r = send(app.clone(), "GET", "/settings/system", Some(&cookie), None).await;
+        assert!(r.3.contains(r#"value="48""#) && r.3.contains("reference: 24"));
+    }
+
     #[tokio::test]
     async fn sensors_assign_a_found_probe() {
         let (tx, rx) = watch::channel::<Latest>(None);
