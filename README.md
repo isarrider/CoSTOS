@@ -107,7 +107,7 @@ So far:
 | `crates/costos-pt1000` | Pt1000 measurement for the discrete HAT front end: GPIO pulse timestamps to °C (outlier rejection, exact comparator-ramp model, self-test calibration from two or three references, Callendar–Van Dusen), checked against the board's ngspice netlist; jitter example | 🟢 ready for the bench test |
 | `crates/costos-hal` | The HAT's hardware layer: every line behind small traits, implemented for Linux (GPIO character device with kernel edge timestamps, sysfs PWM, kernel 1-Wire with bulk conversion) and as a simulated HAT; the S1 reader (reference calibration every few seconds), the 1-Wire reader (power-on value, jumps, CRC), the DS18B20 genuine/clone check (ROM and scratchpad only), pump PWM with readback check, the heartbeat that only beats while control cycles succeed, and the watchdog self-test | 🟢 waiting for the board |
 | `crates/costos-bringup` | Bench tests of a new HAT with 🟢🟡🔴 verdicts: S1 against a resistor, the 1-Wire sensors and their map, the watchdog with the pump terminal, the PWM, the relay; all also with `--sim` ([bring-up](docs/bring-up.md)) | 🟢 waiting for the board |
-| `crates/costos-web` | The web interface: server-rendered pages (maud, axum), live system diagram over Server-Sent Events with htmx, JSON status API, its own per-second history in memory with charts (`--history`, `/history`, `/api/history`), users and login (Argon2id, first user with a one-time setup code from the log, sessions, CSRF, guessing guard); assets embedded, no JavaScript build | 🟡 overview, history, login done; settings pages next |
+| `crates/costos-web` | The web interface: server-rendered pages (maud, axum), live system diagram over Server-Sent Events with htmx, JSON status API, its own per-second history in memory with charts (`--history`, `/history`, `/api/history`), users and login (Argon2id, first user with a one-time setup code from the log, sessions, CSRF, guessing guard); assets embedded, no JavaScript build | 🟡 overview, history, login and the settings pages done; events next |
 | `crates/costos-config` | The settings document (strict JSON, validated by the control crates' own checks), generic and reference defaults ([`reference.json`](crates/costos-config/reference.json)), revision store with atomic writes, author, draft → review → apply, field-by-field diff, restore and fallback; `costosd` uses a new revision from its next control second | 🟡 milestone 4 started |
 | `crates/costosd` | The daemon: settings, counters and latched alarms from the state directory (an inhibited pump stays off across restarts until acknowledged on Settings → Alarms), the control loop against a backend (the simulator; the BX's values from vbus2influx for **shadow mode** with a second-by-second comparison; or the HAT with `--hat`, beside the BX with `--hat --shadow`), status lines, logged interventions, alarms and differences to the BX; Docker image `ghcr.io/isarrider/costos` | 🟡 shadow mode ready, HAT backend waiting for the board |
 | `tools/sim` | ngspice circuit simulations of the HAT, and the Python yield simulation (ARCHITECTURE 8.2) | 🟢 |
@@ -145,7 +145,10 @@ address, the history days, the VictoriaMetrics address and its token
 (pushing the `costos_*` series next to the `vbus2influx_*` ones,
 [ARCHITECTURE 6.5](docs/ARCHITECTURE.md#65-victoriametrics-push-and-buffering))
 and the PWM frequency; **Sensors** says which 1-Wire probe is which,
-with its offset and a genuine-or-clone check. Every change is saved as a
+with its offset and a genuine-or-clone check; **System** holds the
+control: when the pump runs (ΔT), its speed and start profile, the store
+maximum, the anti-seize run, the emergency limits and the plausibility
+checks, each with its unit, range and the reference value. Every change is saved as a
 draft, reviewed and applied as a numbered revision; one that CoSTOS can
 only read at a start makes it restart by itself.
 
