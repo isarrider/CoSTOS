@@ -202,6 +202,16 @@ impl CycleState {
         self.heat.counters
     }
 
+    /// The counters of a restored backup (Settings → Backup): everything
+    /// else carries on as it is, so a running pump isn't disturbed.
+    #[must_use]
+    pub const fn with_counters(self, counters: Counters) -> Self {
+        Self {
+            heat: HeatState::from_counters(counters),
+            ..self
+        }
+    }
+
     /// A restart of the daemon: control and supervisor start fresh (the
     /// supervisor latched, 4.2), while the alarms, the inhibit and the
     /// counters are kept, as the daemon persists them.
