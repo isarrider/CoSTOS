@@ -140,7 +140,9 @@ a day), and `/api/history?seconds=3600` gives the same data as JSON.
 `/events` lists what happened (the pump on and off, alarms, safety
 interventions, sensor faults, differences to the BX, settings changes
 and who made them, starts and stops), newest first and filtered by kind;
-`/api/events?since=N` gives the same as JSON. The header switches between
+`/api/events?since=N` gives the same as JSON. For more than looking (reading the
+settings, acknowledging alarms from Home Assistant), Settings → API
+tokens makes a token per integration, revocable. The header switches between
 light, dark and auto.
 
 **Settings** (login; the first user is made with a setup code from
