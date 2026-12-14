@@ -525,6 +525,43 @@ fn restart_during_stagnation_cooldown_stays_off() {
 /// An overcast winter day behind the trees: no solar run, but the idle
 /// pump gets its anti-seize run, 10 s at 100 % in the midday window, and
 /// nothing else.
+/// SW8: S4 and S5 fitted the wrong way round on a sunny day. The control
+/// stays safe (the flow/return switch-off then never holds the pump on),
+/// and the "flow and return swapped" alarm comes within the first hour of
+/// real running: 10 min into a run plus 5 min of the flow below the
+/// return. It inhibits nothing: the day's heat still arrives.
+#[test]
+fn swapped_flow_and_return_raise_their_alarm() {
+    let mut s = Scenario::summer_day();
+    // The reference installation's S1 correction (8.4): the collector
+    // difference the checks see is then the real one.
+    s.offsets.collector = costos_core::Kelvin::from_const(8.0);
+    s.faults = vec![Fault {
+        target: Target::Sensor(3),
+        kind: Kind::Swapped,
+        from: 0,
+        until: None,
+    }];
+    let r = run(&s);
+    let first_on = r.samples.iter().find(|x| x.output.percent() > 0).unwrap().t;
+    let alarm = r.first_alarm(|a| a.flow_return_swapped).unwrap();
+    assert!(
+        alarm >= first_on + 900,
+        "not before 15 min of running: {alarm}"
+    );
+    assert!(
+        alarm <= first_on + 3 * H,
+        "{alarm} vs first start {first_on}"
+    );
+    assert!(r.samples.iter().all(|x| !x.inhibit));
+    assert!(r.heat_kwh > 10.0, "{} kWh", r.heat_kwh);
+    // No other plausibility check is fooled by it.
+    assert_eq!(
+        r.first_alarm(|a| a.no_circulation || a.delta_t_too_high),
+        None
+    );
+}
+
 #[test]
 fn winter_day_only_anti_seize() {
     let mut s = Scenario::summer_day();

@@ -37,6 +37,9 @@ pub enum Kind {
     /// The pump gets its signal but doesn't turn (blocked rotor, failed
     /// electronics): no flow, whatever the duty. Only for [`Target::Pump`].
     Stuck,
+    /// S4 and S5 fitted the wrong way round: S4 reads the return's
+    /// temperature and S5 the flow's (SW8). Given on either of the two.
+    Swapped,
 }
 
 /// One injected fault, active from `from` to `until` (exclusive; `None` =
@@ -89,6 +92,14 @@ impl SensorLayer {
     /// A value that isn't a valid temperature (NaN) becomes
     /// [`SensorFault::ReadError`].
     pub fn read(&mut self, t: u32, temps: [f32; 5]) -> [Reading; 5] {
+        let mut temps = temps;
+        if self
+            .faults
+            .iter()
+            .any(|f| f.kind == Kind::Swapped && f.active(t))
+        {
+            temps.swap(3, 4);
+        }
         let mut out = [Err(SensorFault::Missing); 5];
         for (i, (slot, temp)) in out.iter_mut().zip(temps).enumerate() {
             let fault = self
@@ -109,7 +120,7 @@ impl SensorLayer {
                     None => Err(SensorFault::Missing),
                 },
                 // A stuck pump is not a sensor fault; no fault: fresh value.
-                Some(Kind::Stuck) | None => {
+                Some(Kind::Stuck | Kind::Swapped) | None => {
                     if let Some(l) = last {
                         *l = Some((temp, t));
                     }
