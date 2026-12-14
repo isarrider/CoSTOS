@@ -84,6 +84,8 @@ pub struct SavedAlarms {
     pub delta_t_too_high: bool,
     /// Night circulation.
     pub night_circulation: bool,
+    /// Flow and return swapped (SW8).
+    pub flow_return_swapped: bool,
     /// Pump inhibited.
     pub inhibit: bool,
     /// When saved, Unix seconds (0 = unknown).
@@ -99,6 +101,7 @@ impl SavedAlarms {
             no_circulation: l.alarms.no_circulation,
             delta_t_too_high: l.alarms.delta_t_too_high,
             night_circulation: l.alarms.night_circulation,
+            flow_return_swapped: l.alarms.flow_return_swapped,
             inhibit: l.inhibit,
             since,
         }
@@ -113,6 +116,7 @@ impl SavedAlarms {
                 no_circulation: self.no_circulation,
                 delta_t_too_high: self.delta_t_too_high,
                 night_circulation: self.night_circulation,
+                flow_return_swapped: self.flow_return_swapped,
             },
             inhibit: self.inhibit,
         }

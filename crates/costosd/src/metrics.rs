@@ -19,7 +19,7 @@
 //! | `costos_store_max_reached` | 1 while the store maximum stops loading |
 //! | `costos_safety_*` | supervisor flags: `collector_emergency`, `store_emergency`, `min_off_time`, `sensor_unknown`; 1 while active |
 //! | `costos_inhibit` | 1 while the monitor inhibits the pump |
-//! | `costos_alarm{kind="…"}` | 1 while active: `sensor`, `store_max`, `no_circulation`, `delta_t_too_high`, `night_circulation` |
+//! | `costos_alarm{kind="…"}` | 1 while active: `sensor`, `store_max`, `no_circulation`, `delta_t_too_high`, `night_circulation`, `flow_return_swapped` |
 //! | `costos_heat_power_w` | heat output into the store now, W (flow from the duty × ρc × (S4 − S5)); not written with the pump off |
 //! | `costos_heat_wh_total`, `costos_heat_loss_wh_total`, `costos_pump_seconds_total`, `costos_starts_total`, `costos_pump_wh_total`, `costos_collector_hot_seconds_total` | the counters |
 //! | `costos_speed_level_percent` | the speed control's inner level: the PI controller's integral part (BX-like steps: the current step speed); with `costos_PWM_0_10V_A` and `costos_delta_t` against `costos_setting_speed_setpoint_k` it shows how the controller works |
@@ -315,6 +315,7 @@ pub fn sample(
         ("no_circulation", a.no_circulation),
         ("delta_t_too_high", a.delta_t_too_high),
         ("night_circulation", a.night_circulation),
+        ("flow_return_swapped", a.flow_return_swapped),
     ] {
         line(
             &mut s,

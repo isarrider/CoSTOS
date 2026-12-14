@@ -1,5 +1,5 @@
 {
-  "format": 3,
+  "format": 4,
   "delta_t": {
     "on_k": 5.0,
     "off_k": 2.0,
@@ -54,7 +54,11 @@
     "night_collector_rise_k": 3.0,
     "night_store_drop_k": 0.5,
     "night_from": "23:00",
-    "night_to": "05:00"
+    "night_to": "05:00",
+    "swapped_after_s": 600,
+    "swapped_collector_over_store_k": 5.0,
+    "swapped_margin_k": 1.0,
+    "swapped_for_s": 300
   },
   "heat": {
     "flow": {

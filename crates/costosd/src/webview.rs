@@ -209,6 +209,10 @@ pub fn snapshot(out: &CycleOutput, ctx: Context<'_>) -> Snapshot {
         (a.no_circulation, "no circulation"),
         (a.delta_t_too_high, "ΔT too high"),
         (a.night_circulation, "circulation at night"),
+        (
+            a.flow_return_swapped,
+            "flow and return sensors swapped? (S4 colder than S5 while the loop carries heat)",
+        ),
     ] {
         if on {
             alarms.push(text.to_owned());

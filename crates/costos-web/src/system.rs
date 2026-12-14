@@ -553,6 +553,30 @@ pub const SECTIONS: &[Section] = &[
                 Kind::Time,
                 "The next morning.",
             ),
+            field(
+                "monitor.swapped_after_s",
+                "Flow and return swapped: look after the pump has run",
+                duration("min", 60.0, 120.0),
+                "S4 colder than S5 while the loop carries heat means the two are fitted the wrong way round; at a start S5 reacts first, so only a run that has settled counts. 0 = check off.",
+            ),
+            field(
+                "monitor.swapped_collector_over_store_k",
+                "… with the collector warmer than the store bottom by",
+                kelvin(1.0, 50.0),
+                "",
+            ),
+            field(
+                "monitor.swapped_margin_k",
+                "… and the flow colder than the return by",
+                kelvin(0.1, 20.0),
+                "",
+            ),
+            field(
+                "monitor.swapped_for_s",
+                "… for",
+                duration("min", 60.0, 120.0),
+                "",
+            ),
         ],
     },
     Section {

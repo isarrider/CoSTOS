@@ -1379,6 +1379,7 @@ mod tests {
                 no_circulation: true,
                 delta_t_too_high: false,
                 night_circulation: false,
+                flow_return_swapped: false,
             },
             inhibit: true,
         };

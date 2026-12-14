@@ -55,7 +55,7 @@ use serde::{Deserialize, Serialize};
 
 /// Version of the document format. Raised when a field changes meaning;
 /// a document of another version is rejected rather than guessed at.
-pub const FORMAT: u32 = 3;
+pub const FORMAT: u32 = 4;
 
 /// The whole settings document.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -393,6 +393,10 @@ pub struct Monitor {
     pub night_from: String,
     /// `"HH:MM"`.
     pub night_to: String,
+    pub swapped_after_s: u64,
+    pub swapped_collector_over_store_k: f32,
+    pub swapped_margin_k: f32,
+    pub swapped_for_s: u64,
 }
 
 /// Where the flow for the heat quantity comes from.
@@ -678,6 +682,10 @@ impl Settings {
                 night_store_drop_k: m.night_store_drop.get(),
                 night_from: format_time(m.night_from),
                 night_to: format_time(m.night_to),
+                swapped_after_s: m.swapped_after.get(),
+                swapped_collector_over_store_k: m.swapped_collector_over_store.get(),
+                swapped_margin_k: m.swapped_margin.get(),
+                swapped_for_s: m.swapped_for.get(),
             },
             heat: Heat {
                 flow: match h.flow {
@@ -806,6 +814,13 @@ impl Settings {
             night_store_drop: kelvin(m.night_store_drop_k, "monitor.night_store_drop_k")?,
             night_from: parse_time(&m.night_from, "monitor.night_from")?,
             night_to: parse_time(&m.night_to, "monitor.night_to")?,
+            swapped_after: Seconds::new(m.swapped_after_s),
+            swapped_collector_over_store: kelvin(
+                m.swapped_collector_over_store_k,
+                "monitor.swapped_collector_over_store_k",
+            )?,
+            swapped_margin: kelvin(m.swapped_margin_k, "monitor.swapped_margin_k")?,
+            swapped_for: Seconds::new(m.swapped_for_s),
         };
         let h = &self.heat;
         let flow = match &h.flow {
