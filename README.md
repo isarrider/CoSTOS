@@ -148,7 +148,8 @@ and the PWM frequency; **Sensors** says which 1-Wire probe is which,
 with its offset and a genuine-or-clone check; **System** holds the
 control: when the pump runs (ΔT), its speed and start profile, the store
 maximum, the anti-seize run, the emergency limits and the plausibility
-checks, each with its unit, range and the reference value. Every change is saved as a
+checks, each with its unit, range and the reference value, and the
+store's size and shape, which the overview draws. Every change is saved as a
 draft, reviewed and applied as a numbered revision; one that CoSTOS can
 only read at a start makes it restart by itself.
 
