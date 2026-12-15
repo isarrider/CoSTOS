@@ -10,6 +10,7 @@
 //! | `GET /events` | The event log ([`events`]): pump, alarms, safety, sensors, shadow differences, settings, the daemon, users; newest first, `?kind=alarm`, `?before=SEQ` for older |
 //! | `GET /api/events` | The same as JSON, oldest first: `?since=SEQ` (the last one seen; default 0 = all kept) and `&limit=N` (default 500, at most 5000) |
 //! | `GET /api/status` | The latest [`Snapshot`] as JSON (with the 1-Wire probes on the HAT), for scripts and Home Assistant |
+//! | `GET /api/history/long` | the long history from VictoriaMetrics ([`vmhistory`], read only): `?seconds=N` (the last N seconds of the wall clock, 1 h … 400 days; default 90 days) and `&points=N`. The same JSON as `/api/history` (`kept_seconds` and `memory_bytes` 0); 404 without a metrics address, 502 when VictoriaMetrics fails. Answers are reused for 5 min |
 //! | `GET /api/history` | CoSTOS's own short-term history ([`history`]), averaged down: `?seconds=3600` (the last hour; default: all kept) or `?from=MS&to=MS` (Unix ms), and `&points=N` (default 720, at most 5000). Columnar JSON |
 //! | `GET /api/settings` | The settings in use as JSON (the settings document; no secrets are in it). **Needs an API token** ([`tokens`]) |
 //! | `POST /api/alarms/acknowledge` | Acknowledges the latched alarms and the inhibit, as Settings → Alarms does, logged with the token's name. **Needs an API token** |
@@ -60,6 +61,7 @@ pub mod page;
 pub mod snapshot;
 pub mod system;
 pub mod tokens;
+pub mod vmhistory;
 
 use std::convert::Infallible;
 use std::io;
@@ -107,6 +109,14 @@ pub struct AppState {
     pub events: SharedEvents,
     /// The API tokens ([`tokens`]).
     pub tokens: Arc<tokens::Tokens>,
+    /// Recent answers of the long history ([`vmhistory`]).
+    pub vm: Arc<vmhistory::Cache>,
+}
+
+impl FromRef<AppState> for Arc<vmhistory::Cache> {
+    fn from_ref(s: &AppState) -> Self {
+        Arc::clone(&s.vm)
+    }
 }
 
 impl FromRef<AppState> for Arc<tokens::Tokens> {
@@ -222,6 +232,7 @@ impl Web {
             doc,
             events: Arc::clone(&events),
             tokens: Arc::new(toks),
+            vm: Arc::new(vmhistory::Cache::default()),
         };
         std::thread::Builder::new()
             .name("costos-web".into())
@@ -383,6 +394,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/events", get(events_api))
         .route("/api/status", get(status))
         .route("/api/history", get(history_api))
+        .route("/api/history/long", get(history_long_api))
         .route("/healthz", get(healthz))
         .route("/assets/{file}", get(asset))
         .route("/login", get(login_page).post(login_post))
@@ -2041,6 +2053,42 @@ async fn history_api(State(h): State<SharedHistory>, Query(q): Query<HistoryQuer
     Json(series).into_response()
 }
 
+/// Query parameters of `/api/history/long`.
+#[derive(Debug, Default, serde::Deserialize)]
+struct LongQuery {
+    /// The last N seconds (wall clock), 1 h … [`vmhistory::MAX_SECONDS`].
+    seconds: Option<u64>,
+    /// At most this many points (default 720).
+    points: Option<usize>,
+}
+
+/// The long history from VictoriaMetrics ([`vmhistory`]): the same JSON
+/// as `/api/history`. 404 without a metrics address, 502 when
+/// VictoriaMetrics doesn't answer (the text says why).
+async fn history_long_api(
+    State(doc): State<Arc<doc::Doc>>,
+    State(vm): State<Arc<vmhistory::Cache>>,
+    Query(q): Query<LongQuery>,
+) -> Response {
+    let Some(src) = doc.metrics_source() else {
+        return (
+            StatusCode::NOT_FOUND,
+            "no VictoriaMetrics address set (Settings -> Installation): only the local history",
+        )
+            .into_response();
+    };
+    let seconds = q.seconds.unwrap_or(90 * 86_400);
+    let points = q.points.unwrap_or(DEFAULT_POINTS);
+    // The queries block (ureq) and can take seconds over a year: off the
+    // runtime's only thread, so the live page keeps updating meanwhile.
+    let now_s = now_ms().div_euclid(1000);
+    match tokio::task::spawn_blocking(move || vm.read(&src, seconds, points, now_s)).await {
+        Ok(Ok(series)) => Json(series).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_GATEWAY, format!("VictoriaMetrics: {e}")).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
 /// The logged-in user for the header, if any.
 fn who_of(auth: &Auth, headers: &HeaderMap) -> Option<Session> {
     current(auth, headers).map(|(_, s)| s)
@@ -2063,15 +2111,18 @@ async fn index(
 async fn history_page(
     State(h): State<SharedHistory>,
     State(auth): State<Arc<Auth>>,
+    State(doc): State<Arc<doc::Doc>>,
     headers: HeaderMap,
 ) -> Html<String> {
     let capacity = h.read().unwrap_or_else(PoisonError::into_inner).capacity();
+    // With VictoriaMetrics set up, the page offers the long ranges too.
+    let long = doc.metrics_source().is_some();
     let s = who_of(&auth, &headers);
     let who = s.as_ref().map(|s| page::Who {
         user: &s.user,
         csrf: &s.csrf,
     });
-    Html(page::history(capacity, who).into_string())
+    Html(page::history(capacity, long, who).into_string())
 }
 
 /// Now, Unix ms (the users pages' events: they happen on the wall
@@ -2345,6 +2396,7 @@ mod tests {
             )),
             events: Arc::new(Mutex::new(events::EventLog::memory(100))),
             tokens: Arc::new(tokens::Tokens::in_memory()),
+            vm: Arc::new(vmhistory::Cache::default()),
         }
     }
 
@@ -3326,5 +3378,64 @@ mod tests {
         let (_, body) = get_text(app, "/api/history?from=1000000&to=1009000").await;
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(v["t"].as_array().unwrap().len(), 10);
+    }
+
+    /// `/api/history/long`: 404 without a metrics address (and the page
+    /// offers no long ranges); with one, VictoriaMetrics' answer in the
+    /// same JSON, asked with the metrics token; 502 when it is gone.
+    #[tokio::test]
+    async fn history_long_route() {
+        let (_tx, rx) = watch::channel::<Latest>(None);
+        let st = state(rx, 3600);
+        let app = router(st.clone());
+        let (code, body) = get_text(app.clone(), "/api/history/long?seconds=7776000").await;
+        assert_eq!(code, StatusCode::NOT_FOUND, "{body}");
+        let (_, page) = get_text(app.clone(), "/history").await;
+        assert!(page.contains(r#"data-long="0""#), "{page}");
+
+        let (url, seen) = vmhistory::fake_vm::start(|q| {
+            if q.contains("costos_temperature_") {
+                vec![("costos_temperature_01", 55.0)]
+            } else {
+                Vec::new()
+            }
+        });
+        let mut s = costos_config::Settings::reference();
+        s.installation.metrics.url = url;
+        costos_config::store::Store::open(st.doc.state_dir().join("settings"), 10)
+            .unwrap()
+            .save(&s, 1, "test", "metrics", 2)
+            .unwrap();
+        st.doc.set_token(Some("vm-secret")).unwrap();
+        let (code, body) =
+            get_text(app.clone(), "/api/history/long?seconds=7776000&points=90").await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["step_seconds"], 86_400, "90 days in 90 points");
+        let t = v["t"].as_array().unwrap();
+        assert!((90..=92).contains(&t.len()), "{}", t.len());
+        assert_eq!(v["temps"][0][3], 55.0);
+        assert!(v["temps"][1][3].is_null());
+        assert_eq!(
+            seen.auth.lock().unwrap().as_deref(),
+            Some("Bearer vm-secret")
+        );
+        let (_, page) = get_text(app.clone(), "/history").await;
+        assert!(page.contains(r#"data-long="1""#), "{page}");
+
+        // VictoriaMetrics gone: 502 with the reason.
+        let free = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        s.installation.metrics.url = format!("http://127.0.0.1:{free}");
+        costos_config::store::Store::open(st.doc.state_dir().join("settings"), 10)
+            .unwrap()
+            .save(&s, 2, "test", "gone", 3)
+            .unwrap();
+        let (code, body) = get_text(app, "/api/history/long?seconds=86400").await;
+        assert_eq!(code, StatusCode::BAD_GATEWAY);
+        assert!(body.contains("VictoriaMetrics"), "{body}");
     }
 }

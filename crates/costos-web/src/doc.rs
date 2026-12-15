@@ -189,6 +189,20 @@ impl Doc {
         self.store.discard_draft().map_err(|e| e.to_string())
     }
 
+    /// Where the long history is read from ([`crate::vmhistory`]): the
+    /// metrics address of the revision in use and the metrics token.
+    /// `None` without an address (no VictoriaMetrics set up).
+    pub fn metrics_source(&self) -> Option<crate::vmhistory::Source> {
+        let url = self.active().ok()?.settings.installation.metrics.url;
+        if url.trim().is_empty() {
+            return None;
+        }
+        Some(crate::vmhistory::Source {
+            url,
+            token: installation::read_token(&self.state_dir).ok().flatten(),
+        })
+    }
+
     /// Whether a metrics token is set.
     pub fn token_set(&self) -> bool {
         installation::read_token(&self.state_dir).is_ok_and(|t| t.is_some())

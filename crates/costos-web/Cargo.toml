@@ -14,6 +14,9 @@ argon2 = "0.6.0"
 # multipart: the backup upload (Settings -> Backup).
 axum = { version = "0.8", features = ["multipart"] }
 getrandom = "0.4.4"
+# The long history: query_range on VictoriaMetrics (vmhistory.rs), the
+# same client costosd pushes with.
+ureq = { version = "3", default-features = false, features = ["json"] }
 # API tokens are kept as SHA-256 hashes (tokens.rs).
 sha2 = "0.10"
 maud = "0.27"

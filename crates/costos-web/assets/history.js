@@ -1,6 +1,9 @@
 /* CoSTOS history charts (ARCHITECTURE 7, slice 3).
  *
- * Reads CoSTOS's own in-memory history from /api/history and draws three
+ * Reads CoSTOS's own in-memory history from /api/history (the last
+ * installation.history_days, every second) and, where VictoriaMetrics is
+ * set up (data-long="1"), the longer ranges from /api/history/long (read
+ * only, up to a year, see vmhistory.rs). Both answer the same JSON. Draws
  * charts on one shared time axis, as small multiples (never two y-scales
  * in one chart):
  *
@@ -15,7 +18,8 @@
  * point, with one tooltip listing every series at that time (mouse,
  * touch, and the arrow keys once a chart has focus). Legend entries
  * toggle their series. A preset row picks the range; the page refetches
- * every 60 s and keeps the old drawing (dimmed) while loading. A table
+ * every 60 s (a long range: every 10 min, the server keeps its answer for
+ * 5 min anyway) and keeps the old drawing (dimmed) while loading. A table
  * view below gives every value without hovering.
  *
  * Plain JavaScript, no build, no library: SVG drawn by hand, like the
@@ -27,6 +31,8 @@
   const root = document.getElementById("history");
   if (!root) return;
   const capacityS = Number(root.dataset.capacity || 0);
+  // VictoriaMetrics set up: the ranges beyond capacityS come from there.
+  const long = root.dataset.long === "1";
 
   const SVGNS = "http://www.w3.org/2000/svg";
   const TEMPS = [
@@ -42,6 +48,8 @@
     ["1 h", 3600], ["6 h", 6 * 3600], ["24 h", 86400],
     ["7 days", 7 * 86400], ["31 days", 31 * 86400],
   ];
+  // Only from VictoriaMetrics: beyond what CoSTOS keeps itself.
+  const LONG_PRESETS = [["90 days", 90 * 86400], ["1 year", 365 * 86400]];
 
   // --- state -------------------------------------------------------------
   let rangeS = Math.min(86400, capacityS);
@@ -57,23 +65,34 @@
   const tip = root.querySelector(".htip");
   const tableBox = root.querySelector("details.htable");
 
-  if (capacityS <= 0) {
+  if (capacityS <= 0 && !long) {
     status.textContent =
       "No history is kept. Set the days on Settings -> Installation.";
     return;
   }
+  if (capacityS <= 0) rangeS = 7 * 86400;
 
   // Presets up to the history length kept, plus "all" when it is longer
-  // than the last preset that fits.
+  // than the last preset that fits. With VictoriaMetrics, the longer
+  // presets too; they are marked (a different source, coarser steps).
   const presets = PRESETS.filter(([, s]) => s <= capacityS);
-  if (!presets.some(([, s]) => s === capacityS)) {
+  if (capacityS > 0 && !presets.some(([, s]) => s === capacityS)) {
     presets.push(["all " + fmtSpan(capacityS), capacityS]);
+  }
+  if (long) {
+    for (const p of PRESETS.concat(LONG_PRESETS)) {
+      if (p[1] > capacityS) presets.push(p);
+    }
   }
   for (const [label, s] of presets) {
     const b = document.createElement("button");
     b.type = "button";
     b.textContent = label;
     b.dataset.seconds = String(s);
+    if (s > capacityS) {
+      b.classList.add("vm");
+      b.title = "from VictoriaMetrics";
+    }
     b.addEventListener("click", () => {
       rangeS = s;
       load();
@@ -91,13 +110,23 @@
   function fmtSpan(s) {
     return s % 86400 === 0 ? s / 86400 + " days" : Math.round(s / 3600) + " h";
   }
+  // What one point stands for: "10 s", "30 min", "6 h", "1 day".
+  function fmtStep(s) {
+    if (s >= 86400) return s / 86400 + (s === 86400 ? " day" : " days");
+    if (s >= 3600) return s / 3600 + " h";
+    return s >= 60 ? s / 60 + " min" : s + " s";
+  }
   function two(n) {
     return String(n).padStart(2, "0");
   }
+  // withDate: false "14:05", true "03.12. 14:05", "date" "03.12." (axis
+  // labels over months, where the time of day is always 00:00).
   function fmtTime(ms, withDate) {
     const d = new Date(ms);
     const hm = two(d.getHours()) + ":" + two(d.getMinutes());
-    return withDate ? two(d.getDate()) + "." + two(d.getMonth() + 1) + ". " + hm : hm;
+    const dm = two(d.getDate()) + "." + two(d.getMonth() + 1) + ".";
+    if (withDate === "date") return dm;
+    return withDate ? dm + " " + hm : hm;
   }
   function fmtNum(v, digits) {
     return v === null || v === undefined || Number.isNaN(v) ? "–" : v.toFixed(digits);
@@ -119,7 +148,7 @@
   // Time ticks at whole minutes/hours/days in local time.
   function timeTicks(t0, t1, want) {
     const steps = [60, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400,
-      172800, 604800].map((s) => s * 1000);
+      172800, 604800, 1209600, 2419200, 4838400].map((s) => s * 1000);
     const raw = (t1 - t0) / Math.max(1, want);
     const step = steps.find((s) => s >= raw) || steps[steps.length - 1];
     // Align to local midnight so "06:00" lands on 06:00.
@@ -186,6 +215,8 @@
     const t0 = data.t[0];
     const t1 = data.t[n - 1] + data.step_seconds * 1000;
     const withDate = t1 - t0 > 36 * 3600 * 1000;
+    // Over a fortnight the axis labels are whole days: the date alone.
+    const axisDate = t1 - t0 > 14 * 86400 * 1000 ? "date" : withDate;
     const width = Math.max(320, chartBox.clientWidth);
     const gapMs = data.step_seconds * 1000 * 1.5;
     // Alarm or inhibit at each point.
@@ -292,7 +323,7 @@
         el("line", { x1: x(t), x2: x(t), y1: M.t, y2: M.t + ph, class: "hgrid" }, svg);
         if (last) {
           const tx = el("text", { x: x(t), y: H - 6, class: "hlabel", "text-anchor": "middle" }, svg);
-          tx.textContent = fmtTime(t, withDate);
+          tx.textContent = fmtTime(t, axisDate);
         }
       }
       el("line", { x1: M.l, x2: width - M.r, y1: M.t + ph, y2: M.t + ph, class: "haxis" }, svg);
@@ -394,9 +425,8 @@
     const head = document.createElement("div");
     head.className = "thead";
     const step = data.step_seconds;
-    head.textContent = fmtTime(data.t[i], true) +
-      (step > 1 ? "  (" + (step >= 3600 ? step / 3600 + " h" : step >= 60 ? step / 60 + " min"
-        : step + " s") + " mean)" : "");
+    head.textContent = fmtTime(data.t[i], data.step_seconds >= 86400 ? "date" : true) +
+      (step > 1 ? "  (" + fmtStep(step) + " mean)" : "");
     tip.appendChild(head);
     if (data.alarm[i] || data.inhibit[i]) {
       const a = document.createElement("div");
@@ -465,18 +495,36 @@
 
   // --- loading -----------------------------------------------------------
   let loading = false;
+  let lastLoad = 0;
   async function load() {
     if (loading) return;
     loading = true;
+    lastLoad = Date.now();
     markPreset();
     root.classList.add("loading");
-    const points = Math.min(1200, Math.max(120, Math.round(chartBox.clientWidth || 720)));
+    // Beyond what CoSTOS keeps itself: VictoriaMetrics (read only).
+    const fromVm = rangeS > capacityS;
+    // About a point per pixel; from VictoriaMetrics at most 400, so a
+    // year is daily means (12 h points would zigzag between morning and
+    // afternoon) and 90 days are 6 h ones (the server rounds the step up
+    // to a whole minute, hour or day).
+    const points = Math.min(fromVm ? 400 : 1200,
+      Math.max(120, Math.round(chartBox.clientWidth || 720)));
+    const url = (fromVm ? "/api/history/long" : "/api/history") +
+      "?seconds=" + rangeS + "&points=" + points;
+    if (fromVm) status.textContent = "Asking VictoriaMetrics …";
     try {
-      const r = await fetch("/api/history?seconds=" + rangeS + "&points=" + points);
-      if (!r.ok) throw new Error(r.status + " " + r.statusText);
+      const r = await fetch(url);
+      // The server's own words (VictoriaMetrics' error, a refused token).
+      if (!r.ok) throw new Error(r.status + " " + ((await r.text()) || r.statusText));
       data = await r.json();
+      // Over two months the dates get their year ("15.12.2025 – …").
+      const longSpan = rangeS > 60 * 86400;
+      const fmtEnd = (ms) => longSpan
+        ? fmtTime(ms, "date") + new Date(ms).getFullYear()
+        : fmtTime(ms, true);
       const span = data.t.length
-        ? fmtTime(data.t[0], true) + " – " + fmtTime(data.t[data.t.length - 1], true)
+        ? fmtEnd(data.t[0]) + " – " + fmtEnd(data.t[data.t.length - 1])
         : "";
       const st = data.step_seconds;
       const kept = data.kept_seconds >= 86400
@@ -484,14 +532,22 @@
         : (data.kept_seconds / 3600).toFixed(1) + " h";
       status.textContent = span + (st > 1
         ? "  ·  each point is the mean of " +
-          (st >= 3600 ? st / 3600 + " h" : st >= 60 ? st / 60 + " min" : st + " s")
-        : "") + "  ·  kept: " + kept + " in " + (data.memory_bytes / 1e6).toFixed(2) + " MB";
+          fmtStep(st)
+        : "") + (fromVm
+        ? "  ·  from VictoriaMetrics"
+        : "  ·  kept: " + kept + " in " + (data.memory_bytes / 1e6).toFixed(2) + " MB");
       cursor = null;
       tip.hidden = true;
       draw();
       fillTable();
     } catch (e) {
-      status.textContent = "Could not load the history: " + e.message;
+      if (fromVm) {
+        // Don't leave the last range's charts standing as if they were this one.
+        data = null;
+        draw();
+      }
+      status.textContent = (fromVm ? "Could not read VictoriaMetrics: " : "Could not load the history: ") +
+        e.message;
     } finally {
       root.classList.remove("loading");
       loading = false;
@@ -503,6 +559,10 @@
     clearTimeout(resizeTimer);
     resizeTimer = setTimeout(draw, 150);
   });
-  setInterval(load, 60000);
+  // Every minute; a range from VictoriaMetrics every ten (its points are
+  // hours apart, and each refresh is ten queries there).
+  setInterval(() => {
+    if (rangeS <= capacityS || Date.now() - lastLoad >= 600000) load();
+  }, 60000);
   load();
 })();

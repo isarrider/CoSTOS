@@ -463,7 +463,8 @@ pub fn installation(
                     h2 { "Metrics (VictoriaMetrics)" }
                     label { "Address (http://HOST:PORT; empty = no metrics)"
                         input name="metrics_url" value=(f.metrics_url) placeholder="http://victoriametrics:8428" autocomplete="off"; }
-                    p class="hint" { "VictoriaMetrics v1.114.0 or later (the samples are sent zstd-compressed). The token is set below, outside the settings." }
+                    p class="hint" { "VictoriaMetrics v1.114.0 or later (the samples are sent zstd-compressed). The token is set below, outside the settings. "
+                        "With an address, History also offers 90 days and a year, read from here (read only)." }
                     label { "While it can't be reached: hours kept uncompressed (1–24)"
                         input name="raw_hours" type="number" min="1" max="24" required value=(f.raw_hours); }
                     label { "All waiting samples together at most, MB (1–4096)"
@@ -510,7 +511,8 @@ pub fn installation(
                     "Sent to VictoriaMetrics as a bearer token. Kept in its own file in the state directory, "
                     "never in a settings revision, and never shown here. "
                     @if token_set { strong { "A token is set." } } @else { "No token is set." }
-                    " Used from the next start of CoSTOS."
+                    " Used for sending from the next start of CoSTOS; History reads with it at once. "
+                    "Behind vmauth the token needs read rights (/api/v1/query_range) too, not only the import."
                 }
                 form method="post" action="/settings/installation/token" {
                     (csrf_field(who))
@@ -1553,9 +1555,11 @@ pub fn events(
 
 /// The history page: the frame for `history.js`, which draws the charts
 /// from `/api/history`. `capacity_s` is the history length kept
-/// (`installation.history_days`), 0 = off.
+/// (`installation.history_days`), 0 = off. `long`: VictoriaMetrics is set
+/// up, so the ranges beyond it (up to a year) come from there
+/// (`/api/history/long`, [`crate::vmhistory`]).
 #[must_use]
-pub fn history(capacity_s: usize, who: Option<Who<'_>>) -> Markup {
+pub fn history(capacity_s: usize, long: bool, who: Option<Who<'_>>) -> Markup {
     html! {
         (DOCTYPE)
         html lang="en" {
@@ -1569,10 +1573,13 @@ pub fn history(capacity_s: usize, who: Option<Who<'_>>) -> Markup {
             body {
                 header {
                     span class="brand" { "CoSTOS" }
-                    span class="mode" { "history, from memory" }
+                    span class="mode" {
+                        @if long { "history, from memory and VictoriaMetrics" }
+                        @else { "history, from memory" }
+                    }
                     (nav(Page::History, who))
                 }
-                main id="history" data-capacity=(capacity_s) {
+                main id="history" data-capacity=(capacity_s) data-long=(if long { "1" } else { "0" }) {
                     div class="hbar" {
                         div class="presets" role="group" aria-label="Time range" {}
                         span class="hstatus" { "Loading …" }
@@ -1735,7 +1742,7 @@ mod tests {
         };
         let pages = [
             overview(Some(&Snapshot::example()), None).into_string(),
-            history(60, None).into_string(),
+            history(60, false, None).into_string(),
             login(None, "/").into_string(),
             settings(who, &DocStatus::default(), None).into_string(),
             sensors(who, &[], "0", false, None).into_string(),
