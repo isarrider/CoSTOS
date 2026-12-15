@@ -1198,8 +1198,21 @@ supply).
   24 h in which every request failed**, a large warning banner (decided
   2026-12-08): how long, the last error, how much waits, how many more
   days fit in the buffer. Series `costos_metrics_held` and
-  `costos_metrics_failing_seconds` for Grafana. Still open: a full buffer
-  as an event (and an MQTT alarm).
+  `costos_metrics_failing_seconds` for Grafana.
+- **Events and mails** (15 Dec 2026, `costosd` `metricswatch.rs`), so a
+  person hears of it without looking at the page. Each comes once per
+  episode; with "system" ticked on Settings → Integrations they are
+  mailed (6.7):
+
+  | Event | When | Level | Rating |
+  |---|---|---|---|
+  | VictoriaMetrics unreachable | every request has failed for **1 h** (a VictoriaMetrics update or a router restart makes none), with the last error, what waits and how many more days fit | warning | 🟢 |
+  | "Solved: VictoriaMetrics reachable again after about …" | the first request that succeeds after that | info, mailed with "cleared" | 🟢 |
+  | The metrics buffer is 80 % full | the buffer holds 80 % of its limit (with 512 MB that is months of outage) | warning | 🟢 |
+  | Metrics samples are being dropped | the dropped count grows: the oldest samples are lost for good | alarm | 🟢 |
+
+  The last two may come again once the buffer has fallen below half.
+  An MQTT alarm comes with MQTT, if ever (10.2).
 
 **Precision (decided 2 Dec 2026).** Measured and computed as finely as
 the electronics allow, *shown and sent* in 0.1 K, like vbus2influx and
@@ -1243,7 +1256,8 @@ Optional, off by default, set up under Settings → Integrations.
     under-voltage, store maximum reached;
   - safety interventions: collector emergency shutdown, store hard limit,
     watchdog trip seen after a restart;
-  - VictoriaMetrics unreachable for longer than a set time, buffer full;
+  - VictoriaMetrics unreachable for an hour, its buffer 80 % full,
+    samples dropped (6.5, built 15 Dec 2026);
   - CoSTOS started after an unclean stop or a power cut;
   - **cleared:** a second mail when the alarm is gone.
 - **No mail floods:** one mail per alarm kind until it clears, a minimum
@@ -1269,7 +1283,7 @@ from the plan above:
 | Settings | `mail` section of the settings document (format 5): on/off, server, port, STARTTLS / TLS / unencrypted, user, sender, recipients, a link to the web interface, the minimum gap (15 min), and four switches: alarms, safety, CoSTOS itself, "also when it's over". Checked by `costos_config::mail` (addresses, no login over an unencrypted connection). Applies live, no restart | 🟢 |
 | Password | Its own file `mail-password` in the state directory (0600), set or removed on the page, never shown, never in a revision (like the metrics token) | 🟢 |
 | Settings → Integrations | The form (draft → review → apply), the password, and **Send test mail**, which sends with the saved settings and shows the server's answer | 🟢 |
-| What triggers a mail | **The event log** (7.4 slice 2): every alarm and warning of the switched-on kinds (sensor faults, no circulation, ΔT too high, night circulation, swapped sensors, the inhibit; supervisor interventions; the daemon's own problems: the watchdog, the clock, VictoriaMetrics unreachable), and with "cleared" the matching "it's over" events and acknowledgements. Not the store maximum (a full store on a sunny day is normal), not the pump, shadow differences, settings or users | 🟢 the same words as the overview and `/events` |
+| What triggers a mail | **The event log** (7.4 slice 2): every alarm and warning of the switched-on kinds (sensor faults, no circulation, ΔT too high, night circulation, swapped sensors, the inhibit; supervisor interventions; the daemon's own problems: the watchdog, the clock, VictoriaMetrics unreachable for an hour, the metrics buffer 80 % full or dropping samples, 6.5), and with "cleared" the matching "it's over" events and acknowledgements. Not the store maximum (a full store on a sunny day is normal), not the pump, shadow differences, settings or users | 🟢 the same words as the overview and `/events` |
 | Unclean stop | A marker file `running` in the state directory, created at the start, removed at a clean stop; still there means a power cut, a crash, a kill or the stall guard, logged as a warning event (and mailed) | 🟢 |
 | No floods | `costosd` `mailer.rs`: the first event opens a batch, sent 30 s later (events that come together share a mail) and never sooner than the gap after the last one; everything in between joins it, at most 100 events a mail. A flapping sensor: one mail per gap | 🟢 tested |
 | Content | Subject: the first alarm or warning (+ how many more); text: each event with local date and time, then the values now (every configured sensor, the pump, the inhibit, active alarms and problems), then the links to the web interface and `/events` | 🟢 |
@@ -1341,7 +1355,7 @@ memory, independent of VictoriaMetrics, so the web interface can show
 | Time stamps | The same as the metrics: wall clock in shadow mode, the simulator's own time line otherwise; a clock step back clears it (it must stay sorted) | 🟢 |
 | `GET /api/history` | The own memory. `?seconds=3600` (the last hour, counted back from the newest sample) or `?from=MS&to=MS` (Unix ms), `&points=N` (default 720, at most 5 000). Averaged down into equal buckets of whole seconds: means for temperatures, speeds and power (pump off = 0 W), the last state, flags true if set at any second (a one-second alarm never averages away). Columnar JSON: `step_seconds`, `t`, `temps` (S1…S8), `speed`, `requested`, `bx_speed`, `delta_t`, `heat_w`, `delta_t_status`, `alarm`, `inhibit`, `intervention`; `null` where a bucket had no valid value | 🟢 |
 | Restart | **Kept across a clean stop** (2026-12-10): written once at SIGTERM as `history.bin` in the state directory (the packed blocks as they are, about 11 MB for 31 days of HAT data, atomic), read and removed at the next start, so an update or a reboot keeps it. Every block is checked at loading; a damaged file is dropped with a warning. A crash or a power cut starts empty (nothing written while running: SD wear); a clock behind the saved history clears it (said in the log). VictoriaMetrics keeps the long view | 🟢 |
-| Page `/history` | `assets/history.js`, plain JavaScript drawing SVG (no library, no build). Three or four charts as small multiples on one time axis, never two y-scales in one chart: temperatures °C in two charts, solar loop and store (S1–S5) and heating and fresh water (S6–S10, shown only where measured), at most five series each so every sensor keeps a distinct colour in the fixed order (sensors without any value are left out), pump speed % (CoSTOS solid, requested dashed, the BX in shadow mode), heat output W. Periods with an alarm or the inhibit shaded in all three. One crosshair across the charts snaps to the nearest point; one tooltip lists every series there, values first (mouse, touch, and the arrow keys on a focused chart). Legend entries switch series off and on. Range presets (1 h, 6 h, 24 h, 7 days, 31 days, up to `--history`), refetch every 60 s (the old drawing stays, dimmed, while loading), and a table view with every point. Colours: the validated eight-slot categorical order, stepped for the light and the dark surface (checked with the palette validator; three light slots are below 3:1, so tooltip and table carry every value too). Steps are rounded up to readable lengths (2 min, not 81 s) | 🟢 |
+| Page `/history` | `assets/history.js`, plain JavaScript drawing SVG (no library, no build). Three or four charts as small multiples on one time axis, never two y-scales in one chart: temperatures °C in two charts, solar loop and store (S1–S5) and heating and fresh water (S6–S10, shown only where measured), at most five series each so every sensor keeps a distinct colour in the fixed order (sensors without any value are left out), pump speed % (CoSTOS solid, requested dashed, the BX in shadow mode), heat output W. Periods with an alarm or the inhibit shaded in all three. One crosshair across the charts snaps to the nearest point; one tooltip lists every series there, values first (mouse, touch, and the arrow keys on a focused chart). Legend entries switch series off and on. Range presets (1 h, 6 h, 24 h, 7 days, 31 days, up to the history days kept; beyond them from VictoriaMetrics), refetch every 60 s (the old drawing stays, dimmed, while loading), and a table view with every point. Colours: the validated eight-slot categorical order, stepped for the light and the dark surface (checked with the palette validator; three light slots are below 3:1, so tooltip and table carry every value too). Steps are rounded up to readable lengths (2 min, not 81 s) | 🟢 |
 | Longer ranges | From VictoriaMetrics, read only (below). The own memory stays the part that always works | 🟢 |
 | Cost to the control loop | One push per second under a write lock held for nanoseconds (packing a block every ten minutes: well under a millisecond). A query copies the block list under the read lock (shared, microseconds) and unpacks after releasing it, so the loop never waits for a browser. All 31 days: about 0.2 s here, around a second on a Pi; 7 days about 45 ms here (one zstd context per thread, reused) | 🟢 |
 
