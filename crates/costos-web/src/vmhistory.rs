@@ -21,7 +21,7 @@
 //!
 //! | Chart value | PromQL per bucket |
 //! |---|---|
-//! | S1 … S10 | `avg_over_time({__name__=~"costos_temperature_(0[1-9]|10)"}[step]) keep_metric_names`: one query, the name says which sensor (not `_11`/`_12`, which shadow mode mirrors from the BX and the charts don't show) |
+//! | S1 … S10 | `avg_over_time({__name__=~"costos_temperature_(0[1-9]\|10)"}[step]) keep_metric_names`: one query, the name says which sensor (not `_11`/`_12`, which shadow mode mirrors from the BX and the charts don't show) |
 //! | Pump speed, requested | `avg_over_time(costos_PWM_0_10V_A[step])`, `…costos_requested_percent…` |
 //! | The BX's speed (shadow mode) | `avg_over_time(vbus2influx_PWM_0_10V_A[step])` (only where vbus2influx writes to the same VictoriaMetrics) |
 //! | ΔT | `avg_over_time(costos_delta_t[step])` |
