@@ -1,6 +1,14 @@
 # CoSTOS architecture
 
-Status: **draft for discussion**. Implementation has started with milestone 1 (section 10): `costos-core` (types, ΔT control) and `costos-safety` (solar pump supervisor); everything else is still a plan.
+Status (15 Dec 2026): **the software is built, the hardware is not yet.**
+The control and safety crates, the simulation, the daemon with its
+VictoriaMetrics push, the web interface with every settings page, shadow
+mode against the BX and the HAT backend exist and are tested (section 10).
+Waiting: the RevB board (ready to order), its bench test, the DS18B20s,
+and weeks of shadow mode on the real system before the switch-over (9).
+Not built: manual mode, the setup wizard, MQTT (10.2). Each section says
+what is implemented and what is still a plan; where the two differ, the
+"Implemented" notes are right.
 
 CoSTOS is an open-source controller for solar thermal systems. It runs on a
 Raspberry Pi 4 or 5 (a Pi 3 B / B+ should work too), is written in
@@ -43,8 +51,8 @@ CoSTOS without risking the system.
   simulator (`--sim`, `--days`, `--speed` …, `--hat-sim`), shadowing the
   BX through vbus2influx (`--shadow`, `--vbus-*`, also beside the HAT
   before the changeover), `--no-watchdog-test`, `--status-every`. The
-  production options `costosd` has today (metrics, history, web address,
-  1-Wire map, PWM, acknowledging alarms, the settings commands) exist
+  production options `costosd` had (metrics, history, web address,
+  1-Wire map, PWM, acknowledging alarms, the settings commands) existed
   only because the interface couldn't change anything yet; they moved
   into the web interface (10.2, W2–W5) and were removed (W4).
 - **Only looking needs no login** (decided 2026-12-08): the pages and
@@ -80,11 +88,11 @@ input for a V40 flowmeter), 4 semiconductor relays for speed control, 1
 potential-free relay and 2 PWM outputs (512 Hz, about 11 V, switchable to
 0–10 V).
 
-The vbus2influx data shows which of these are used here. Before
-implementation starts, that list has to be written down in
-[`docs/installation.md`](installation.md) (started, still incomplete): sensor
-positions (collector, store bottom, store top, return, …), which relay
-drives which pump or valve, and the pump models and their PWM profiles.
+The vbus2influx data shows which of these are used here. That list is
+written down in [`docs/installation.md`](installation.md) (its open points
+at the end): sensor positions (collector, store bottom, store top, flow,
+return, …), which relay drives which pump, the pump model and its PWM
+profile.
 This is the **acceptance spec**. CoSTOS is done when it reproduces the BX
 Plus behaviour for this installation.
 
@@ -93,22 +101,27 @@ Plus behaviour for this installation.
 ## 3. System overview
 
 ```
-             ┌──────────────────── Raspberry Pi 3 / 4 / 5 ──────────────────────────┐
-             │                                                                      │
- Pt1000 ───► │  sensors task ──► ┌──────────────┐    ┌──────────────┐               │
- sensors     │  (SPI / I²C)      │ control core │──► │  safety      │──► outputs ───┼──► PWM (watchdog-gated) ──► HE pump (230 V permanent)
-             │                   │ (pure Rust)  │    │  supervisor  │    task       ├──► optional relay ──► cut-off relay, valve
- V40 pulses ►│  pulse counter ─► └──────────────┘    └──────────────┘               │
-             │                          │                    │                     │
-             │                          ▼                    ▼                     │
-             │                    state + events ───► telemetry: VictoriaMetrics / MQTT / HTTP
-             │                                                                      │
-             │  systemd watchdog ◄── heartbeat           hardware watchdog (/dev/watchdog)
-             └──────────────────────────────────────────────────────────────────────┘
+             ┌─────────────────────── Raspberry Pi 3 / 4 / 5 + HAT ─────────────────────────┐
+             │                                                                               │
+ S1 Pt1000 ─►│  S1 reader (ramp front end, ┌──────────────┐    ┌──────────────┐               │
+ (collector) │  GPIO edge timestamps)  ──► │ control core │──► │  safety      │──► pump ──────┼──► PWM (watchdog-gated) ──► HE pump (230 V permanent)
+ S2–S10      │  1-Wire reader (two w1  ──► │ (pure Rust)  │    │  supervisor  │    + readback ├──► optional relay (REL1, REL2)
+ DS18B20 ───►│  buses, kernel w1_therm)    └──────────────┘    └──────────────┘               │
+ (or VBus) ─►│  (shadow: the BX's values        │                    │                        │
+             │   from vbus2influx)              ▼                    ▼                        │
+             │                         state + events ───► VictoriaMetrics push, web interface│
+             │                                              (HTTP, SSE, JSON), e-mail         │
+             │  systemd/Docker restart ◄── stall guard     HAT watchdog ◄── heartbeat (GPIO)  │
+             └───────────────────────────────────────────────────────────────────────────────┘
                      │
-                     └── outside the SBC: independent overtemperature cut-out,
-                         relay outputs default to OFF without a heartbeat
+                     └── outside the Pi: the HAT's hardware watchdog forces the PWM low
+                         without a heartbeat; relay outputs default to OFF
 ```
+
+The loop is one `costos_cycle::step` per second (`costos-cycle`), the
+same function the simulation runs; the daemon around it is `costosd`
+(6.3). The pump's flow is estimated from its speed (a calibrated table,
+8.4), there is no flowmeter input.
 
 The control loop runs at **1 Hz**. Solar thermal systems are slow, so 1 Hz
 is plenty, and a fixed rate keeps timing behaviour easy to reason about.
@@ -160,7 +173,7 @@ because it may only switch off. Who does what:
 
 | Protection | Where | Why there |
 |---|---|---|
-| Open, short, CRC error, power-on value, stale, jump (5.1) | Hardware layer (`costos-hw-linux`) and daemon | Only they see the chip's fault bits and the reading times; they hand the core a fault instead of a value |
+| Open, short, CRC error, power-on value, stale, jump (5.1) | Hardware layer (`costos-hal`) and daemon | Only they see the chip's fault bits and the reading times; they hand the core a fault instead of a value |
 | Plausible range per sensor role (6.1 rule 18) | Core (`PlausibleRange`), applied before any function sees a reading | One place, the same for control and supervisor |
 | Unknown sensor → off | Control functions **and** supervisor | Defence in depth: either one alone stops the pump |
 | Store maximum (60–85 °C) | Control function (6.2) | Stops *loading*; an ordinary limit, not an emergency |
@@ -783,10 +796,12 @@ costos/
 │  ├─ costos-hal/        # the HAT: line traits, Linux (gpio-cdev, sysfs PWM, w1) and a simulated HAT; S1 and 1-Wire readers, pump + readback, watchdog
 │  ├─ costos-bringup/    # bench tests of the HAT with verdicts (docs/bring-up.md)
 │  ├─ costos-sim/        # thermal model of collector + store, used for tests and dry runs
-│  ├─ costos-config/     # settings document (JSON), validation into the core configs, revision store; later schema metadata and migrations
-│  ├─ costos-web/        # web interface: server-rendered pages (maud), htmx handlers, SSE streams
-│  └─ costosd/           # daemon: scheduler, tasks, HTTP API, MQTT, VictoriaMetrics push + buffer, systemd
-├─ assets/               # vendored htmx, htmx SSE extension, uPlot, CSS, icons (embedded in the binary)
+│  ├─ costos-config/     # settings document (JSON), validation into the core configs, revision store, draft and diff
+│  ├─ costos-web/        # web interface: server-rendered pages (maud, axum), SSE, history, events, login, settings, tokens, backup
+│  │  └─ assets/          # vendored htmx + SSE extension, CSS, history.js (embedded in the binary)
+│  └─ costosd/           # daemon: control loop, backends (HAT, simulator, shadow), VictoriaMetrics push + buffer, mail, systemd
+├─ hardware/hat/         # the HAT's KiCad project (after the RevB order, 10.2 H4)
+├─ tools/                # ngspice, yield simulation, VBus analyses, flow recheck, fab checks (Python)
 ├─ tests/replay/        # recorded BX Plus days, the replay test data (8.1)
 └─ docs/
 ```
@@ -827,13 +842,13 @@ Pi; a later microcontroller port (13.5) comes for free. 🟢 low, 🟡 some,
 | 12 | **CI job** builds both crates for a bare-metal target (`riscv32imafc-unknown-none-elf`) | 🔴 `std` creeps back in unnoticed | 🟢 the build fails the moment it does | 🟢 one CI job |
 | 13 | **Tests for the edge cases**: sensor NaN or missing, counters near their maximum, 10 years of simulated runtime, a winter with the collector at −30 °C, ΔT of −60 K, negative heat flow | 🟡 these bugs only show after years in the field | 🟢 found in CI in seconds | 🟡 written once |
 | 14 | **Temperatures and ΔT are signed** (`f32`), never an unsigned type; ΔT may be negative (cold collector −20 °C, store 45 °C → ΔT −65 K) | 🔴 an unsigned value underflows below 0 °C: −1 °C becomes a huge positive number, the pump starts on a frozen collector | 🟢 −40 °C is just a number | 🟢 |
-| 15 | **Sign extension in the drivers** (`costos-hw-linux`): the LTC2983 returns a 24-bit two's-complement result, the DS18B20 a signed 16-bit value; both are converted to `i32` with the sign kept | 🔴 the classic driver bug: −0.5 °C reads as about +16,000 °C (LTC2983) or +4,000 °C (DS18B20) | 🟢 tested with fixed negative raw values from the datasheets | 🟢 a unit test per driver |
+| 15 | **Sign kept in the drivers** (`costos-hal`): the DS18B20's signed 16-bit value is sign-extended by the kernel's `w1_therm` and read as signed millidegrees (`i32`); S1 comes from the ramp front end through Callendar–Van Dusen, which covers −40 °C and below (`costos-pt1000`). (The PT edition's LTC2983, not built, would return 24-bit two's complement.) | 🔴 the classic driver bug: −10 °C reads as about +4,000 °C (DS18B20) | 🟢 tested: −10.125 °C read back as −10,125 m°C (`costos-hal` `linux.rs`), the CVD table down to −40 °C | 🟢 a unit test per reader |
 | 16 | **Negative heat flow** (return warmer than flow, e.g. the daily pump kick with a cold collector) is not subtracted from the `u64` heat counter: positive heat goes into `costos_heat_wh`, negative into a separate `costos_heat_loss_wh` | 🔴 adding a negative value to an unsigned counter underflows, or the counter drops | 🟢 both counters only grow; losses stay visible | 🟢 |
 | 17 | **Time differences with `saturating_sub`** (e.g. "seconds since pump start") | 🟡 `now - start` underflows if the order is ever wrong (restart, restored state) | 🟢 0 instead of a wrap or a panic | 🟢 |
 | 18 | **Plausibility ranges per sensor role** (5.1), negative values included: collector −40 … +250 °C, store 0 … +110 °C; outside = fault (rule 5) | 🟡 a broken sensor could still look plausible | 🟢 in winter −25 °C on the collector is normal, −60 °C is a fault | 🟢 config with defaults |
 | 19 | **Speed controller clamps its output and integrator** (0–100 %, anti-windup) | 🟡 after a long cold phase the integrator keeps growing, and the pump runs at full speed for minutes after the sun comes out | 🟢 the PI controller restarts cleanly | 🟢 |
 
-Not under these rules: `costos-sim`, `costos-config`, `costos-hw-linux`,
+Not under these rules: `costos-sim`, `costos-config`, `costos-hal`,
 `costos-web` and `costosd` stay normal Rust with `std`. Finer timing exists
 only at the edges and never reaches the core: the hardware layer measures
 the pump feedback duty from edge timestamps (75 Hz signal) and hands the
@@ -936,32 +951,37 @@ From its ESPHome configuration (`Software/hardware/interval.yaml` and friends):
 
 ### 6.3 Runtime
 
-- `tokio`, but with one **deterministic control task** at 1 Hz. Sensor
-  reading, telemetry and the HTTP/MQTT servers are separate tasks, so a slow
-  network can never delay a control cycle. The control task takes the latest
-  sensor snapshot, and a snapshot older than a configured limit counts as a
+- **One deterministic control loop** at 1 Hz on the main thread, plain
+  `std`, no async. Everything slow runs beside it on threads of its own:
+  the web server (axum on a one-thread `tokio` runtime), the
+  VictoriaMetrics push, the mailer, the 1-Wire reader. A slow network or
+  a hanging page can never delay a control second; the loop reads the
+  newest sensor values, and a value older than its limit counts as a
   sensor fault.
 - **Configuration** is owned by the daemon and edited only through the web
-  interface or its API (section 7). It is stored as a versioned document in
-  `/var/lib/costos/` (readable for backups, not meant for hand editing),
-  fully validated before it is applied, and applied **live** at a control
-  cycle boundary, without a restart. An invalid or missing config at start-up
-  means outputs stay OFF and the web interface opens the setup wizard.
-- **Persistent state** (heat quantity counters, operating hours): small file
-  written atomically, at most every few minutes, to spare the SD card or eMMC.
+  interface (section 7). It is stored as numbered revisions in the state
+  directory (`/data` in the Docker image; readable for backups, not meant
+  for hand editing), fully validated before it is saved, and applied
+  **live** at a control cycle boundary, without a restart (installation
+  values: a restart by itself, W2). **A first start** saves the reference
+  installation as revision 1 and runs it; the setup wizard planned for
+  other installations (7.2) is not built.
+- **Persistent state** (counters, latched alarms, the history, the events,
+  the unsent metrics): small files written atomically, the counters every
+  10 min and at a stop, to spare the SD card or eMMC.
 
-**Implemented so far** (`costosd`, `costos-config`; milestone 4, first part):
+**Implemented** (`costosd`, `costos-config`; milestone 4):
 
 | Part | How it works now | Still to come |
 |---|---|---|
-| Control loop | One `costos_cycle::step` per second against a `Backend` (`tick`, `read`, `apply`). Two backends: the simulator (the reference loop on clear days through the year, real time or accelerated, `--speed`) and, for shadow mode, vbus2influx (`--shadow URL`, section 9) | Hardware backend with the watchdog (milestone 3), `tokio` tasks around the loop |
-| Settings | Strict JSON document (`format` 3; °C, K, s, `"HH:MM"`; unknown or missing fields rejected), validated by the control crates' own checks before use; [`reference.json`](../crates/costos-config/reference.json) is the reference installation | Live apply at a cycle boundary, schema metadata (names, help texts) for the web interface, migrations when `format` changes |
-| Revisions | `settings/rev-NNNNNN.json`, each with number, time and note; written atomically (temp file, fsync, rename, directory fsync); only valid documents are saved; restore saves an old revision as a new one; the newest 50 are kept; loading falls back past damaged revisions and reports them | Author, draft → review → apply, concurrent-edit check (7.3) |
-| First start | Simulator: the reference installation is saved as revision 1. If revisions exist but none is usable, the daemon refuses to start rather than replacing them | Hardware: outputs off and the setup wizard (7.2) |
+| Control loop | One `costos_cycle::step` per second against a `Backend` (`tick`, `read`, `apply`). Three backends: the HAT (the default; `hat.rs`, with the watchdog heartbeat and self-test, M4), the simulator (`--sim`, the reference loop on clear days through the year, real time or accelerated) and, for shadow mode, vbus2influx (`--shadow URL`, alone or beside the HAT, section 9) | The bench test on the real board (M4) |
+| Settings | Strict JSON document (`format` 5; °C, K, s, `"HH:MM"`; unknown or missing fields rejected), validated by the control crates' own checks before use, applied live at a cycle boundary (M1); [`reference.json`](../crates/costos-config/reference.json) is the reference installation. Names, units and help texts for the web interface are in `costos-web/src/system.rs` | Migrations between formats: none until the first release (an older document is refused, not converted) |
+| Revisions | `settings/rev-NNNNNN.json`, each with number, time, author, the revision it was based on and a note; written atomically (temp file, fsync, rename, directory fsync); only valid documents are saved; restore saves an old revision as a new one; the newest 50 are kept; loading falls back past damaged revisions and reports them; draft → review → apply with the concurrent-edit check (7.3) | — |
+| First start | The reference installation is saved as revision 1 (with the HAT too: CoSTOS is set up for it first). If revisions exist but none is usable, the daemon refuses to start rather than replacing them | For other installations: outputs off and the setup wizard (7.2), not built |
 | Counters | `counters.json` (shadow mode: `counters-shadow.json`, so the would-be counting never mixes with the real one), atomic, every 10 min, at the end and on SIGTERM/SIGINT; a damaged file stops the start, so the statistics are never silently reset | — |
 | Latched alarms | `alarms.json` (shadow mode: `alarms-shadow.json`): no circulation with its failure count, ΔT too high, night circulation and the pump inhibit, plus when saved. Written atomically **whenever they change** (rare, so no SD wear; a power cut right after an inhibit cannot lose it), loaded at the start so an inhibited pump stays off from the first second instead of getting three fresh starts. A damaged file stops the start (an inhibit is never silently lifted; deleting the file by hand is the only way past it). Settings → Alarms (W3), or the file `acknowledge-alarms` created in the state directory by hand, clears them, logged with who. The sensor alarm is not latched (it clears by itself), and the run timers start fresh | — |
-| Logging | Status line every N seconds; every change of the supervisor's interventions and of the alarms logged; in shadow mode every difference to the BX (start with reason, end with length) and the agreement per day | `tracing` to journald |
-| Metrics | Every second to VictoriaMetrics, `costos_*` series, memory queue (6.5) | Disk buffer, clock check |
+| Logging | Status line every N seconds; every change of the supervisor's interventions and of the alarms logged with its syslog priority (`log.rs`); in shadow mode every difference to the BX (start with reason, end with length) and the agreement per day. The same things go into the event log (7, slice 2) | — (`tracing` decided against, 6.4) |
+| Metrics | Every second to VictoriaMetrics, `costos_*` series, memory buffer compressed with zstd and saved across a restart, samples held until the clock is synchronized (6.5, M3) | — |
 | Stopping | SIGTERM (`docker stop`, systemd) or SIGINT ends the loop after the current second, saves the counters and prints the summary | — |
 | Installation values (W2) | Web address, history days, metrics (address, buffer, clock wait), PWM frequency and the 1-Wire map are in the settings' `installation` section, edited on the web interface; the VictoriaMetrics token is the file `metrics-token` in the state directory, never in a revision. Read once at the start (`install.rs`); a revision that changes one makes `costosd` finish the second, save as at any stop and exit 75, so the restart policy starts it with the new values (the pump is off for about half a minute: the watchdog, then the start's self-test). No options for them (W4). The web address is required (the only way to change anything); one that can't be opened falls back to `0.0.0.0:8080`, logged, and `costos-bringup health` asks there too | — |
 | Settings by hand | **Removed** (W4): the web interface's settings pages do all of it (draft, review, apply, revisions, restore). Recovery is by files in the state directory: `users.json` deleted for a new setup code, `acknowledge-alarms` and `clock-set` created (`costosd --help`) | — |
@@ -978,16 +998,17 @@ cargo run --release -p costosd -- --state-dir /tmp/costos --sim --days 3 --statu
 A clear July day from 40 °C gives about 16.8 kWh into the store, then
 14.5 kWh on the second day from the warmer store; the counter agrees with
 the model's heat to the Wh because both use the calibrated flow table.
-- **Manual mode**: per output OFF / AUTO / ON (with timeout), through the API.
-  The safety supervisor still applies in manual mode.
+- **Manual mode** (*not built*, 10.2): per output OFF / AUTO / ON (with
+  timeout), on the web interface. The safety supervisor still applies in
+  manual mode.
 
 ### 6.4 Interfaces
 
 | Interface | Purpose |
 |---|---|
-| **Web interface + HTTP API** (axum) | Status, configuration, manual mode, history, events. See section 7. |
+| **Web interface + HTTP API** (axum) | Status, configuration, history, events; JSON for status, history, events and, with an API token, the settings and acknowledging alarms. Manual mode: not built. See section 7. |
 | **VictoriaMetrics** | All values pushed every second, with a local buffer for outages. See section 6.5. |
-| **MQTT** with Home Assistant discovery (**optional, off by default**) | Sensors, outputs and alarms appear in HA automatically once enabled. Writes (manual mode) are a separate option, also off by default. The reference installation doesn't use it. |
+| **MQTT** with Home Assistant discovery (**optional, off by default; not built**, deferred) | Sensors, outputs and alarms appear in HA automatically once enabled. Writes (manual mode) are a separate option, also off by default. The reference installation doesn't use it; meanwhile the JSON API with a token covers scripts. |
 | **E-mail notifications** (**optional, off by default**) | A mail when something fails, and when it is fixed again. See section 6.7. |
 | **Logs** | To the journal (stdout/stderr under systemd), every state change and every safety intervention as a line, with its syslog priority (`costosd` `log.rs`: errors, warnings, notices; `journalctl -u costosd -p warning`). *Decided (M3)*: no `tracing` framework; a priority prefix is all the journal needs. |
 
@@ -1264,13 +1285,17 @@ system and is where **everything** is configured: from first setup (which
 sensor is on which input) to control parameters and integrations. Nobody
 should ever need to edit a file or open a shell to run CoSTOS.
 
-**Implemented so far**, in `crates/costos-web`, served by `costosd` at
-the settings' web address (default `0.0.0.0:8080`): the live overview
-and the history (readable without a login), the login, and the settings
-pages for the installation, the 1-Wire sensors and the users, and the actions: acknowledging alarms, confirming the clock, restoring a revision (W1, W2, W3).
-Every page has a light / dark / auto switch in its header (W2). Tested
-in light and dark mode, on desktop and phone widths, with the simulator,
-the simulated HAT and in shadow mode.
+**Implemented**, in `crates/costos-web`, served by `costosd` at the
+settings' web address (default `0.0.0.0:8080`): readable without a
+login, the live overview, the history (own memory, longer ranges from
+VictoriaMetrics) and the events; with a login, the settings pages
+Installation, Sensors, System, Integrations (alarm mails), Alarms,
+Clock, Revisions, Users, API tokens and Backup, each change through the
+draft, review and apply (W1–W6, 2026-12-08 to 12-15). Every page has a
+light / dark / auto switch in its header. Tested in light and dark mode,
+on desktop and phone widths, with the simulator, the simulated HAT and
+in shadow mode. **Not built:** manual mode, the setup wizard, the
+output test, a diagnostics page (slices 6 and 7, 7.1).
 
 | Slice | Content | Status | Rating |
 |---|---|---|---|
@@ -1281,8 +1306,9 @@ the simulated HAT and in shadow mode.
 | 5a Settings → Installation, Sensors (W2) | **Installation**: web address, history days, VictoriaMetrics address, buffer and clock wait, its token (a file of its own, never shown), the PWM frequency with "higher is not better" and the "Which frequency?" guide. **Sensors**: every 1-Wire probe known or found (the reader scans the buses every 30 s), its value, the clone check as a chip (genuine, suspect, clone, missing; the reasons on hover) with a box linking Chris Petrich's survey, its slot and offset (kept with the probe's ROM ID), found-but-unassigned probes first, forget for one no longer on a bus, add by ROM ID, S1's offset. Both save a draft; **Review** lists the changes field by field, marks those read only at a start ("restart"), applies with the user as author and a note, refuses a draft someone else overtook | **done** (2026-12-13) | 🟢 |
 | 5b Alarms, Clock, Revisions (W3) | Acknowledge latched alarms and the inhibit, confirm a clock set by hand, list and restore revisions (through the draft and review) | **done** (2026-12-13) | 🟢 |
 | 5c Settings → System (W5) | Every control setting on one page, by section: when the pump runs (ΔT), store maximum, pump speed (controller PI or steps, start profile kick/ramp/soft kick), anti-seize run and purge, emergency limits, and folded away the plausibility checks, heat quantity (flow table or fixed) and the store (volume and shape, W6). Each field in its own unit (an idle limit in hours, the purge interval in days), with its range, a sentence on what it does and, where it differs, a chip with the reference installation's value; a choice shows only the chosen variant's fields. Built from one table (`costos-web/src/system.rs`), so a new document field needs one line there (a test fails until it has one). The page checks numbers, ranges and times; the control's own check names the field when saving. Saves a draft like 5a; applies within a second, no restart; the review shows each path with the page's label | **done** (2026-12-14) | 🟢 |
-| 6 Manual mode | With timeout; safety limits stay | useful with the HAT | 🟡 |
-| 7 Settings → Hardware, setup wizard | Sensor assignment with live readings: **done in 5a**; output test, the wizard | waits for the HAT | 🔴 |
+| 5d Integrations, API tokens, Backup | Alarm mails with a test button (6.7); API tokens (7.5); one backup file with settings, users, tokens and counters, restored through the draft (6.3) | **done** (2026-12-14) | 🟢 |
+| 6 Manual mode | With timeout; safety limits stay | not built; useful with the HAT | 🟡 |
+| 7 Settings → Hardware, setup wizard | Sensor assignment with live readings: **done in 5a**; output test, the wizard | not built; the output test waits for the HAT, the wizard for a second installation | 🟡 |
 
 **The store in the diagram comes from the settings** (W6, 2026-12-14):
 the `store` section holds, beside the volume, the height and diameter,
@@ -1378,20 +1404,27 @@ only; it clears VictoriaMetrics' answer cache before each range).
 
 ### 7.1 Pages
 
-| Page | Content |
-|---|---|
-| **Overview** | System diagram (collector, pipes, store, pumps) with live temperatures; the store is drawn to scale from its configured shape (dimensions, coils, connections, sensor positions; example: [reference store](img/store-reference.svg)), pump state and speed, ΔT, current heat output. Active alarms and safety interventions on top. Updates live. |
-| **History** | Charts of temperatures, pump speed and heat output. The last history days (default 7, at most 31) from CoSTOS's own memory, every second, also without VictoriaMetrics; longer ranges (up to a year) read from VictoriaMetrics where it is set up (7, "The long history"). |
-| **Manual mode** | Per output OFF / AUTO / ON / speed %, with a mandatory timeout after which it returns to AUTO. Clearly shows that the safety limits still apply. |
-| **Events** | Log of state changes, sensor faults, safety interventions and config changes (who, when, what). |
-| **Settings → Hardware** | Board, Pt1000 inputs and 1-Wire buses with a **bus scan** (lists every DS18x20 found with ROM ID, chip type and live reading; new or missing sensors are highlighted), per sensor: name, VBus channel number, calibration offset, live reading; outputs (relay/SSR/PWM, PWM profile and frequency, **test button**), flowmeter. |
-| **Settings → System** | Hydraulic layout (which sensor is collector/store bottom/store top, which output is the solar pump), the store's shape (dimensions, coils, connections, sensor heights) for the overview drawing, and the control functions with their parameters (ΔT on/off, setpoint, store max, optional functions). Each parameter has a short explanation, unit, allowed range and default. |
-| **Settings → Integrations** | VictoriaMetrics (URL, auth, buffer size), MQTT + Home Assistant discovery, e-mail notifications (SMTP server, recipients, which events), each with a "test" button. |
-| **Settings → Users & access** | Users, passwords, API tokens. |
-| **Settings → Backup** | Download/upload the whole config, list of config revisions with diff and one-click rollback. |
-| **About / Diagnostics** | Version, uptime, watchdog state, board temperature, update check. |
+The plan, with what exists (🟢 built, 🟡 partly, 🔴 not built):
+
+| Page | Content | Built |
+|---|---|---|
+| **Overview** | System diagram (collector, pipes, store, pumps) with live temperatures; the store is drawn to scale from its configured shape (dimensions, coils, connections, sensor positions; example: [reference store](img/store-reference.svg)), pump state and speed, ΔT, current heat output. Active alarms and safety interventions on top. Updates live. | 🟢 |
+| **History** | Charts of temperatures, pump speed and heat output. The last history days (default 7, at most 31) from CoSTOS's own memory, every second, also without VictoriaMetrics; longer ranges (up to a year) read from VictoriaMetrics where it is set up (7, "The long history"). | 🟢 |
+| **Manual mode** | Per output OFF / AUTO / ON / speed %, with a mandatory timeout after which it returns to AUTO. Clearly shows that the safety limits still apply. | 🔴 |
+| **Events** | Log of state changes, sensor faults, safety interventions and config changes (who, when, what). | 🟢 |
+| **Settings → Hardware** | Board, Pt1000 inputs and 1-Wire buses with a **bus scan** (lists every DS18x20 found with ROM ID, chip type and live reading; new or missing sensors are highlighted), per sensor: name, VBus channel number, calibration offset, live reading; outputs (relay/SSR/PWM, PWM profile and frequency, **test button**), flowmeter. | 🟡 the bus scan, offsets and the PWM frequency are on Settings → Sensors and Installation; no output test, no board choice |
+| **Settings → System** | Hydraulic layout (which sensor is collector/store bottom/store top, which output is the solar pump), the store's shape (dimensions, coils, connections, sensor heights) for the overview drawing, and the control functions with their parameters (ΔT on/off, setpoint, store max, optional functions). Each parameter has a short explanation, unit, allowed range and default. | 🟢 except the hydraulic layout (fixed to the reference installation's) |
+| **Settings → Integrations** | VictoriaMetrics (URL, auth, buffer size), MQTT + Home Assistant discovery, e-mail notifications (SMTP server, recipients, which events), each with a "test" button. | 🟡 e-mail with its test; VictoriaMetrics is on Settings → Installation; no MQTT |
+| **Settings → Users & access** | Users, passwords, API tokens. | 🟢 (Users, API tokens) |
+| **Settings → Backup** | Download/upload the whole config, list of config revisions with diff and one-click rollback. | 🟢 (Backup; Revisions) |
+| **About / Diagnostics** | Version, uptime, watchdog state, board temperature, update check. | 🔴 (uptime is a metric, `costos_uptime_seconds`; no version on the page) |
 
 ### 7.2 Setup wizard
+
+*Not built.* Today a first start saves the reference installation as
+revision 1 (6.3) and the first user is made with the setup code (7.5);
+the sensors are assigned on Settings → Sensors. The wizard is for a
+second, different installation:
 
 On first start (or after a factory reset) there is no valid config, so all
 outputs stay OFF and the interface opens a wizard:
@@ -1439,8 +1472,8 @@ Config changes can switch pumps, so they are applied carefully:
   draft), Settings → Review shows the changes, marks those read only at
   a start, and applies with the user as author and their note. The
   web side opens the same revision store as `costosd`; the store's
-  atomic writes and the based-on check make the two writers safe. The
-  commands of 6.3 "Settings by hand" remain.
+  atomic writes and the based-on check make the two writers safe. (The
+  commands of 6.3 "Settings by hand" were removed in W4.)
 - **Hardware changes** (sensor/output assignment, PWM profile) put the
   affected outputs into OFF while they are applied, and are flagged in the
   review step. *Implemented* (W2) for the installation section: what is
@@ -1453,8 +1486,9 @@ Config changes can switch pumps, so they are applied carefully:
 - **Revisions**: every applied config is kept as a numbered revision with
   author, time and an optional comment. Any revision can be restored.
   *Implemented in `costos-config::store`* (6.3): every revision records
-  its author (`--author`, default the user; `costosd` for the first
-  start) and the revision it was based on.
+  its author (the logged-in user; `costosd` for the first start) and the
+  revision it was based on; Settings → Revisions lists them and restores
+  one through the draft (W3).
 - **Concurrent edits**: each change carries the revision it was based on. If
   someone else applied a change in the meantime, the interface asks to
   reload instead of silently overwriting it. *Implemented*: a save or an
@@ -1471,14 +1505,15 @@ program, web interface included.
   [maud](https://maud.lambda.xyz/) (HTML as a Rust macro, checked at compile
   time, so a broken template is a compile error, not a runtime error). They
   live in `costos-web` and are served by axum.
-- **htmx** turns forms and buttons into partial page updates: a changed
-  field is validated by the server as you type, and only the affected part of
-  the page is replaced. Every page also works as a plain HTML form without
-  JavaScript, just less smoothly.
+- **Forms are plain HTML**: a POST, checked by the server, the page
+  shown again with the error next to the field. That works without
+  JavaScript and turned out to be enough, so htmx is used only for the
+  live updates (below), not for validation as you type, which was the
+  plan.
 - **Live updates**: Server-Sent Events (`GET /live`), via the htmx SSE extension. The
   overview receives updated HTML fragments (temperatures, pump states, the
-  system diagram) once per control cycle. The setup wizard streams live
-  sensor readings the same way.
+  system diagram) once per control cycle. Without JavaScript the page
+  refreshes every 5 s.
 - **System diagram**: an SVG rendered by the server. Values and states are
   elements in the SVG that the SSE stream replaces.
 - **Charts**: plain JavaScript drawing SVG (`assets/history.js`, no
@@ -1486,24 +1521,27 @@ program, web interface included.
   from the daemon: its own memory (`/api/history`) and, for longer ranges,
   VictoriaMetrics through the daemon (`/api/history/long`), so the browser
   never needs VictoriaMetrics' address or token.
-- **Forms built from the config definitions**: parameter names, units,
-  ranges, defaults and help texts are defined once in Rust (`costos-config`).
-  `costos-web` builds the settings forms from these definitions and shows
-  the validation errors that `costos-config` returns, next to the field.
-  Interface and controller can't disagree about valid values, because it's
-  the same code. A new parameter appears in the interface without
-  hand-written form code.
-- **Assets** (htmx, its SSE extension, uPlot, CSS, icons) are **vendored**
-  into `assets/` with pinned versions and checksums, and embedded in the
-  binary. No CDN, so the interface works with no internet connection, and
+- **Forms built from one table**: names, units, ranges, reference values
+  and help texts of the control settings are one table in Rust
+  (`costos-web/src/system.rs`, W5), from which Settings → System is built;
+  the validation is `costos-config`'s, which calls the control crates' own
+  checks, and its error names the field. Interface and controller can't
+  disagree about valid values. A new document field needs one line in the
+  table (a test fails until it has one). The plan had the table in
+  `costos-config`; it lives with the page because only the page uses it.
+- **Assets** (htmx and its SSE extension, the stylesheet, `history.js`,
+  `theme.js`, `events.js`) are **vendored** into
+  `crates/costos-web/assets/` with pinned versions and checksums
+  (its README), and embedded in the binary. No CDN, so the interface works with no internet connection, and
   there are no npm dependencies to keep updated.
 - **CSS**: one small hand-written stylesheet with a mobile-first layout,
   since the interface is often used on a phone next to the store. No CSS
   framework that needs a build step.
-- **JSON API**: the same daemon also offers a JSON API (documented as
-  OpenAPI) for Home Assistant, scripts and future apps. The web pages don't
-  depend on it; they talk HTML to the server. Both use the same validation
-  and access rules.
+- **JSON API**: `GET /api/status`, `/api/history`, `/api/history/long`,
+  `/api/events` (open), and with an API token `GET /api/settings` and
+  `POST /api/alarms/acknowledge` (7.5); documented in the `costos-web`
+  module docs, no OpenAPI file (planned, not needed so far). The web
+  pages don't depend on it; they talk HTML to the server.
 
 ### 7.5 Access and security
 
@@ -1522,10 +1560,11 @@ The interface can switch pumps, so changes need login. The rule
 - API tokens per integration, revocable. Read-only API endpoints, like the
   status pages, need no token.
 - HTTP by default in the local network, with optional built-in TLS (own
-  certificate or self-signed). Not meant to be exposed to the internet
-  directly; use a VPN or reverse proxy for remote access.
-- A **local recovery** path (for example a reset command on the device)
-  for a lost admin password.
+  certificate or self-signed; *not built*, a reverse proxy does it
+  meanwhile). Not meant to be exposed to the internet directly; use a
+  VPN or reverse proxy for remote access.
+- A **local recovery** path for a lost admin password: *built* as
+  deleting `users.json` (below), no command.
 
 **Implemented** (W1, 2026-12-08; `costos-web/src/auth.rs`, its module
 docs have the full table):
@@ -1538,7 +1577,7 @@ docs have the full table):
 | Sessions | random 256-bit token in a cookie (`HttpOnly`, `SameSite=Strict`), in memory, 30 days without use; logout, removing the user and a password change end them; a restart logs everyone out | 🟢 |
 | CSRF | a form token per session in every form, checked on every POST (403 otherwise) | 🟢 |
 | Guessing | per client address: from the 5th wrong password in a row 1 min locked, doubling up to 1 h; unknown names take as long as wrong passwords | 🟢 |
-| Pages | The header always shows Overview · History · **Settings**; Settings without a login leads to `/login` and back to the settings afterwards (decided 2026-12-10: the login is met where it is needed, no separate "Log in" link); logged in, the user and "Log out". `/settings` (the sections), `/settings/users` (add, remove others, own password), `/setup`; overview and history stay public | 🟢 |
+| Pages | The header always shows Overview · History · Events · **Settings**; Settings without a login leads to `/login` and back to the settings afterwards (decided 2026-12-10: the login is met where it is needed, no separate "Log in" link); logged in, the user and "Log out". `/settings` (the sections), `/settings/users` (add, remove others, own password), `/setup`; overview and history stay public | 🟢 |
 | API tokens | Settings → API tokens (14 Dec 2026, `costos-web/src/tokens.rs`): one per integration, named, made by a user, shown **once** (`costos_` + 43 characters, 256 random bits), kept in `tokens.json` only as a SHA-256 hash (enough for random tokens; nothing to guess), compared in constant time, revoked at once. Sent as `Authorization: Bearer …`, no cookie, no form token. A token may `GET /api/settings` (the settings in use, with its revision; no secrets are in the document) and `POST /api/alarms/acknowledge` (logged with its name, as Settings → Alarms); changing settings stays with the web interface. Making and revoking go into the event log. "Last used" is kept in memory only, so polling doesn't write to the SD card. A damaged file is moved aside and said in the log | 🟢 |
 | Not yet | TLS (a reverse proxy does it meanwhile) | 🟡 |
 
@@ -2385,15 +2424,14 @@ What `costosd` does in shadow mode (`crates/costosd/src/vbus.rs`,
 **If the BX Plus fails before CoSTOS is ready:** with the Wilo PWM2 profile
 a missing PWM signal means *stop*, so the pump stands still and the
 heat-pipe collector goes into stagnation. That costs solar yield but
-doesn't damage anything short term. The fastest way back to a running
-system is the bench setup without the HAT: a Pi, two MAX31865 breakout
-boards on the existing collector (S1) and store bottom (S2) Pt1000 cables
-(cheap and available off the shelf; the LTC2983 only comes on the HAT or
-on expensive evaluation boards),
-a ready-made PC817 optocoupler module for the pump's PWM (option 2 in
-[HARDWARE.md](HARDWARE.md), no soldering) and the pump on
-permanent mains. That needs milestones 1 and 3 only, which is why they
-come first.
+doesn't damage anything short term. The way back is the RevB HAT (ready
+to order, 10.2 H3) with the DS18B20s (H5): the software for it is done; the bench
+test (bring-up.md) comes before it drives the pump. The quicker route
+once planned, a Pi with MAX31865 breakout boards and an optocoupler
+module, is **no longer supported by the software**: `costos-hal` reads
+only the HAT's S1 front end and 1-Wire (D31). Until the board exists, a
+replacement controller (any ΔT controller with a PWM output) is the
+fallback.
 
 ---
 
@@ -2415,16 +2453,21 @@ come first.
    `costos-hal`, `costosd` on the HAT, the bring-up tool; open: the bench
    test on the real board (docs/bring-up.md).
 4. `costosd` + `costos-config`: scheduler, systemd, config store with
-   revisions, JSON API, VictoriaMetrics push with buffering. *Started*:
+   revisions, JSON API, VictoriaMetrics push with buffering. *Done*:
    `costos-cycle` (one control second, shared with the simulation),
-   `costos-config` (settings document, validation, revision store) and a
-   `costosd` skeleton running against the simulator with persisted
-   counters (6.3), live settings with draft → review → apply (M1). Open:
-   the rest of 10.2.
+   `costos-config` (settings document, validation, revision store, draft
+   and diff), `costosd` on the HAT, the simulator and in shadow mode,
+   with persisted counters and alarms, live settings (M1), the buffered
+   push (M3), the Docker image, systemd (6.3). Open: release binaries
+   and a `.deb` (M3).
 5. Web interface: overview, setup wizard, all settings pages, users/login,
-   manual mode.
-6. Shadow mode on the real system.
+   manual mode. *Done* except manual mode and the setup wizard (7).
+6. Shadow mode on the real system. *Ready* (`--shadow`, 9); waits for the
+   owner to start it on the Pi.
 7. Heat quantity, optional functions (cooling, tube collector, frost).
+   *Heat quantity done* (6.2); collector cooling and recooling decided
+   against for the reference installation (6.2); tube collector function
+   and frost protection not built (not needed here).
 8. Switch over.
 9. Optional: e-mail notifications (6.7, off by default). *Done* (14 Dec
    2026), ahead of the switch-over, so they work in shadow mode already.
@@ -2432,15 +2475,16 @@ come first.
 
 ### 10.1 Expected size
 
-An estimate made before any code exists (November 2026), from the scope
+An estimate made before any code existed (November 2026), from the scope
 in this document and experience with similar Rust projects; take it as
 ±30 %. Lines of Rust without blank lines;
-vendored htmx and uPlot, CI configuration and `Cargo.toml` files are not
-counted. 🟢 small, 🟡 medium, 🔴 large.
+vendored htmx, CI configuration and `Cargo.toml` files are not
+counted. 🟢 small, 🟡 medium, 🔴 large. **The real numbers** (15 Dec
+2026) follow the table.
 
 | Crate / part | What's in it | Code (lines) | Tests (lines) |
 |---|---|---|---|
-| `costos-web` | All pages (7.1): overview with server-rendered SVG system and store drawing, history (uPlot), manual mode, events, settings, the setup wizard, backup with diff, diagnostics; forms built from the config definitions; login (Argon2, sessions, CSRF, rate limit, tokens); SSE; JSON API with OpenAPI | 🔴 7,000–10,000 | 1,000–2,000 |
+| `costos-web` | All pages (7.1): overview with server-rendered SVG system and store drawing, history (charts), manual mode, events, settings, the setup wizard, backup with diff, diagnostics; forms built from the config definitions; login (Argon2, sessions, CSRF, rate limit, tokens); SSE; JSON API with OpenAPI | 🔴 7,000–10,000 | 1,000–2,000 |
 | `costos-core` | The control functions and function checks (6.2), plausibility and smoothing, the rule types of 6.1 (finite `f32`, `Option`, `u64` counters) | 🟡 3,500–5,000 | 🔴 3,000–5,000 (property tests, 10-year runs, the edge cases of 6.1 rule 13) |
 | `costos-hal` | *Built* (M4): line traits, Linux (gpio-cdev with kernel edge timestamps, sysfs PWM, w1 with bulk conversion), a simulated HAT, the S1 reader (reference schedule, calibration), the 1-Wire reader (fault rules), pump + readback check, the 20 Hz heartbeat and the watchdog self-test. Not needed after D31: spidev, DS2482, MAX31865, LTC2983 | 🟢 ≈ 1,950 (built) | ≈ 550 |
 | `costos-bringup` | *Built*: bench tests s1, onewire, watchdog, pwm, relay, with verdicts, also on the simulated HAT | 🟢 ≈ 570 (built) | ≈ 110 |
@@ -2449,7 +2493,7 @@ counted. 🟢 small, 🟡 medium, 🔴 large.
 | `costos-sim` | Thermal model of collector, pipes and store; weather days; fault injection | 🟢 1,000–2,000 | 300–600 |
 | `costos-safety` | Supervisor (4.2): emergency shutdown, absolute limits, stale data; can only reduce outputs | 🟢 600–1,000 | 800–1,200 |
 | Replay tool | vbus2influx history through the core, list of differing decisions | 🟢 500–1,000 | 200–400 |
-| CSS and JS glue | One stylesheet, the uPlot wiring | 🟢 700–1,200 | — |
+| CSS and JS glue | One stylesheet, the chart code | 🟢 700–1,200 | — |
 | **Total** | | **≈ 22,000–33,000** | **≈ 8,000–14,000** |
 
 So roughly **30,000–47,000 lines including tests**. By milestone, code
@@ -2474,8 +2518,30 @@ What drives the size:
 - **Core and safety are small but carry the most tests**, on purpose:
   they decide what the pumps do.
 
-Update this section with the real numbers once code exists (for example
-from `tokei crates/`).
+**Real numbers, 15 December 2026** (non-blank lines of Rust; "tests" are
+the `#[cfg(test)]` modules, `tests/` and `examples/`):
+
+| Crate | Estimate (code) | Code | Tests | Rating |
+|---|---|---|---|---|
+| `costos-web` | 7,000–10,000 | 8,981 | 2,879 | 🟢 within, without manual mode and the wizard |
+| `costosd` | 3,000–4,500 | 6,072 | 2,772 | 🔴 above: three backends, shadow comparison, the clock hold, mail, the stall guard |
+| `costos-core` | 3,500–5,000 | 2,810 | 1,650 | 🟢 below |
+| `costos-hal` | (≈ 1,950 when built) | 2,545 | 989 | 🟡 grew with the 1-Wire scan and clone check |
+| `costos-config` | 2,500–4,000 | 1,774 | 585 | 🟢 below: no schema or migrations yet |
+| `costos-sim` | 1,000–2,000 | 824 | 722 | 🟢 |
+| `costos-bringup` | (≈ 570 when built) | 792 | 167 | 🟢 |
+| `costos-pt1000` | — | 636 | 561 | 🟢 not in the estimate (D28) |
+| `costos-replay` | 500–1,000 | 565 | 138 | 🟢 |
+| `costos-cycle` | — | 385 | 179 | 🟢 |
+| `costos-safety` | 600–1,000 | 325 | 202 | 🟢 below |
+| CSS and JS | 700–1,200 | 975 | — | 🟢 |
+| **Total** | **≈ 22,000–33,000** | **≈ 26,700** | **≈ 10,800** | 🟢 |
+
+So far **about 37,500 lines including tests**, inside the estimate's
+range, and milestones 5 to 9 are mostly behind it. As predicted, the
+web interface is about a third of the code. Counted per file as
+non-blank lines, split at the file's first `#[cfg(test)]` (`tokei`
+gives slightly different numbers: it counts comments separately).
 
 ---
 
@@ -2525,8 +2591,8 @@ the two don't collide (older commit messages still use the old names).
 
 - **BX ΔTsoll** (Solar → Grundeinstellung): the owner will read it off.
   The simulation matches the recording best with a BX setpoint of about
-  12–14 K rather than 10 K (8.4); the value settles the flow table and is
-  the starting point for SW10.
+  12–14 K rather than 10 K (8.4); the value checks the flow table and
+  the shadow speed comparison (SW10 was done without it).
 - Settled: the solar pipe is **25 m one way**, stainless corrugated, inner
   diameter 15 mm, outer 21 mm (owner). The flow was recalibrated from the
   store's energy balance instead (8.4).
@@ -2721,7 +2787,7 @@ microcontroller:
   settings and the time as plain values and return output commands. They
   use only Rust's `core` and `alloc` libraries, not `std`, so no files,
   threads, network, system clock or printing. Everything that touches
-  Linux stays in `costos-hw-linux` and `costosd`. This is section 6.1's
+  Linux stays in `costos-hal` and `costosd`. This is section 6.1's
   "pure, no I/O" rule, enforced by the compiler instead of by discipline.
 - **Advantages:** a later ESP32-P4 port rewrites only the hardware and
   daemon parts, not the control logic and its tests; the compiler refuses

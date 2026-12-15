@@ -229,8 +229,9 @@ store on its overview page from the same data (see
 | Store-water connections | 1½" at 1560, 970, 660, 170 mm (right) and 905 mm (left) |
 | ½" sleeves | 1280, 455 mm (right); 1270, 560 mm (left) |
 
-- The store's 95 °C limit bounds CoSTOS's store maximum and its emergency
-  store shutdown: both have to stay below 95 °C.
+- The store's 95 °C limit bounds CoSTOS: the store maximum stays below
+  it (90 °C at most, the reference settings use 90 °C) and the emergency
+  store shutdown acts at it (95 °C, ARCHITECTURE 4.2 and 11).
 - **Lower coil: solar circuit**, in at 810 mm (top connection), out at
   300 mm (bottom), so S4 (solar flow) and S5 (solar return) measure the
   coil's inlet and outlet.
@@ -351,8 +352,9 @@ demineralised water with corrosion inhibitors, frost protection to −32 °C.
 - **No independent overtemperature cut-out**, and none planned. In
   practice the store doesn't reach its 95 °C limit: the household uses
   enough hot water, and during holidays part of the collector is covered.
-- Protection therefore rests on CoSTOS's own layers: store maximum and
-  emergency store shutdown below 95 °C, collector emergency shutdown, and
+- Protection therefore rests on CoSTOS's own layers: the store maximum
+  (90 °C), the emergency store shutdown at 95 °C, the collector emergency
+  shutdown, and
   the hardware watchdog that forces the PWM low (HAT D8). With the pump
   permanently powered (HAT D15) that is the only hardware stop path; a
   cut-off relay on REL1 (ARCHITECTURE 5.6 option C) or a mechanical
@@ -373,3 +375,5 @@ demineralised water with corrosion inhibitors, frost protection to −32 °C.
 ## Open points
 
 - Flow calibration readings (see [Flow measurement](#flow-measurement)).
+- The BX's ΔTsoll (Solar → Grundeinstellung), to be read off
+  ([ARCHITECTURE 11](ARCHITECTURE.md#11-open-questions)).

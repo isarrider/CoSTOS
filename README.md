@@ -8,10 +8,12 @@ protect the store and the collector. It runs on a Linux single-board
 computer (Raspberry Pi 3, 4 or 5), is written in Rust, and is
 configured completely through a web interface.
 
-> **Status: early development.** Milestone 1 has started: the control
-> core and the safety supervisor exist as tested Rust libraries, nothing
-> talks to hardware yet. Don't use this to control a real system. When it
-> is ready to be tested, this README will say so.
+> **Status (December 2026): the software is built and tested, the
+> hardware is not.** Control, safety, simulation, the daemon, the web
+> interface and shadow mode (CoSTOS computing beside the existing RESOL
+> controller, switching nothing) are done. The HAT (rev B) is ready to
+> order and not yet bench-tested. **Shadow mode is ready to try; don't
+> let CoSTOS drive a real pump yet.** When it is, this README will say so.
 
 ## Why
 
@@ -24,38 +26,48 @@ it.
 The first goal is to replace a RESOL DeltaSol BX Plus in a real
 installation, so that's the reference for which functions come first.
 
-## Planned features
+## Features
 
-- **Solar control**: ΔT pump control with hysteresis, speed control for
-  high-efficiency pumps (PWM), store maximum, collector emergency shutdown.
-  Later: collector cooling, tube collector function, frost protection,
-  heat quantity metering.
-- **Sensors**: Pt1000 via an LTC2983 (up to 9 sensors on one chip, so
-  the Pt1000s of an existing controller can stay) or a MAX31865 (one
-  sensor, e.g. the collector), and DS18x20 1-Wire sensors (DS1820/DS18S20,
-  DS18B20, DS1822). Mix them freely.
-- **Web interface** for everything: live status, history, manual mode, and
-  all configuration, including a setup wizard that shows live readings so
-  you can identify sensors and test outputs. No config files to edit.
-  Status pages are readable without login, any change needs one.
-- **Data**: every value pushed to VictoriaMetrics (v1.114.0 or later) once
-  per second, buffered in memory while the database is unreachable
-  (losslessly compressed, about 1.1 MB a day, kept across a restart) and
-  backfilled afterwards.
-  Optional (off by default): MQTT with Home Assistant discovery.
-- **Safety first**: outputs off by default, hardware and software
+Built (✅) and planned (🔲):
+
+- ✅ **Solar control**: ΔT pump control with hysteresis and the flow/return
+  switch-off, speed control for high-efficiency pumps (PWM; PI or
+  BX-like steps), start profiles, store maximum, anti-seize run and
+  purge, collector and store emergency shutdown, heat quantity from a
+  calibrated flow table, pump statistics.
+- ✅ **Function checks**: sensor faults, ΔT too high, no circulation
+  (inhibits a dead pump), night circulation, flow/return swapped, PWM
+  output and watchdog self-test.
+- ✅ **Sensors** on the [HAT](docs/HAT.md): the collector as a Pt1000
+  (discrete ramp front end), the rest DS18B20 1-Wire probes on two buses,
+  with a genuine-or-clone check. In shadow mode: the RESOL's own sensors
+  over VBus through vbus2influx.
+- ✅ **Web interface** for everything: live system diagram, history
+  (own per-second memory, longer from VictoriaMetrics), events, and all
+  settings, each change drafted, reviewed and kept as a revision; users,
+  API tokens, backup, alarm mails. Looking needs no login, any change
+  does. No config files to edit.
+- ✅ **Data**: every value pushed to VictoriaMetrics (v1.114.0 or later)
+  once per second, buffered while the database is unreachable (losslessly
+  compressed, about 1.1 MB a day, kept across a restart) and backfilled
+  afterwards.
+- ✅ **Safety first**: outputs off by default, hardware and software
   watchdogs, plausibility checks on every sensor, and a safety layer that
   can only switch things off, never on. See
   [Safety](docs/ARCHITECTURE.md#4-safety).
+- 🔲 Manual mode, a setup wizard for other installations, MQTT with Home
+  Assistant discovery (optional, off by default), built-in TLS
+  ([open work](docs/ARCHITECTURE.md#102-open-work)).
 
-## Hardware (planned)
+## Hardware
 
 - Raspberry Pi 4 or Raspberry Pi 5 with its own USB-C power supply, or a
   Raspberry Pi 3 B / B+ with its micro-USB supply (should work, untested;
   [details](docs/HAT-1wire.md#raspberry-pi-3))
-- The [CoSTOS HAT](docs/HAT.md) (1-Wire edition or PT edition;
-  [which one?](docs/HAT.md#which-hat-both-editions-compared)), or for a bench setup: an LTC2983 or MAX31865 for Pt1000
-  sensors, a 4.7 kΩ pull-up for DS18x20 sensors
+- The [CoSTOS HAT](docs/HAT.md), 1-Wire edition rev B (one Pt1000 for
+  the collector, DS18B20s for the rest; ready to order). The PT edition
+  (8 Pt1000) is documented but not pursued, and the software reads only
+  the 1-Wire edition. Shadow mode needs no HAT at all.
 - **A high-efficiency pump with a PWM input in the solar profile** (Wilo
   PWM2 / iPWM2 such as the Wilo Yonos PARA ST …/iPWM2, Grundfos profile
   C). This is a safety requirement: the pump stays permanently on 230 V
@@ -84,8 +96,8 @@ Mains wiring belongs in the hands of a qualified electrician.
   - [PT edition](docs/HAT-PT.md) (8 Pt1000 + one 1-Wire bus, for
     installations that keep their existing sensors).
 - [HAT development](docs/HAT-development.md): why the HAT is built this
-  way: decisions D1–D25, the alternatives that were dropped, the
-  simulations, the rev A prototype and its bring-up and tests.
+  way: decisions D1–D37, the alternatives that were dropped, the
+  simulations, the rev A prototype, rev B and the checks before ordering.
 - [Bringing up the HAT](docs/bring-up.md): Pi configuration for the RevB
   board, the automated bench tests (`costos-bringup`), then `costosd` on the HAT
   beside the BX and on its own.
@@ -107,9 +119,9 @@ So far:
 | `crates/costos-pt1000` | Pt1000 measurement for the discrete HAT front end: GPIO pulse timestamps to °C (outlier rejection, exact comparator-ramp model, self-test calibration from two or three references, Callendar–Van Dusen), checked against the board's ngspice netlist; jitter example | 🟢 ready for the bench test |
 | `crates/costos-hal` | The HAT's hardware layer: every line behind small traits, implemented for Linux (GPIO character device with kernel edge timestamps, sysfs PWM, kernel 1-Wire with bulk conversion) and as a simulated HAT; the S1 reader (reference calibration every few seconds), the 1-Wire reader (power-on value, jumps, CRC), the DS18B20 genuine/clone check (ROM and scratchpad only), pump PWM with readback check, the heartbeat that only beats while control cycles succeed, and the watchdog self-test | 🟢 waiting for the board |
 | `crates/costos-bringup` | Bench tests of a new HAT with 🟢🟡🔴 verdicts: S1 against a resistor, the 1-Wire sensors and their map, the watchdog with the pump terminal, the PWM, the relay; all also with `--sim` ([bring-up](docs/bring-up.md)) | 🟢 waiting for the board |
-| `crates/costos-web` | The web interface: server-rendered pages (maud, axum), live system diagram over Server-Sent Events with htmx, JSON status API, its own per-second history in memory with charts (`/history`, `/api/history`), longer ranges read from VictoriaMetrics (`/api/history/long`), users and login (Argon2id, first user with a one-time setup code from the log, sessions, CSRF, guessing guard); assets embedded, no JavaScript build | 🟡 overview, history, login and the settings pages done; events next |
-| `crates/costos-config` | The settings document (strict JSON, validated by the control crates' own checks), generic and reference defaults ([`reference.json`](crates/costos-config/reference.json)), revision store with atomic writes, author, draft → review → apply, field-by-field diff, restore and fallback; `costosd` uses a new revision from its next control second | 🟡 milestone 4 started |
-| `crates/costosd` | The daemon: settings, counters and latched alarms from the state directory (an inhibited pump stays off across restarts until acknowledged on Settings → Alarms), the control loop against a backend (the simulator; the BX's values from vbus2influx for **shadow mode** with a second-by-second comparison; or the HAT with `--hat`, beside the BX with `--hat --shadow`), status lines, logged interventions, alarms and differences to the BX; Docker image `ghcr.io/isarrider/costos` | 🟡 shadow mode ready, HAT backend waiting for the board |
+| `crates/costos-web` | The web interface: server-rendered pages (maud, axum), live system diagram over Server-Sent Events with htmx, JSON API, its own per-second history in memory with charts (`/history`, `/api/history`), longer ranges read from VictoriaMetrics (`/api/history/long`), the event log, every settings page, users and login (Argon2id, first user with a one-time setup code from the log, sessions, CSRF, guessing guard), API tokens, backup; assets embedded, no JavaScript build | 🟢 done except manual mode and the setup wizard |
+| `crates/costos-config` | The settings document (strict JSON, validated by the control crates' own checks), generic and reference defaults ([`reference.json`](crates/costos-config/reference.json)), revision store with atomic writes, author, draft → review → apply, field-by-field diff, restore and fallback; `costosd` uses a new revision from its next control second | 🟢 |
+| `crates/costosd` | The daemon: settings, counters and latched alarms from the state directory (an inhibited pump stays off across restarts until acknowledged on Settings → Alarms), the control loop against a backend (the simulator; the BX's values from vbus2influx for **shadow mode** with a second-by-second comparison; or the HAT, the default, beside the BX with `--hat --shadow`), the VictoriaMetrics push with its buffer, alarm mails, status lines, logged interventions, alarms and differences to the BX; Docker image `ghcr.io/isarrider/costos` | 🟢 shadow mode ready, HAT backend waiting for the board |
 | `tools/sim` | ngspice circuit simulations of the HAT, and the Python yield simulation (ARCHITECTURE 8.2) | 🟢 |
 | `tools/fab` | HAT check and JLCPCB order files with KiCad 7: DRC, ground rules, BOM against the board, Gerbers/drill/BOM/placement; CI job "HAT check" on every upload ([HAT-development 4.2](docs/HAT-development.md)) | 🟢 |
 | `tools/flow` | Recheck of the flow table from the store's energy balance, with the hot-water draws found in the store's own temperatures ([ARCHITECTURE 8.4](docs/ARCHITECTURE.md)) | 🟢 |
