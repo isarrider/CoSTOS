@@ -1331,15 +1331,50 @@ clean stop: VictoriaMetrics holds the past, CoSTOS's state is its own.
 | Part | How | Rating |
 |---|---|---|
 | When | Only with a metrics address on Settings → Installation. Then `/history` adds the ranges beyond the own history days: 31 days (if fewer are kept), 90 days and 1 year, the buttons with a dashed border ("from VictoriaMetrics"). Without an address the page is as before | 🟢 |
-| `GET /api/history/long` | `?seconds=N` (the last N seconds of the wall clock, 1 h … 400 days; default 90 days) and `&points=N`. The same JSON as `/api/history`, so the charts draw it unchanged (`kept_seconds` and `memory_bytes` are 0). 404 without a metrics address; 502 with VictoriaMetrics' own words when it fails (unreachable, the token refused) | 🟢 |
-| Queries | `GET /api/v1/query_range` with the metrics address and the metrics token (`Authorization: Bearer`), ten per range: one for all temperatures (`avg_over_time({__name__=~"costos_temperature_[0-9]+"}[step]) keep_metric_names`, the name says which sensor), one each for the speed, requested speed, the BX's speed (`vbus2influx_PWM_0_10V_A`, where vbus2influx writes to the same VictoriaMetrics), ΔT, heat output, ΔT state, alarm, inhibit and the safety flags | 🟢 |
+| `GET /api/history/long` | `?seconds=N` (the last N seconds of the wall clock, 1 h … 400 days; default 90 days) and `&points=N`. The same JSON as `/api/history`, so the charts draw it unchanged (`kept_seconds` and `memory_bytes` are 0). 404 without a metrics address; 502 with VictoriaMetrics' own words when it fails (unreachable, the token refused, a limit), e.g. `HTTP 400: … unsupported path requested` | 🟢 |
+| Queries | `GET /api/v1/query_range` with the metrics address and the metrics token (`Authorization: Bearer`), ten per range: one for all temperatures (`avg_over_time({__name__=~"costos_temperature_(0[1-9]\|10)"}[step]) keep_metric_names`, the name says which sensor; not `_11`/`_12`, which shadow mode mirrors from the BX and the charts don't show), one each for the speed, requested speed, the BX's speed (`vbus2influx_PWM_0_10V_A`, where vbus2influx writes to the same VictoriaMetrics), ΔT, heat output, ΔT state, alarm, inhibit and the safety flags | 🟢 |
 | Same meaning as the own memory | Means for temperatures, speeds and ΔT; heat output as `sum_over_time(…)/step`, because `costos_heat_power_w` isn't written with the pump off (6.5), so those seconds count as 0 W as in memory; the ΔT state's last value; alarm, inhibit and interventions true if set at any second of the step (`max_over_time`), so a short alarm never averages away. 900 °C and more counts as "no value" (shadow mode mirrors the BX's unused inputs as 999.9) | 🟢 |
 | Steps | Rounded up to a whole length (1, 2, 5, 10, 15, 30 min, 1, 2, 3, 6, 12 h, 1 day, 2 days, 1 week), buckets on whole hours and days (UTC). The page asks for at most 400 points from VictoriaMetrics: a year in daily means (12 h points would zigzag between morning and afternoon), 90 days in 6 h, 31 days in 2 h | 🟢 |
-| Load | A year is about 31 million samples per series; VictoriaMetrics scans that in about a second per series on a Pi (estimate from its published speed, not measured here). The daemon runs the queries outside its web thread (the live page keeps updating), keeps each answer for 5 minutes, and the page refreshes a long range every 10 minutes instead of every minute. 30 s timeout per query | 🟡 estimate |
+| Pieces of 120 days | VictoriaMetrics refuses, by default, to read more than **30 million samples of one series in one query** (`-search.maxSamplesPerSeries`; HTTP 422). A year at one sample a second is 31.5 million, so the first version failed on "1 year" against a real VictoriaMetrics (the fake server had no such limit). Each query is now asked in pieces of at most 120 days (10.4 million samples per series) and joined: a year is 4 pieces per query, 40 requests; no gap and no double at the joins (unit test, and the check below). No VictoriaMetrics flag needs changing | 🟢 |
+| Load | **Measured** (below): 31 days 0.5 s, 90 days 1.5–2.6 s, a year 6–15 s, with VictoriaMetrics' answer cache cleared each time (the first look at a range). A year reads about 790 million samples (25 series × 31.5 million). The daemon runs the queries outside its web thread (the live page keeps updating), keeps each answer for 5 minutes, and the page refreshes a long range every 10 minutes instead of every minute; VictoriaMetrics also keeps its own cache, so a second look is fast. 30 s timeout per request. A newer click on the page aborts the older request (its answer is ignored); the daemon still finishes the queries already running for it | 🟢 measured, 🟡 on a Pi |
 | Token | The metrics token is used for reading too. Plain VictoriaMetrics with `-httpAuth.*` or a bearer token: works as is. Behind **vmauth** with a write-only user (only `/api/v1/import/prometheus`), reading needs that user to be allowed `/api/v1/query_range` as well, or the page shows VictoriaMetrics' "403" | 🟡 check |
-| Tested | Unit tests against a fake VictoriaMetrics (the grid, the values, 999.9, the flags, the token, the cache, an unreachable server, the 404 and 502 answers); the page checked with a year of synthetic data. Not yet against a real VictoriaMetrics: the first look at the real one is the first check (the queries are standard MetricsQL; `keep_metric_names` needs v1.81 or later, CoSTOS already needs v1.114.0 for the push) | 🟡 first real check open |
+| Tested | Unit tests against a fake VictoriaMetrics (the grid, the pieces of a year, the values, 999.9, the flags, the token, the cache, an unreachable server, the 404 and 502 answers), and **against a real VictoriaMetrics v1.114.0** (2026-12-15, below): a year of per-second data, the three ranges timed, one day of the chart compared with VictoriaMetrics' own instant query and with the generated data, the page clicked through | 🟢 |
 
-[Screenshot: a year from synthetic data](img/history-long.png) (the shape of the seasons is made up; the page is real).
+**Measured against a real VictoriaMetrics** (2026-12-15). VictoriaMetrics
+v1.114.0 (the oldest CoSTOS supports), default flags, in the 2-core cloud
+sandbox (x86, 8 GB), filled with a year of synthetic per-second data in
+shadow mode: the 25 series the queries read plus the BX's two 999.9
+inputs, as costosd writes them (one decimal), through the same import path
+(`/api/v1/import/prometheus`), 758 million samples in 4.5 min. The values are made up
+(a season, a random weather per day, a sun curve, a store that loads, a
+90 s alarm every 37 days and a 20 s intervention every 53 days), so the
+disk size (52 MB) says nothing about real data; the times do, since
+VictoriaMetrics reads every sample either way.
+
+| Range | First look (3 rounds, cache cleared) | Points | Short events kept | Rating |
+|---|---|---|---|---|
+| 31 days | 0.50 / 0.49 / 0.52 s | 372 of 2 h | the one alarm | 🟢 |
+| 90 days | 2.57 / 1.62 / 1.52 s | 360 of 6 h | 2 alarms, 2 interventions | 🟢 |
+| 1 year | 14.55 / 6.03 / 12.07 s (on the page: about 10 s, "Asking VictoriaMetrics …") | 365 of 1 day | all 10 alarms, all 7 interventions | 🟡 slow, but once per 5 min |
+| 1 year, before the pieces | failed: HTTP 422, 30 million samples per series | – | – | 🔴 fixed |
+
+The correctness check: the daily point for 4 July 2026 had an S1 mean of
+33.702427 °C and a heat output of 240.7539 W, equal in all three: the chart's
+point, VictoriaMetrics' own `avg_over_time(costos_temperature_01[1d])` and
+`sum_over_time(costos_heat_power_w[1d])/86400` for that day, and the mean
+of the generated text itself (86 400 seconds counted). So the buckets sit on
+the right day and the heat counts pump-off seconds as 0 W. The same check
+for 18 June: 43.195667 against VictoriaMetrics' 43.19566782.
+
+**On the Pi.** A Raspberry Pi 5 core is slower than this sandbox's; a year
+there may take two to three times as long (an estimate, not measured).
+It stays usable because it is asked once per 5 minutes at most and only
+when someone opens that range; the 31 and 90 days stay around a few
+seconds. To measure your own: `cargo run --release -p costos-web --example
+vm_long_check -- http://HOST:8428` (the times and the one-day check, read
+only; it clears VictoriaMetrics' answer cache before each range).
+
+[Screenshot: a year from the real VictoriaMetrics with the synthetic data](img/history-long.png) (the seasons and the day-to-day zigzag of the made-up weather are the generator's; the page, the queries and VictoriaMetrics are real).
 
 ### 7.1 Pages
 
