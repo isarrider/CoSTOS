@@ -69,7 +69,7 @@ pub fn human(d: Duration) -> String {
 
 /// About this much a day of compressed samples takes (`crate::buffer`:
 /// 1.14 MB measured), for "room for about N more days".
-const COMPRESSED_PER_DAY: f64 = 1.2 * 1024.0 * 1024.0;
+pub const COMPRESSED_PER_DAY: f64 = 1.2 * 1024.0 * 1024.0;
 
 /// The daemon's own problems, as the banners at the top of the web
 /// interface say them (ARCHITECTURE 6.5):
@@ -362,6 +362,7 @@ mod tests {
             bytes: 12 * mb,
             max_bytes: 512 * mb,
             last_error: Some("connection refused".into()),
+            dropped: 0,
         };
         assert!(problems(None, None, false, Some(&health(None))).is_empty());
         assert!(

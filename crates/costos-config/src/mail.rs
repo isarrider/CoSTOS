@@ -65,8 +65,9 @@ pub struct Mail {
     pub alarms: bool,
     /// Mail about safety interventions (emergency stops).
     pub safety: bool,
-    /// Mail about the daemon itself (an unclean stop, the watchdog,
-    /// metrics unreachable, the clock).
+    /// Mail about the daemon itself (an unclean stop, the watchdog, the
+    /// clock, VictoriaMetrics unreachable for an hour, the metrics buffer
+    /// filling up or dropping samples: `costosd` `metricswatch.rs`).
     pub system: bool,
     /// A second mail when what was reported is gone again.
     pub cleared: bool,

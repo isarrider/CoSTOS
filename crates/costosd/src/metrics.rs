@@ -62,7 +62,9 @@
 //! **Unreachable for a day**: while every request fails, the time since
 //! the first failure is kept ([`Health`]); after [`UNREACHABLE_WARN`]
 //! (24 h) the web interface shows a large warning with the room left in
-//! the buffer. The samples are kept either way, up to the limit.
+//! the buffer. The samples are kept either way, up to the limit. Earlier,
+//! and by mail: an event after an hour, when the buffer is 80 % full and
+//! when samples are dropped (`crate::metricswatch`).
 
 use costos_web::snapshot::EXTRA;
 
@@ -389,6 +391,8 @@ pub struct Health {
     pub max_bytes: usize,
     /// The last request's error, if it failed.
     pub last_error: Option<String>,
+    /// Samples dropped at the limit since the start (`metricswatch`).
+    pub dropped: u64,
 }
 
 /// State shared between the control thread and the sender thread.
@@ -467,6 +471,7 @@ impl Metrics {
             bytes: st.buf.bytes(),
             max_bytes: st.buf.max_bytes(),
             last_error: st.last_error.clone(),
+            dropped: st.buf.dropped,
         })
     }
 

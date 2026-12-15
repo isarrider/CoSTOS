@@ -67,6 +67,7 @@ mod host;
 mod install;
 mod mailer;
 mod metrics;
+mod metricswatch;
 mod notify;
 mod persist;
 mod settings;
@@ -502,6 +503,8 @@ fn run(o: &Options) -> Result<Ended, String> {
     let mut state = CycleState::start(counters).with_latched(latched);
     // Hot-water draws from S9/S10 (SW14); thresholds to tune with data.
     let mut draws = draw::DrawDetector::new(draw::DrawConfig::default());
+    // What has been said about the VictoriaMetrics push (metricswatch.rs).
+    let mut metrics_watch = metricswatch::Watch::default();
     let mut last_latched = latched;
     let stop = Arc::new(AtomicBool::new(false));
     for sig in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
@@ -1056,6 +1059,26 @@ fn run(o: &Options) -> Result<Ended, String> {
                     o.state_dir.join(clock::CLOCK_SET_FILE).display()
                 ),
                 None => {}
+            }
+            // The push's health as events (and so as mails): unreachable
+            // for an hour, the buffer filling, samples dropped
+            // (metricswatch.rs). Also in the journal, at the event's
+            // priority.
+            if let Some(h) = m.health() {
+                for (level, text) in metrics_watch.update(&h) {
+                    match level {
+                        costos_web::events::Level::Alarm => log_err!("metrics: {text}"),
+                        costos_web::events::Level::Warning => log_warn!("metrics: {text}"),
+                        costos_web::events::Level::Info => log_notice!("metrics: {text}"),
+                    }
+                    event(
+                        web.as_ref(),
+                        ts,
+                        costos_web::events::Kind::System,
+                        level,
+                        text,
+                    );
+                }
             }
             let metrics_ts = clock_gate.stamp(ts);
             let class = comparison

@@ -567,7 +567,7 @@ pub fn integrations(
                     h2 { "Alarm mails" }
                     p class="hint" {
                         "CoSTOS mails when something needs a person: an alarm, a safety intervention, "
-                        "its own problems (an unclean stop, the watchdog, metrics unreachable). "
+                        "its own problems (an unclean stop, the watchdog, VictoriaMetrics unreachable for an hour, its buffer filling up). "
                         "What happens within the gap below is collected into one mail, so a flapping "
                         "sensor gives one mail, not hundreds. A dead or unpowered controller can't "
                         "mail about itself: for that, a \"no data\" alert on the costos_* series in "
@@ -602,7 +602,7 @@ pub fn integrations(
                     h2 { "What to mail" }
                     (check("alarms", f.alarms.is_some(), "Alarms: sensor faults, no circulation, ΔT too high, night circulation, swapped sensors, the pump inhibit"))
                     (check("safety", f.safety.is_some(), "Safety interventions: collector or store emergency stop"))
-                    (check("system", f.system.is_some(), "CoSTOS itself: started after an unclean stop, watchdog, clock, metrics unreachable"))
+                    (check("system", f.system.is_some(), "CoSTOS itself: started after an unclean stop, watchdog, clock, VictoriaMetrics unreachable for an hour, metrics buffer filling"))
                     (check("cleared", f.cleared.is_some(), "Also when it is over again"))
                 }
                 section class="card form" {
