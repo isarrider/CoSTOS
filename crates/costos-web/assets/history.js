@@ -494,10 +494,19 @@
   tableBox.addEventListener("toggle", fillTable);
 
   // --- loading -----------------------------------------------------------
+  // A newer load (a click on another range) wins: the older request is
+  // aborted and its answer, should it still come, ignored. A year from
+  // VictoriaMetrics can take seconds, and the button clicked meanwhile
+  // must be the one whose charts appear.
   let loading = false;
   let lastLoad = 0;
+  let seq = 0;
+  let ctrl = null;
   async function load() {
-    if (loading) return;
+    const my = ++seq;
+    if (ctrl) ctrl.abort();
+    ctrl = new AbortController();
+    const signal = ctrl.signal;
     loading = true;
     lastLoad = Date.now();
     markPreset();
@@ -514,10 +523,12 @@
       "?seconds=" + rangeS + "&points=" + points;
     if (fromVm) status.textContent = "Asking VictoriaMetrics …";
     try {
-      const r = await fetch(url);
+      const r = await fetch(url, { signal });
       // The server's own words (VictoriaMetrics' error, a refused token).
       if (!r.ok) throw new Error(r.status + " " + ((await r.text()) || r.statusText));
-      data = await r.json();
+      const fresh = await r.json();
+      if (my !== seq) return; // a newer load took over
+      data = fresh;
       // Over two months the dates get their year ("15.12.2025 – …").
       const longSpan = rangeS > 60 * 86400;
       const fmtEnd = (ms) => longSpan
@@ -541,6 +552,7 @@
       draw();
       fillTable();
     } catch (e) {
+      if (my !== seq) return; // aborted by a newer load: not an error
       if (fromVm) {
         // Don't leave the last range's charts standing as if they were this one.
         data = null;
@@ -549,8 +561,10 @@
       status.textContent = (fromVm ? "Could not read VictoriaMetrics: " : "Could not load the history: ") +
         e.message;
     } finally {
-      root.classList.remove("loading");
-      loading = false;
+      if (my === seq) {
+        root.classList.remove("loading");
+        loading = false;
+      }
     }
   }
 
@@ -561,7 +575,9 @@
   });
   // Every minute; a range from VictoriaMetrics every ten (its points are
   // hours apart, and each refresh is ten queries there).
+  // A refresh never interrupts a load still running.
   setInterval(() => {
+    if (loading) return;
     if (rangeS <= capacityS || Date.now() - lastLoad >= 600000) load();
   }, 60000);
   load();
