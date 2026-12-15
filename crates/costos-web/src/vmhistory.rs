@@ -21,7 +21,7 @@
 //!
 //! | Chart value | PromQL per bucket |
 //! |---|---|
-//! | S1 … S10 | `avg_over_time({__name__=~"costos_temperature_[0-9]+"}[step]) keep_metric_names`: one query, the name says which sensor |
+//! | S1 … S10 | `avg_over_time({__name__=~"costos_temperature_(0[1-9]|10)"}[step]) keep_metric_names`: one query, the name says which sensor (not `_11`/`_12`, which shadow mode mirrors from the BX and the charts don't show) |
 //! | Pump speed, requested | `avg_over_time(costos_PWM_0_10V_A[step])`, `…costos_requested_percent…` |
 //! | The BX's speed (shadow mode) | `avg_over_time(vbus2influx_PWM_0_10V_A[step])` (only where vbus2influx writes to the same VictoriaMetrics) |
 //! | ΔT | `avg_over_time(costos_delta_t[step])` |
@@ -33,9 +33,18 @@
 //! mode `costos_temperature_09`… mirror the BX's unused inputs, which
 //! read 999.9.
 //!
-//! **Load.** A year is about 31 million samples per series; VictoriaMetrics
-//! answers that in seconds, and the answer is kept for [`CACHE`] so the
-//! page's refresh every minute doesn't ask again.
+//! **Pieces.** VictoriaMetrics refuses, by default, to read more than 30
+//! million samples of one series in one query (`-search.maxSamplesPerSeries`,
+//! HTTP 422), and a year at one a second is 31.5 million: the first version
+//! failed on "1 year" against a real VictoriaMetrics. So every query is
+//! asked in pieces of at most [`CHUNK`] (120 days) and joined.
+//!
+//! **Load, measured** against VictoriaMetrics v1.114.0 with a year of
+//! per-second data (ARCHITECTURE 7, "The long history"; the
+//! `vm_long_check` example measures your own): 31 days 0.5 s, 90 days
+//! 1.5–2.6 s, a year 6–15 s on 2 cores, about 790 million samples read.
+//! The answer is kept for [`CACHE`], so the page's refreshes don't ask
+//! again.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -58,6 +67,11 @@ pub const MAX_SECONDS: u64 = 400 * 86_400;
 pub const STEPS: [u64; 14] = [
     60, 120, 300, 600, 900, 1800, 3600, 7200, 10_800, 21_600, 43_200, 86_400, 172_800, 604_800,
 ];
+
+/// The longest piece one query covers, seconds (120 days: 10.4 million
+/// samples per series at one a second, a third of VictoriaMetrics'
+/// default limit of 30 million). A year is four pieces.
+pub const CHUNK: i64 = 120 * 86_400;
 
 /// How long VictoriaMetrics gets for one query.
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -126,22 +140,59 @@ impl Grid {
 
 /// Asks VictoriaMetrics; the raw result series.
 fn ask(agent: &ureq::Agent, src: &Source, g: Grid, promql: &str) -> Result<Vec<Matrix>, String> {
+    // In pieces of at most CHUNK: VictoriaMetrics refuses to read more
+    // than 30 million samples of one series per query by default
+    // (`-search.maxSamplesPerSeries`), and a year at one sample a second
+    // is 31.5 million (found with a real VictoriaMetrics, module docs).
+    // Each piece asks for its own buckets only: a point's time stamp is
+    // the end of its window, so the piece for buckets c0..c1 asks from
+    // the end of bucket c0 to the end of bucket c1 − 1, and its window
+    // reaches back exactly to the start of bucket c0.
+    let per = usize::try_from(CHUNK.div_euclid(g.step.max(1)))
+        .unwrap_or(1)
+        .max(1);
+    let mut all = Vec::new();
+    let mut c0 = 0;
+    while c0 < g.n {
+        let c1 = c0.saturating_add(per).min(g.n);
+        let at = |k: usize| {
+            g.start
+                .saturating_add(g.step.saturating_mul(i64::try_from(k).unwrap_or(0)))
+        };
+        all.extend(ask_once(
+            agent,
+            src,
+            at(c0.saturating_add(1)),
+            at(c1),
+            g.step,
+            promql,
+        )?);
+        c0 = c1;
+    }
+    Ok(all)
+}
+
+/// One `query_range` from `start` to `end` (Unix s, both included).
+fn ask_once(
+    agent: &ureq::Agent,
+    src: &Source,
+    start: i64,
+    end: i64,
+    step: i64,
+    promql: &str,
+) -> Result<Vec<Matrix>, String> {
     let url = format!("{}/api/v1/query_range", src.url.trim_end_matches('/'));
     let mut req = agent
         .get(&url)
         .query("query", promql)
-        .query("start", g.start.to_string())
-        .query(
-            "end",
-            (g.start
-                .saturating_add(g.step.saturating_mul(i64::try_from(g.n).unwrap_or(0))))
-            .to_string(),
-        )
-        .query("step", format!("{}s", g.step));
+        .query("start", start.to_string())
+        .query("end", end.to_string())
+        .query("step", format!("{step}s"));
     if let Some(t) = &src.token {
         req = req.header("Authorization", &format!("Bearer {t}"));
     }
     let mut resp = req.call().map_err(|e| format!("{url}: {e}"))?;
+    let code = resp.status().as_u16();
     // A year at daily steps is small; 16 MB is far above any real answer
     // and keeps a wrong address from filling the memory.
     let text = resp
@@ -149,11 +200,24 @@ fn ask(agent: &ureq::Agent, src: &Source, g: Grid, promql: &str) -> Result<Vec<M
         .with_config()
         .limit(16 * 1024 * 1024)
         .read_to_string()
-        .map_err(|e| format!("{url}: {e}"))?;
-    let a: Answer = serde_json::from_str(&text)
-        .map_err(|e| format!("{url}: not a VictoriaMetrics answer: {e}"))?;
+        .map_err(|e| format!("{url}: HTTP {code}: {e}"))?;
+    // VictoriaMetrics explains errors in its JSON ("error"); a proxy in
+    // front of it (vmauth, nginx) in plain text: show either.
+    let a: Answer = match serde_json::from_str(&text) {
+        Ok(a) => a,
+        Err(e) if (200..300).contains(&code) => {
+            return Err(format!("{url}: not a VictoriaMetrics answer: {e}"));
+        }
+        Err(_) => {
+            let t: String = text.trim().chars().take(300).collect();
+            return Err(format!("{url}: HTTP {code}: {t}"));
+        }
+    };
     if a.status != "success" {
-        return Err(format!("{url}: {}", a.error.unwrap_or(a.status)));
+        return Err(format!(
+            "{url}: HTTP {code}: {}",
+            a.error.unwrap_or(a.status)
+        ));
     }
     Ok(a.data.map(|d| d.result).unwrap_or_default())
 }
@@ -231,6 +295,8 @@ pub fn read(src: &Source, seconds: u64, points: usize, now_s: i64) -> Result<Ser
     let g = Grid { start, step, n };
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(TIMEOUT))
+        // 4xx/5xx answers are read too: they carry VictoriaMetrics' reason.
+        .http_status_as_error(false)
         .build()
         .into();
     let w = format!("[{step}s]");
@@ -244,7 +310,9 @@ pub fn read(src: &Source, seconds: u64, points: usize, now_s: i64) -> Result<Ser
         &agent,
         src,
         g,
-        &format!("avg_over_time({{__name__=~\"costos_temperature_[0-9]+\"}}{w}) keep_metric_names"),
+        &format!(
+            "avg_over_time({{__name__=~\"costos_temperature_(0[1-9]|10)\"}}{w}) keep_metric_names"
+        ),
     )?;
     let mut temps: [Vec<Option<f32>>; TEMPS] = Default::default();
     for (i, t) in temps.iter_mut().enumerate() {
@@ -556,6 +624,25 @@ mod tests {
             20,
             "the second came from the cache"
         );
+    }
+
+    /// A year: daily points, asked in pieces of at most [`CHUNK`] (the
+    /// real VictoriaMetrics refuses more than 30 million samples of one
+    /// series per query), joined without a gap or a double.
+    #[test]
+    fn a_year_in_pieces() {
+        let (url, seen) = fake_vm::start(value);
+        let src = Source { url, token: None };
+        let s = read(&src, 365 * 86_400, 400, 1_797_292_800).unwrap();
+        assert_eq!(s.step_seconds, 86_400);
+        assert_eq!(s.t.len(), 365, "now is a midnight: 365 whole days");
+        assert!(s.t.windows(2).all(|w| w[1] - w[0] == 86_400_000));
+        assert!(
+            s.temps[0].iter().all(|v| *v == Some(61.5)),
+            "every day filled"
+        );
+        // Ten queries, each in four pieces (120 + 120 + 120 + 5 days).
+        assert_eq!(seen.requests.load(Ordering::Relaxed), 40);
     }
 
     #[test]
