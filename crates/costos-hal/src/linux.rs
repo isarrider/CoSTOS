@@ -432,6 +432,13 @@ mod tests {
             "trigger\n"
         );
         assert_eq!(w1.read_millicelsius("28-0123456789ab"), Ok(45_250));
+        // Below 0 °C (ARCHITECTURE 6.1 rule 15): the kernel's w1_therm
+        // sign-extends the chip's 16-bit value and writes it as signed
+        // text; read as anything unsigned, −10.125 °C would become about
+        // +4,000 °C. A frozen store-room pipe must read as cold.
+        fs::write(base.join("28-0123456789ab/temperature"), "-10125\n").unwrap();
+        assert_eq!(w1.read_millicelsius("28-0123456789ab"), Ok(-10_125));
+        fs::write(base.join("28-0123456789ab/temperature"), "45250\n").unwrap();
         // The scratchpad from w1_slave, CRC checked; a wrong CRC is an error.
         let sp = [0xd4, 0x02, 0x4b, 0x46, 0x7f, 0xff, 0x0c, 0x10];
         let crc = crate::ds18b20::crc8(&sp);
