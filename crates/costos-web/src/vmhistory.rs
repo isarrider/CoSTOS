@@ -142,9 +142,15 @@ fn ask(agent: &ureq::Agent, src: &Source, g: Grid, promql: &str) -> Result<Vec<M
         req = req.header("Authorization", &format!("Bearer {t}"));
     }
     let mut resp = req.call().map_err(|e| format!("{url}: {e}"))?;
-    let a: Answer = resp
+    // A year at daily steps is small; 16 MB is far above any real answer
+    // and keeps a wrong address from filling the memory.
+    let text = resp
         .body_mut()
-        .read_json()
+        .with_config()
+        .limit(16 * 1024 * 1024)
+        .read_to_string()
+        .map_err(|e| format!("{url}: {e}"))?;
+    let a: Answer = serde_json::from_str(&text)
         .map_err(|e| format!("{url}: not a VictoriaMetrics answer: {e}"))?;
     if a.status != "success" {
         return Err(format!("{url}: {}", a.error.unwrap_or(a.status)));
