@@ -15,7 +15,7 @@
 //!   cable is broken. [`PlausibleRange`] turns such values into
 //!   [`SensorFault::OutOfRange`] before the control functions see them.
 //!
-//! The hardware layer (`costos-hw-linux`) detects most faults (open
+//! The hardware layer (`costos-hal`) detects most faults (open
 //! circuit, CRC error, power-on value); this module only names them and
 //! adds the range check, so the control logic never depends on how a
 //! particular chip reports a problem.

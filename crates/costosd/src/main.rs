@@ -1,14 +1,14 @@
 //! `costosd`: the CoSTOS daemon (ARCHITECTURE 6.1, milestone 4).
 //!
-//! **What it does now.** The skeleton of the program that will run on the
-//! Pi, complete except for the hardware:
+//! **What it does.** The program that runs on the Pi (or in its Docker
+//! image), around the control loop:
 //!
 //! 1. Loads the settings from the revision store (`costos-config`) in the
 //!    state directory. On a first start it saves the reference
-//!    installation's settings as revision 1. That is a simulator
-//!    convenience: with the hardware backend a missing configuration will
-//!    keep every output off and open the setup wizard instead
-//!    (ARCHITECTURE 6.3, 7.2). If the newest revision is
+//!    installation's settings as revision 1, with every backend: CoSTOS
+//!    is set up for that installation first. (For other installations a
+//!    first start should keep the outputs off and open a setup wizard,
+//!    ARCHITECTURE 6.3 and 7.2; not built.) If the newest revision is
 //!    damaged it falls back to the newest good one and says which it
 //!    skipped. While running, a newer revision takes effect from the next
 //!    control second on, without a restart ([`settings`]).

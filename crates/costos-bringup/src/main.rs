@@ -6,7 +6,7 @@
 //! | Subcommand | Tests | Needs on the bench | 🟢 | 🟡 | 🔴 |
 //! |---|---|---|---|---|---|
 //! | `s1 --ohms R` | the Pt1000 front end: mean, noise, error against a known resistor | a 0.1 % resistor (e.g. 1100 Ω ≈ 25.7 °C) on the S1 terminal | σ ≤ 0.15 K, error ≤ 0.5 K, no faulted second | σ ≤ 0.5 K, error ≤ 1 K | worse, > 15 % failed windows or > 1 % faulted seconds |
-//! | `onewire` | both buses: which sensors answer, their values; **genuine or clone** (`costos_hal::ds18b20`, ROM and scratchpad only); prints the map skeleton | the DS18B20s on their terminals | all answer, no clone recognised | some read the 85 °C power-on value, or a clone | none found |
+//! | `onewire` | both buses: which sensors answer, their values; **genuine or clone** (`costos_hal::ds18b20`, ROM and scratchpad only); the ROM IDs to assign on Settings → Sensors | the DS18B20s on their terminals | all answer, no clone recognised | some read the 85 °C power-on value, or a clone | none found |
 //! | `watchdog` | the heartbeat switches the outputs on; stopping it switches them off in 3–20 s, the pump terminal with them | nothing (PWM readback is on the board) | all within limits | terminal and readback disagree > 0.5 s | never on / never off / timeout out of range |
 //! | `pwm --duty P` | the PWM chain: duty at the terminal (readback) every second | nothing; optionally a scope or the pump | every check matches | some don't | none |
 //! | `relay` | relay 1 switches (by ear or meter) | nothing | — (manual) | — | — |
