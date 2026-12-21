@@ -37,6 +37,7 @@
 pub mod diff;
 pub mod installation;
 pub mod mail;
+pub mod mqtt;
 pub mod store;
 
 use std::fmt;
@@ -56,7 +57,7 @@ use serde::{Deserialize, Serialize};
 
 /// Version of the document format. Raised when a field changes meaning;
 /// a document of another version is rejected rather than guessed at.
-pub const FORMAT: u32 = 5;
+pub const FORMAT: u32 = 6;
 
 /// The whole settings document.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -92,6 +93,9 @@ pub struct Settings {
     pub installation: installation::Installation,
     /// Alarm mails ([`mail`], ARCHITECTURE 6.7); off by default.
     pub mail: mail::Mail,
+    /// Values on an MQTT broker with Home Assistant discovery ([`mqtt`],
+    /// ARCHITECTURE 6.4); off until switched on.
+    pub mqtt: mqtt::Mqtt,
 }
 
 /// The store: its volume for the energy content, and its shape for the
@@ -465,6 +469,8 @@ pub enum ConfigError {
     Store(String),
     /// The mail section is not usable; the text names the field.
     Mail(String),
+    /// The MQTT section is not usable; the text names the field.
+    Mqtt(String),
 }
 
 /// What the control's own check says, in words a settings page can show
@@ -536,7 +542,9 @@ impl fmt::Display for ConfigError {
             Self::Value(field) => write!(f, "{field}: not a valid value"),
             Self::TimeOfDay(field) => write!(f, "{field}: expected \"HH:MM\""),
             Self::Cycle(e) => f.write_str(cycle_message(*e)),
-            Self::Installation(msg) | Self::Store(msg) | Self::Mail(msg) => f.write_str(msg),
+            Self::Installation(msg) | Self::Store(msg) | Self::Mail(msg) | Self::Mqtt(msg) => {
+                f.write_str(msg)
+            }
         }
     }
 }
@@ -711,6 +719,7 @@ impl Settings {
             store: Store::default(),
             installation: installation::Installation::default(),
             mail: mail::Mail::default(),
+            mqtt: mqtt::Mqtt::default(),
         }
     }
 
@@ -724,6 +733,7 @@ impl Settings {
         }
         self.installation.validate()?;
         self.mail.validate()?;
+        self.mqtt.validate()?;
         self.store.validate()?;
         let d = &self.delta_t;
         let delta_t = DeltaTConfig {

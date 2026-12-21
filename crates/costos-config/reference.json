@@ -1,5 +1,5 @@
 {
-  "format": 5,
+  "format": 6,
   "delta_t": {
     "on_k": 5.0,
     "off_k": 2.0,
@@ -129,5 +129,16 @@
     "safety": true,
     "system": true,
     "cleared": true
+  },
+  "mqtt": {
+    "enabled": false,
+    "host": "",
+    "port": 1883,
+    "user": "",
+    "client_id": "costos",
+    "topic": "costos",
+    "discovery": true,
+    "discovery_prefix": "homeassistant",
+    "every_s": 10
   }
 }

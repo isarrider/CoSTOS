@@ -1065,7 +1065,8 @@ mod tests {
             let elsewhere = p == "format"
                 || p.starts_with("installation.")
                 || p.starts_with("offsets.")
-                || p.starts_with("mail.");
+                || p.starts_with("mail.")
+                || p.starts_with("mqtt.");
             assert!(
                 elsewhere || on_page.contains(&p.as_str()),
                 "{p} has no field on the page"
