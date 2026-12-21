@@ -227,6 +227,26 @@ impl Doc {
             .flatten()
     }
 
+    /// Whether an MQTT password is set (never what it is).
+    #[must_use]
+    pub fn mqtt_password_set(&self) -> bool {
+        self.mqtt_password().is_some()
+    }
+
+    /// The MQTT password, for the connection test.
+    #[must_use]
+    pub fn mqtt_password(&self) -> Option<String> {
+        installation::read_secret(&self.state_dir, costos_config::mqtt::PASSWORD_FILE)
+            .ok()
+            .flatten()
+    }
+
+    /// Sets (`Some`) or removes (`None`) the MQTT password.
+    pub fn set_mqtt_password(&self, pw: Option<&str>) -> Result<(), String> {
+        installation::write_secret(&self.state_dir, costos_config::mqtt::PASSWORD_FILE, pw)
+            .map_err(|e| format!("the password: {e}"))
+    }
+
     /// Sets (`Some`) or removes (`None`) the mail password.
     pub fn set_mail_password(&self, pw: Option<&str>) -> Result<(), String> {
         installation::write_secret(&self.state_dir, costos_config::mail::PASSWORD_FILE, pw)

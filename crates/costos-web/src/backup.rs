@@ -11,7 +11,7 @@
 //! | `settings` | the revision in use (with its number) | into the **draft**, with the note "restore from the backup of …": reviewed and applied like any change, so nothing applies behind anyone's back |
 //! | `users` | `users.json` (names and Argon2id hashes, never passwords) | replaces the users at once; everyone logs in again with the old passwords |
 //! | `tokens` | `tokens.json` (names and SHA-256 hashes) | replaces the API tokens; the integrations keep working |
-//! | `secrets` | the metrics token and the mail password, **only when asked for** at download | written back to their files |
+//! | `secrets` | the metrics token, the mail and the MQTT password, **only when asked for** at download | written back to their files |
 //! | `counters` | `counters.json` and `counters-shadow.json` (heat, pump hours, starts) | handed to `costosd` as a request file ([`COUNTERS_REQUEST`]), which takes it at its next second: the running totals can't be overwritten behind its back, it saves them itself |
 //!
 //! Not in it: the revision history (only the settings in use), the
@@ -45,7 +45,7 @@ pub const COUNTERS: &str = "counters.json";
 /// The shadow mode's counters.
 pub const COUNTERS_SHADOW: &str = "counters-shadow.json";
 
-/// The two secrets.
+/// The secrets (files of their own in the state directory).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Secrets {
@@ -53,6 +53,9 @@ pub struct Secrets {
     pub metrics_token: Option<String>,
     /// The SMTP password.
     pub mail_password: Option<String>,
+    /// The MQTT broker password.
+    #[serde(default)]
+    pub mqtt_password: Option<String>,
 }
 
 /// The counters, as `costosd` keeps them (raw: this crate doesn't know
@@ -134,6 +137,7 @@ pub fn make(
             Some(Secrets {
                 metrics_token: secret(costos_config::installation::TOKEN_FILE)?,
                 mail_password: secret(costos_config::mail::PASSWORD_FILE)?,
+                mqtt_password: secret(costos_config::mqtt::PASSWORD_FILE)?,
             })
         } else {
             None
@@ -196,13 +200,18 @@ pub fn summary(b: &Backup) -> Vec<String> {
     ));
     out.push(match &b.secrets {
         Some(s) => format!(
-            "secrets: metrics token {}, mail password {}",
+            "secrets: metrics token {}, mail password {}, MQTT password {}",
             if s.metrics_token.is_some() {
                 "yes"
             } else {
                 "none"
             },
             if s.mail_password.is_some() {
+                "yes"
+            } else {
+                "none"
+            },
+            if s.mqtt_password.is_some() {
                 "yes"
             } else {
                 "none"

@@ -361,6 +361,7 @@ pub fn settings(who: Who<'_>, doc: &DocStatus, msg: Option<(bool, &str)>) -> Mar
                     li { a href="/settings/sensors" { "Sensors" } span class="hint" { " which 1-Wire probe is which, offsets, genuine or clone" } }
                     li { a href="/settings/installation" { "Installation" } span class="hint" { " web address, history, metrics, PWM frequency" } }
                     li { a href="/settings/integrations" { "Integrations" } span class="hint" { " alarm mails" } }
+                    li { a href="/settings/mqtt" { "MQTT & Home Assistant" } span class="hint" { " values on a broker, off until switched on" } }
                     li { a href="/settings/tokens" { "API tokens" } span class="hint" { " for Home Assistant and scripts" } }
                     li { a href="/settings/backup" { "Backup" } span class="hint" { " download, or restore on a new device" } }
                     li { a href="/settings/users" { "Users" } span class="hint" { " who may change settings, passwords" } }
@@ -641,6 +642,111 @@ pub fn integrations(
                 form method="post" action="/settings/integrations/test" {
                     (csrf_field(who))
                     button type="submit" { "Send test mail" }
+                }
+            }
+        },
+    )
+}
+
+/// Settings → MQTT & Home Assistant (ARCHITECTURE 6.4): the broker, the
+/// topics, discovery; the password (a file of its own); a connection
+/// test. Off until someone ticks "Publish" here and applies the draft.
+#[must_use]
+pub fn mqtt(
+    who: Who<'_>,
+    f: &crate::mqtt::MqttForm,
+    password_set: bool,
+    msg: Option<(bool, &str)>,
+) -> Markup {
+    let check = |name: &str, on: bool, text: &str| {
+        html! {
+            label class="check" {
+                input type="checkbox" name=(name) checked[on];
+                " " (text)
+            }
+        }
+    };
+    frame(
+        "settings · mqtt",
+        Page::Settings,
+        Some(who),
+        &html! {
+            p class="crumbs" { a href="/settings" { "Settings" } " › MQTT & Home Assistant" }
+            (message(msg))
+            form method="post" action="/settings/mqtt" {
+                (csrf_field(who))
+                section class="card form" {
+                    h2 { "MQTT" }
+                    p class="hint" {
+                        "CoSTOS publishes its values to an MQTT broker, for Home Assistant or anything "
+                        "else that reads MQTT: every temperature, the pump, ΔT, the heat output and "
+                        "counters, the alarms. " strong { "Read only:" } " it takes no commands over MQTT. "
+                        "Off until “Publish” is ticked and the draft applied. Without TLS (a broker in "
+                        "your own network, e.g. Home Assistant's Mosquitto add-on on port 1883)."
+                    }
+                    (check("enabled", f.enabled.is_some(), "Publish to MQTT"))
+                    label { "Broker"
+                        input name="host" value=(f.host) placeholder="homeassistant.local" autocomplete="off"; }
+                    label { "Port"
+                        input name="port" type="number" min="1" max="65535" required value=(f.port); }
+                    label { "User name (empty: no login)"
+                        input name="user" value=(f.user) autocomplete="off"; }
+                    p class="hint" { "The password is set below, outside the settings." }
+                    label { "Client id (1–23 letters, digits, - or _)"
+                        input name="client_id" value=(f.client_id) required autocomplete="off"; }
+                    label { "Topic"
+                        input name="topic" value=(f.topic) required autocomplete="off"; }
+                    p class="hint" {
+                        "Values go to " code { (f.topic) "/state" } " (one JSON object), the availability to "
+                        code { (f.topic) "/status" } " (online / offline, also sent by the broker if CoSTOS "
+                        "goes away without a word). All retained."
+                    }
+                    label { "Send the values every, seconds (1–3600)"
+                        input name="every_s" type="number" min="1" max="3600" required value=(f.every_s); }
+                    p class="hint" { "A pump start or stop and every alarm go out at once regardless." }
+                }
+                section class="card form" {
+                    h2 { "Home Assistant" }
+                    (check("discovery", f.discovery.is_some(), "Discovery: every value appears in Home Assistant by itself, as one “CoSTOS” device"))
+                    label { "Discovery prefix"
+                        input name="discovery_prefix" value=(f.discovery_prefix) required autocomplete="off"; }
+                    p class="hint" { "Home Assistant's default is homeassistant; change it only if you changed it there." }
+                }
+                section class="card form" {
+                    p class="hint" { "Saving makes a draft; it applies from the next second after review, without a restart." }
+                    button type="submit" { "Save as draft and review" }
+                }
+            }
+            section class="card form" {
+                h2 { "Password" }
+                p class="hint" {
+                    "For the login above. Kept in its own file in the state directory, never in a "
+                    "settings revision, and never shown here. "
+                    @if password_set { strong { "A password is set." } } @else { "No password is set." }
+                }
+                form method="post" action="/settings/mqtt/password" {
+                    (csrf_field(who))
+                    label { "New password"
+                        input type="password" name="password" autocomplete="new-password"; }
+                    button type="submit" { "Set" }
+                }
+                @if password_set {
+                    form method="post" action="/settings/mqtt/password" {
+                        (csrf_field(who))
+                        input type="hidden" name="remove" value="1";
+                        button type="submit" class="link danger" { "Remove the password" }
+                    }
+                }
+            }
+            section class="card form" {
+                h2 { "Test" }
+                p class="hint" {
+                    "Logs in to the broker with the settings as saved (the draft if there is one, else "
+                    "those in use) and the password above, and says what it answered. Publishes nothing."
+                }
+                form method="post" action="/settings/mqtt/test" {
+                    (csrf_field(who))
+                    button type="submit" { "Test the connection" }
                 }
             }
         },

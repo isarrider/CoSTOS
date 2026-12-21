@@ -28,6 +28,7 @@
 //! | `GET/POST /settings/sensors` | Which 1-Wire probe is which, offsets, the clone check (W2) |
 //! | `GET/POST /settings/system` | The control settings: ΔT, store maximum, speed, anti-seize, emergency limits, plausibility checks, heat quantity, store ([`system`], W5) |
 //! | `GET/POST /settings/integrations`, `POST …/password`, `POST …/test` | Alarm mails ([`mail`], ARCHITECTURE 6.7): the server, the recipients, what to mail; the password (a file of its own); a test mail |
+//! | `GET/POST /settings/mqtt`, `POST …/password`, `POST …/test` | MQTT and Home Assistant discovery ([`mqtt`], ARCHITECTURE 6.4), off until switched on: the broker, the topics; the password (a file of its own); a login test that publishes nothing |
 //! | `GET /settings/review`, `POST /settings/apply`, `POST /settings/discard` | The draft's changes against the revision in use, apply or discard |
 //! | `GET/POST /settings/alarms` | Active alarms; acknowledging leaves a request for `costosd` ([`doc::ACKNOWLEDGE_FILE`], W3) |
 //! | `GET/POST /settings/clock` | The device's time beside the browser's; confirming a clock set by hand (`clock-set`, W3) |
@@ -57,6 +58,7 @@ pub mod doc;
 pub mod events;
 pub mod history;
 pub mod mail;
+pub mod mqtt;
 pub mod page;
 pub mod snapshot;
 pub mod system;
@@ -414,6 +416,9 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/settings/integrations/password", post(mail_password_post))
         .route("/settings/integrations/test", post(mail_test_post))
+        .route("/settings/mqtt", get(mqtt_page).post(mqtt_post))
+        .route("/settings/mqtt/password", post(mqtt_password_post))
+        .route("/settings/mqtt/test", post(mqtt_test_post))
         .route("/settings/tokens", get(tokens_page).post(tokens_add))
         .route("/settings/tokens/revoke", post(tokens_revoke))
         .route("/settings/backup", get(backup_page))
@@ -1193,6 +1198,147 @@ async fn mail_test_post(
     }
 }
 
+/// The MQTT page for a session. `form`: as posted, when saving failed;
+/// else the section being edited (the draft, or the settings in use).
+async fn mqtt_view(
+    doc: Arc<doc::Doc>,
+    s: &Session,
+    form: Option<mqtt::MqttForm>,
+    msg: Option<(bool, String)>,
+) -> Response {
+    let r = blocking(move || {
+        let f = match form {
+            Some(f) => Ok(f),
+            None => doc.editing().map(|(st, _)| mqtt::form_of(&st.mqtt)),
+        };
+        (f, doc.mqtt_password_set())
+    })
+    .await;
+    let Some((f, pw)) = r else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let who = page::Who {
+        user: &s.user,
+        csrf: &s.csrf,
+    };
+    match f {
+        Ok(f) => Html(
+            page::mqtt(who, &f, pw, msg.as_ref().map(|(ok, m)| (*ok, m.as_str()))).into_string(),
+        )
+        .into_response(),
+        Err(e) => (StatusCode::SERVICE_UNAVAILABLE, e).into_response(),
+    }
+}
+
+async fn mqtt_page(
+    State(auth): State<Arc<Auth>>,
+    State(doc): State<Arc<doc::Doc>>,
+    headers: HeaderMap,
+) -> Response {
+    match current(&auth, &headers) {
+        Some((_, s)) => mqtt_view(doc, &s, None, None).await,
+        None => to_login("/settings/mqtt"),
+    }
+}
+
+/// The form into the draft (checked like every section when it is saved).
+async fn mqtt_post(
+    State(auth): State<Arc<Auth>>,
+    State(doc): State<Arc<doc::Doc>>,
+    headers: HeaderMap,
+    Form(f): Form<mqtt::MqttForm>,
+) -> Response {
+    let s = match check_post(&auth, &headers, &f.csrf) {
+        Ok((_, s)) => s,
+        Err(r) => return r,
+    };
+    let d = Arc::clone(&doc);
+    let user = s.user.clone();
+    let form = f.clone();
+    let r = blocking(move || {
+        let (mut st, base) = d.editing()?;
+        st.mqtt = mqtt::mqtt_from(&form)?;
+        d.save_draft(&st, base, &user)
+    })
+    .await;
+    match r {
+        Some(Ok(())) => {
+            eprintln!("web: {} saved a draft (mqtt)", s.user);
+            Redirect::to("/settings/review").into_response()
+        }
+        Some(Err(e)) => mqtt_view(doc, &s, Some(f), Some((false, e))).await,
+        None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// Sets or removes the broker password (its own file, never a revision).
+async fn mqtt_password_post(
+    State(auth): State<Arc<Auth>>,
+    State(doc): State<Arc<doc::Doc>>,
+    headers: HeaderMap,
+    Form(f): Form<MailPasswordForm>,
+) -> Response {
+    let s = match check_post(&auth, &headers, &f.csrf) {
+        Ok((_, s)) => s,
+        Err(r) => return r,
+    };
+    let remove = f.remove.is_some();
+    if !remove && f.password.trim().is_empty() {
+        return mqtt_view(doc, &s, None, Some((false, "the password is empty".into()))).await;
+    }
+    let d = Arc::clone(&doc);
+    let r = blocking(move || d.set_mqtt_password((!remove).then_some(f.password.as_str()))).await;
+    match r {
+        Some(Ok(())) => {
+            // Never the password itself in the log.
+            eprintln!(
+                "web: {} {} the MQTT password",
+                s.user,
+                if remove { "removed" } else { "set" }
+            );
+            let m = if remove {
+                "Password removed. The daemon uses it from its next connection."
+            } else {
+                "Password set. The daemon uses it from its next connection."
+            };
+            mqtt_view(doc, &s, None, Some((true, m.into()))).await
+        }
+        Some(Err(e)) => mqtt_view(doc, &s, None, Some((false, e))).await,
+        None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// A login at the broker with the saved section (as if switched on) and
+/// the password: what it answered, in words. Publishes nothing.
+async fn mqtt_test_post(
+    State(auth): State<Arc<Auth>>,
+    State(doc): State<Arc<doc::Doc>>,
+    headers: HeaderMap,
+    Form(f): Form<CsrfForm>,
+) -> Response {
+    let s = match check_post(&auth, &headers, &f.csrf) {
+        Ok((_, s)) => s,
+        Err(r) => return r,
+    };
+    let d = Arc::clone(&doc);
+    let r = blocking(move || -> Result<String, String> {
+        let (st, _) = d.editing()?;
+        let mut m = st.mqtt;
+        m.enabled = true;
+        m.validate().map_err(|e| e.to_string())?;
+        mqtt::test_connection(&m, d.mqtt_password().as_deref(), Duration::from_secs(5))
+    })
+    .await;
+    match r {
+        Some(Ok(words)) => {
+            eprintln!("web: {} tested MQTT: {words}", s.user);
+            mqtt_view(doc, &s, None, Some((true, words))).await
+        }
+        Some(Err(e)) => mqtt_view(doc, &s, None, Some((false, format!("No: {e}")))).await,
+        None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
 /// The token of an `Authorization: Bearer …` header, checked: the
 /// token's name, or the response to give (401).
 // The error is a ready 401, handed straight back (as in check_post).
@@ -1518,6 +1664,11 @@ async fn backup_restore(
                     "Mail password",
                     costos_config::mail::PASSWORD_FILE,
                     &sec.mail_password,
+                ),
+                (
+                    "MQTT password",
+                    costos_config::mqtt::PASSWORD_FILE,
+                    &sec.mqtt_password,
                 ),
             ] {
                 if let Some(v) = value {
@@ -2950,6 +3101,100 @@ mod tests {
     /// Settings → Integrations: a wrong address is refused with its
     /// field, a good form saves a draft, the password is set without ever
     /// being shown, and the test mail reaches a server.
+    /// Settings → MQTT & Home Assistant: off at first; a bad topic is
+    /// refused with its field; a good form becomes a draft; the password
+    /// goes to its file (never shown, never logged); the login test
+    /// against a broker that accepts and one that refuses the password.
+    #[tokio::test]
+    async fn mqtt_settings_password_and_test() {
+        let (_tx, rx) = watch::channel::<Latest>(None);
+        let st = state(rx, 3);
+        let app = router(st.clone());
+        let (cookie, csrf) = logged_in(&st, &app).await;
+        let r = send(app.clone(), "GET", "/settings/mqtt", Some(&cookie), None).await;
+        assert_eq!(r.0, StatusCode::OK);
+        assert!(r.3.contains("Publish to MQTT") && r.3.contains("No password is set"));
+        assert!(!r.3.contains(r#"name="enabled" checked"#), "off at first");
+        let r = send(app.clone(), "GET", "/settings", Some(&cookie), None).await;
+        assert!(r.3.contains(r#"href="/settings/mqtt""#));
+
+        let (port, got) = mqtt::fake_broker::start(0);
+        let form = |topic: &str| {
+            format!(
+                "csrf={csrf}&enabled=on&host=127.0.0.1&port={port}&user=ha&client_id=costos\
+                 &topic={topic}&discovery=on&discovery_prefix=homeassistant&every_s=10"
+            )
+        };
+        let r = send(
+            app.clone(),
+            "POST",
+            "/settings/mqtt",
+            Some(&cookie),
+            Some(&form("costos%2F%23")),
+        )
+        .await;
+        assert_eq!(r.0, StatusCode::OK, "refused, shown again");
+        assert!(r.3.contains("mqtt.topic"), "{}", r.3);
+        assert!(st.doc.draft().is_none());
+        let r = send(
+            app.clone(),
+            "POST",
+            "/settings/mqtt",
+            Some(&cookie),
+            Some(&form("home%2Fcostos")),
+        )
+        .await;
+        assert_eq!(r.1, "/settings/review");
+        let d = st.doc.draft().unwrap();
+        assert!(d.settings.mqtt.enabled && d.settings.mqtt.topic == "home/costos");
+
+        let r = send(
+            app.clone(),
+            "POST",
+            "/settings/mqtt/password",
+            Some(&cookie),
+            Some(&format!("csrf={csrf}&password=br0ker-pw")),
+        )
+        .await;
+        assert!(r.3.contains("Password set") && !r.3.contains("br0ker-pw"));
+        assert!(st.doc.mqtt_password_set());
+        let file = st.doc.state_dir().join(costos_config::mqtt::PASSWORD_FILE);
+        assert_eq!(std::fs::read_to_string(&file).unwrap().trim(), "br0ker-pw");
+
+        // The login test uses the draft and the password.
+        let r = send(
+            app.clone(),
+            "POST",
+            "/settings/mqtt/test",
+            Some(&cookie),
+            Some(&format!("csrf={csrf}")),
+        )
+        .await;
+        assert!(r.3.contains("accepted the login"), "{}", r.3);
+        let connect = String::from_utf8_lossy(&got.lock().unwrap()[0]).into_owned();
+        assert!(connect.contains("ha") && connect.contains("br0ker-pw"));
+        // A broker that refuses the password says so.
+        let (port2, _) = mqtt::fake_broker::start(4);
+        let r = send(
+            app.clone(),
+            "POST",
+            "/settings/mqtt",
+            Some(&cookie),
+            Some(&form("costos").replace(&format!("port={port}"), &format!("port={port2}"))),
+        )
+        .await;
+        assert_eq!(r.1, "/settings/review");
+        let r = send(
+            app.clone(),
+            "POST",
+            "/settings/mqtt/test",
+            Some(&cookie),
+            Some(&format!("csrf={csrf}")),
+        )
+        .await;
+        assert!(r.3.contains("wrong user name or password"), "{}", r.3);
+    }
+
     #[tokio::test]
     async fn integrations_mail_settings_and_test() {
         let (_tx, rx) = watch::channel::<Latest>(None);
