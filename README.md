@@ -158,6 +158,12 @@ docker run -d --name costos --restart unless-stopped --network host \
   ghcr.io/isarrider/costos --shadow http://localhost:11110/
 ```
 
+Shadow mode needs no hardware access, so the container can also run
+with `--read-only --cap-drop ALL --security-opt no-new-privileges`
+(CoSTOS writes only to `/data`). How the image behaves (time zone,
+stop, restart, unclean stop, health check, a vanishing vbus2influx):
+[ARCHITECTURE 8.7](docs/ARCHITECTURE.md#87-container-test).
+
 Then open `http://<pi>:8080/` for the live overview, readable without a
 login; `http://<pi>:8080/history` shows charts of the last hours from
 CoSTOS's own memory (7 days kept by default, packed to about 0.1–0.5 MB

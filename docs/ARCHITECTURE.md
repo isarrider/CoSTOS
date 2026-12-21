@@ -2455,6 +2455,44 @@ the logs and CSVs go to `soak-out/`.
 
 ---
 
+### 8.7 Container test
+
+**Why.** The image is `FROM scratch`: no shell, no `/etc`, no zoneinfo,
+the daemon as PID 1. Its behaviour there (time zone, signals, the
+volume, the health check, exit codes) is not covered by `cargo test`.
+
+**How** (21 Dec 2026). `ghcr.io` (and the musl standard library) can't
+be reached from the test machine, so the image was rebuilt there from
+the Dockerfile's final stage: the same `FROM scratch`, the same two
+binaries, `TZ`, `HEALTHCHECK` and `ENTRYPOINT`; the binaries were built
+fully static against glibc (`-C target-feature=+crt-static`) instead of
+musl. What that leaves untested is musl's own part: its allocator and its
+DNS resolver (only used for the VictoriaMetrics, MQTT and mail
+addresses). Docker 29.10, x86_64; the commands as in the README and
+bring-up 6. For shadow mode a stand-in for vbus2influx answered `GET /`
+with the current time.
+
+| Check | Result | Rating |
+|---|---|---|
+| First start (`--sim`, README's run command with a volume) | Reference installation saved as revision 1, setup code in `docker logs costos 2>&1 \| grep setup`, web at :8080, first user made; `healthy` after the first check | 🟢 |
+| Time zone without zoneinfo files | Local time correct (`TZ=Europe/Berlin`, the time zone data is built into the binary) | 🟢 |
+| `docker stop` | 1.6 s (`--sim`), 1.7 s (`--hat-sim`), exit 0; counters and history saved. Well inside bring-up's `--stop-timeout 20` | 🟢 |
+| Restart | No new setup code (users kept), settings and counters kept, the history of the last run restored | 🟢 |
+| `docker kill -s KILL`, start again | Exit 137; at the next start "didn't stop cleanly" in the log and a warning event | 🟢 |
+| Shadow mode (`--shadow`, `--network host`) | Reads the stand-in, compares with the BX, today's agreement on the overview | 🟢 |
+| vbus2influx gone for 75 s, then back | Stale after 60 s: sensor alarm, supervisor holds the pump off, events for the sensors; back: pump on, the alarm clears after 60 s of valid data (as designed, 6.2). **Found:** the pump-off event and an extra notice said "store maximum reached", because a store sensor without a value counted as "reached". **Fixed:** the notice is only for a real "reached" (`costos-cycle`, `webview.rs`, test `a_store_sensor_fault_is_not_a_full_store`) | 🟢 fixed |
+| `--hat-sim` (bridge network, `-p 18080:8080`) | 1-Wire map, first readings after 1.6 s, watchdog self-test ok, web reachable through the port mapping | 🟢 |
+| Health check by hand (`docker exec costos-hat /costos-bringup health`) | `ok`, exit 0 | 🟢 |
+| No HAT, no `--privileged` (the default mode on a PC) | Clear message, exit 1. **Improved:** the message now says what to do in Docker (`--privileged` or `--device`, bring-up 6 and 7) | 🟢 |
+| `costos-bringup watchdog` / `onewire` without a HAT | "not a Raspberry Pi …", exit 3 | 🟢 |
+| `--read-only --cap-drop ALL --security-opt no-new-privileges` (`--sim`) | Runs, healthy, stops with exit 0: CoSTOS writes only to `/data`. Hardening option where no hardware is needed (the HAT needs `--privileged` or the devices) | 🟢 |
+| Image size | 21.6 MB (glibc-static build; the musl build is of the same order) | 🟢 |
+| User | root (no `USER`): needed for `--privileged` hardware access; the non-root ways are in bring-up 7 | 🟡 by design |
+| Restart policy | `unless-stopped` doesn't restart after `docker stop` or `docker kill` (Docker's rule); it does after a crash or the stall guard's exit | 🟢 |
+
+**Still to do on the Pi**: the published arm64 image itself (musl), with
+the HAT (bring-up 6), and DNS names for VictoriaMetrics and the broker.
+
 ## 9. Migration from the DeltaSol BX Plus
 
 | Phase | What runs | Exit criteria |
