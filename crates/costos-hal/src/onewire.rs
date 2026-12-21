@@ -172,13 +172,13 @@ fn judge(track: &mut Track, raw: Result<i32, OneWireError>) -> Reading {
         return Err(SensorFault::PowerOnValue);
     }
     // A jump of more than 10 K: once a fault, then accepted if confirmed.
-    if let Some(last) = track.last {
-        if last.abs_diff(v) > 10_000 {
-            let confirmed = track.pending.is_some_and(|p| p.abs_diff(v) <= 1_000);
-            if !confirmed {
-                track.pending = Some(v);
-                return Err(SensorFault::Jump);
-            }
+    if let Some(last) = track.last
+        && last.abs_diff(v) > 10_000
+    {
+        let confirmed = track.pending.is_some_and(|p| p.abs_diff(v) <= 1_000);
+        if !confirmed {
+            track.pending = Some(v);
+            return Err(SensorFault::Jump);
         }
     }
     track.pending = None;

@@ -1726,42 +1726,42 @@ async fn backup_restore(
             None => (false, "Settings: failed".into()),
         });
     }
-    if on("tokens") {
-        if let Some(t) = &b.tokens {
-            lines.push(match tokens.replace(t) {
-                Ok(n) => (true, format!("API tokens: {n} restored")),
-                Err(e) => (false, format!("API tokens: {e}")),
-            });
-        }
+    if on("tokens")
+        && let Some(t) = &b.tokens
+    {
+        lines.push(match tokens.replace(t) {
+            Ok(n) => (true, format!("API tokens: {n} restored")),
+            Err(e) => (false, format!("API tokens: {e}")),
+        });
     }
-    if on("secrets") {
-        if let Some(sec) = &b.secrets {
-            let dir = doc.state_dir();
-            for (name, file_name, value) in [
-                (
-                    "Metrics token",
-                    costos_config::installation::TOKEN_FILE,
-                    &sec.metrics_token,
-                ),
-                (
-                    "Mail password",
-                    costos_config::mail::PASSWORD_FILE,
-                    &sec.mail_password,
-                ),
-                (
-                    "MQTT password",
-                    costos_config::mqtt::PASSWORD_FILE,
-                    &sec.mqtt_password,
-                ),
-            ] {
-                if let Some(v) = value {
-                    lines.push(
-                        match costos_config::installation::write_secret(dir, file_name, Some(v)) {
-                            Ok(()) => (true, format!("{name}: restored")),
-                            Err(e) => (false, format!("{name}: {e}")),
-                        },
-                    );
-                }
+    if on("secrets")
+        && let Some(sec) = &b.secrets
+    {
+        let dir = doc.state_dir();
+        for (name, file_name, value) in [
+            (
+                "Metrics token",
+                costos_config::installation::TOKEN_FILE,
+                &sec.metrics_token,
+            ),
+            (
+                "Mail password",
+                costos_config::mail::PASSWORD_FILE,
+                &sec.mail_password,
+            ),
+            (
+                "MQTT password",
+                costos_config::mqtt::PASSWORD_FILE,
+                &sec.mqtt_password,
+            ),
+        ] {
+            if let Some(v) = value {
+                lines.push(
+                    match costos_config::installation::write_secret(dir, file_name, Some(v)) {
+                        Ok(()) => (true, format!("{name}: restored")),
+                        Err(e) => (false, format!("{name}: {e}")),
+                    },
+                );
             }
         }
     }
@@ -1780,21 +1780,19 @@ async fn backup_restore(
     }
     // The users last: replacing them ends this session too.
     let mut users_replaced = false;
-    if on("users") {
-        if let Some(u) = &b.users {
-            lines.push(match auth.replace_users(u) {
-                Ok(n) => {
-                    users_replaced = true;
-                    (
-                        true,
-                        format!(
-                            "Users: {n} restored; everyone logs in again with the old passwords"
-                        ),
-                    )
-                }
-                Err(e) => (false, format!("Users: {e}")),
-            });
-        }
+    if on("users")
+        && let Some(u) = &b.users
+    {
+        lines.push(match auth.replace_users(u) {
+            Ok(n) => {
+                users_replaced = true;
+                (
+                    true,
+                    format!("Users: {n} restored; everyone logs in again with the old passwords"),
+                )
+            }
+            Err(e) => (false, format!("Users: {e}")),
+        });
     }
     let done: Vec<&str> = lines.iter().filter(|l| l.0).map(|l| l.1.as_str()).collect();
     eprintln!(

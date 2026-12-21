@@ -144,10 +144,12 @@ pub fn irradiance(site: &Site, day: &Day, local_seconds: f32) -> (f32, f32) {
     let mut direct = dni * cos_inc.max(0.0);
     let diffuse = 0.12 * dni * sel.sin() * (1.0 + tilt.cos()) / 2.0;
     direct *= cloud_factor(day, local_seconds);
-    if let Some((h, a1, a2)) = site.trees {
-        if az >= a1 && az <= a2 && el < h {
-            direct = 0.0;
-        }
+    if let Some((h, a1, a2)) = site.trees
+        && az >= a1
+        && az <= a2
+        && el < h
+    {
+        direct = 0.0;
     }
     (direct, diffuse)
 }

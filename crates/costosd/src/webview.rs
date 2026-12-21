@@ -114,15 +114,16 @@ pub fn problems(
             ),
         ));
     }
-    if let Some(h) = health {
-        if let Some(d) = h.failing_for.filter(|d| *d >= metrics::UNREACHABLE_WARN) {
-            #[allow(clippy::cast_precision_loss)]
-            let (mb, max_mb, room_days) = (
-                h.bytes as f64 / (1024.0 * 1024.0),
-                h.max_bytes as f64 / (1024.0 * 1024.0),
-                h.max_bytes.saturating_sub(h.bytes) as f64 / COMPRESSED_PER_DAY,
-            );
-            out.push(format!(
+    if let Some(h) = health
+        && let Some(d) = h.failing_for.filter(|d| *d >= metrics::UNREACHABLE_WARN)
+    {
+        #[allow(clippy::cast_precision_loss)]
+        let (mb, max_mb, room_days) = (
+            h.bytes as f64 / (1024.0 * 1024.0),
+            h.max_bytes as f64 / (1024.0 * 1024.0),
+            h.max_bytes.saturating_sub(h.bytes) as f64 / COMPRESSED_PER_DAY,
+        );
+        out.push(format!(
                 "VictoriaMetrics unreachable for {}{}: {} samples wait in memory ({mb:.1} MB of \
                  {max_mb:.0} MB, room for about {room_days:.0} more days), nothing is lost until \
                  then. Check the metrics address (Settings -> Installation) and that VictoriaMetrics runs \
@@ -133,7 +134,6 @@ pub fn problems(
                     .map_or_else(String::new, |e| format!(" ({e})")),
                 h.waiting,
             ));
-        }
     }
     out
 }

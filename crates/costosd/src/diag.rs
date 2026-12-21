@@ -197,10 +197,10 @@ pub fn hardware(h: &[(&'static str, f64)]) -> Group {
             },
         );
     }
-    if let Some(r) = take("watchdog_retest_running") {
-        if yes(r) {
-            g.row("Watchdog re-test", "running now", Rating::Info);
-        }
+    if let Some(r) = take("watchdog_retest_running")
+        && yes(r)
+    {
+        g.row("Watchdog re-test", "running now", Rating::Info);
     }
     if let Some(on) = take("watchdog_on") {
         g.row(

@@ -111,14 +111,18 @@ pub fn decode(edges: &[Edge], cfg: &EdgeConfig) -> Result<Duty, EdgeError> {
     // 1. Whole periods: rise, fall, rise.
     let mut periods: Vec<(f64, f64)> = Vec::new(); // (period s, high fraction)
     for w in edges.windows(3) {
-        if let [a, b, c] = w {
-            if a.rising && !b.rising && c.rising && a.t_ns < b.t_ns && b.t_ns < c.t_ns {
-                #[allow(clippy::cast_precision_loss)]
-                let period = c.t_ns.saturating_sub(a.t_ns) as f64 * 1e-9;
-                #[allow(clippy::cast_precision_loss)]
-                let high = b.t_ns.saturating_sub(a.t_ns) as f64 * 1e-9;
-                periods.push((period, high / period));
-            }
+        if let [a, b, c] = w
+            && a.rising
+            && !b.rising
+            && c.rising
+            && a.t_ns < b.t_ns
+            && b.t_ns < c.t_ns
+        {
+            #[allow(clippy::cast_precision_loss)]
+            let period = c.t_ns.saturating_sub(a.t_ns) as f64 * 1e-9;
+            #[allow(clippy::cast_precision_loss)]
+            let high = b.t_ns.saturating_sub(a.t_ns) as f64 * 1e-9;
+            periods.push((period, high / period));
         }
     }
     let total = periods.len();

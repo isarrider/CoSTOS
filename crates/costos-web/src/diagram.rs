@@ -103,16 +103,16 @@ pub fn colour(celsius: Option<f32>) -> String {
     let t = f64::from(c).clamp(10.0, 90.0);
     let mut rgb = [180.0, 4.0, 38.0];
     for w in SCALE.windows(2) {
-        if let [(t0, c0), (t1, c1)] = w {
-            if t <= *t1 {
-                let f = (t - t0) / (t1 - t0);
-                for (k, out) in rgb.iter_mut().enumerate() {
-                    let a = c0.get(k).copied().unwrap_or(0.0);
-                    let b = c1.get(k).copied().unwrap_or(0.0);
-                    *out = a + (b - a) * f;
-                }
-                break;
+        if let [(t0, c0), (t1, c1)] = w
+            && t <= *t1
+        {
+            let f = (t - t0) / (t1 - t0);
+            for (k, out) in rgb.iter_mut().enumerate() {
+                let a = c0.get(k).copied().unwrap_or(0.0);
+                let b = c1.get(k).copied().unwrap_or(0.0);
+                *out = a + (b - a) * f;
             }
+            break;
         }
     }
     let [r, g, b] = rgb;

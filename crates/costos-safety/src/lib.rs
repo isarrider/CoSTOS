@@ -555,9 +555,8 @@ mod tests {
                 let (s, out, why) = supervise_solar_pump(&SafetyConfig::DEFAULT, state, &i);
                 prop_assert!(out <= requested);
                 if why.any() { prop_assert!(out.is_off()); }
-                if let Ok(t) = col {
-                    if t >= HARD_COLLECTOR_EMERGENCY { prop_assert!(out.is_off()); }
-                }
+                if let Ok(t) = col
+                    && t >= HARD_COLLECTOR_EMERGENCY { prop_assert!(out.is_off()); }
                 if col.is_err() || store.is_err() { prop_assert!(out.is_off()); }
                 state = s;
             }

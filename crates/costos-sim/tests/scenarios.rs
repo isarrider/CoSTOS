@@ -135,14 +135,15 @@ fn cloudy_day_does_not_chatter() {
         if !w[0].output.is_off() && w[1].output.is_off() {
             last_stop = Some(w[1].t);
         }
-        if w[0].output.is_off() && !w[1].output.is_off() {
-            if let Some(stop) = last_stop {
-                assert!(
-                    w[1].t - stop >= 60,
-                    "restart {} s after a stop",
-                    w[1].t - stop
-                );
-            }
+        if w[0].output.is_off()
+            && !w[1].output.is_off()
+            && let Some(stop) = last_stop
+        {
+            assert!(
+                w[1].t - stop >= 60,
+                "restart {} s after a stop",
+                w[1].t - stop
+            );
         }
     }
     assert!(r.heat_kwh < run(&Scenario::summer_day()).heat_kwh);
