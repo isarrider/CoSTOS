@@ -2587,6 +2587,37 @@ result is the same either way):
 | `costos-core` `speed::limit` | `>` → `>=`, `<` → `<=` | at the limit both give the limit |
 | `costos-core` `speed::step` | `dt > MAX_DT` → `>=` | equal: both give `MAX_DT` |
 
+### 8.9 Dependency check (`cargo deny`)
+
+**Why.** CoSTOS ships about 180 crates it didn't write. A security
+advisory for one of them, a yanked version or a licence that doesn't fit
+MIT should stop a push, and a new advisory should be noticed without
+anyone looking.
+
+**How** (21 Dec 2026, cargo-deny 0.22). `deny.toml` at the top of the
+repository, checked by the workflow *Dependencies*
+(`.github/workflows/deny.yml`) on every push and pull request and every
+Monday morning; a failed scheduled run is mailed by GitHub. Locally:
+`cargo install cargo-deny && cargo deny check`.
+
+| Check | Rule | Rating |
+|---|---|---|
+| advisories | no RustSec advisory or unmaintained notice for a crate in the build, no yanked version; an advisory that doesn't apply goes into `ignore` with its reason | 🟢 |
+| licenses | MIT, Apache-2.0, BSD-2/3-Clause, 0BSD, BSL-1.0, ISC, Unicode-3.0, Unlicense, CDLA-Permissive-2.0 (the CA list for TLS); each because a crate uses it | 🟢 |
+| bans | no wildcard versions; two versions of one crate only warn (six pairs today, all inside the RustCrypto and syn families) | 🟢 |
+| sources | crates.io only, no git dependencies | 🟢 |
+| targets | only Linux, musl and glibc, amd64 and arm64: what CoSTOS is built for | 🟢 |
+
+**What the first run found** and what was done:
+
+| Finding | Matters for CoSTOS | Done | Rating |
+|---|---|---|---|
+| RUSTSEC-2026-0650, serde_json < 1.0.157: a crafted JSON nesting through the `RawValue` marker overflows the stack | **Yes**: `raw_value` is compiled in (axum enables it), and CoSTOS parses foreign JSON into a `Value` (vbus2influx's answer, VictoriaMetrics' answers, uploads). Checked: the advisory's payload aborted 1.0.154 with a stack overflow, 1.0.157 returns an error. The pump would have been safe (the watchdog), the daemon not | updated to 1.0.157; test `deeply_nested_raw_value_is_an_error_not_a_crash` in `vbus.rs` (aborts with the old version, passes with the new) | 🟢 fixed |
+| RUSTSEC-2026-0649 and -0659, serde_json: `RawValue` from a map skips validation; a `bool` map key gives a non-UTF-8 error text | hardly (CoSTOS deserializes neither) | the same update | 🟢 |
+| RUSTSEC-2026-0385, ctutils < 0.4.4 (under argon2): non-constant-time comparisons | slightly: a timing side channel on password checks, on the local network | updated to 0.4.4, which needs Rust 1.87: `rust-version` raised from 1.85 (CI and the image build with stable anyway) | 🟢 |
+| Yanked: serde / serde_core / serde_derive 1.0.229, pin-project-lite 0.2.18 | no known effect | updated to 1.0.230 and 0.2.19 | 🟢 |
+| Wildcard path dependencies between the workspace's crates | no: they are never published | `publish = false` for the workspace, which says so | 🟢 |
+
 ## 9. Migration from the DeltaSol BX Plus
 
 | Phase | What runs | Exit criteria |

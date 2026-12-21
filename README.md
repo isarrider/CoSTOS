@@ -146,6 +146,7 @@ So far:
 cargo test --workspace                                   # unit, property, replay and simulation tests
 cargo clippy --workspace --all-targets -- -D warnings    # lints as in CI
 cargo mutants -p costos-safety                           # mutation testing (ARCHITECTURE 8.8)
+cargo deny check                                         # advisories, licences, sources (8.9)
 cargo run --release -p costosd -- --state-dir /tmp/costos --sim --days 3 --status-every 3600
                                                          # three simulated days through the daemon
 cargo run --release -p costosd -- --state-dir /tmp/costos --shadow http://localhost:11110/

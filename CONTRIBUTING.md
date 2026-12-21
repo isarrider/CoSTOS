@@ -65,6 +65,9 @@ only reading them makes them obvious.
   mutation-testing run of that crate before it is pushed
   ([ARCHITECTURE 8.8](docs/ARCHITECTURE.md#88-mutation-testing-cargo-mutants)):
   no new "missed" beyond the equivalent ones listed there.
+- A new dependency must pass `cargo deny check`
+  ([ARCHITECTURE 8.9](docs/ARCHITECTURE.md#89-dependency-check-cargo-deny)):
+  a permissive licence, crates.io, no open advisory.
 - Each test has a doc comment saying what situation it stands for.
 
 ## Commits and history
