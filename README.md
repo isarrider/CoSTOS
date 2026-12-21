@@ -63,7 +63,9 @@ Built (✅) and planned (🔲):
 - ✅ **MQTT with Home Assistant discovery**, optional and off until
   switched on in the settings: every value appears in Home Assistant as
   one "CoSTOS" device, read only. See
-  [MQTT and Home Assistant](docs/ARCHITECTURE.md#68-mqtt-and-home-assistant).
+  [MQTT and Home Assistant](docs/ARCHITECTURE.md#68-mqtt-and-home-assistant),
+  and [docs/home-assistant.md](docs/home-assistant.md) for a dashboard
+  card and automations (alarm, inhibit, offline, manual mode left on).
 - ✅ **Manual mode**: the pump off, on or at a speed for 1 min … 12 h,
   with the safety supervisor still in charge; ends by itself, not kept
   over a restart, shown as a banner. See
