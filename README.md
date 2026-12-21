@@ -64,7 +64,11 @@ Built (✅) and planned (🔲):
   switched on in the settings: every value appears in Home Assistant as
   one "CoSTOS" device, read only. See
   [MQTT and Home Assistant](docs/ARCHITECTURE.md#68-mqtt-and-home-assistant).
-- 🔲 Manual mode, a setup wizard for other installations, built-in TLS
+- ✅ **Manual mode**: the pump off, on or at a speed for 1 min … 12 h,
+  with the safety supervisor still in charge; ends by itself, not kept
+  over a restart, shown as a banner. See
+  [Pages](docs/ARCHITECTURE.md#71-pages).
+- 🔲 A setup wizard for other installations, built-in TLS
   ([open work](docs/ARCHITECTURE.md#102-open-work)).
 
 ## Hardware
