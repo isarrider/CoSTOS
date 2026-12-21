@@ -1006,6 +1006,24 @@ the model's heat to the Wh because both use the calibrated flow table.
   (`CycleState::with_manual` in `costos-cycle`), so the supervisor still
   applies; it ends by itself and with a restart.
 
+**Rust version** (21 Dec 2026). Every build uses the Rust pinned in
+`rust-toolchain.toml` (now **1.97.1**): CI, the Docker image and a build
+on any machine, which rustup installs on first use. `rust-version` in
+`Cargo.toml` is the same minor version (1.97), so the promised minimum is
+the version that is actually tested.
+
+| Choice | Why | Rating |
+|---|---|---|
+| Pinned instead of "latest stable" | the same compiler everywhere, so a build can be repeated; a new Rust arrives as one deliberate commit, not as a red CI run on a random day (raising `rust-version` to 1.87 did exactly that: clippy's `manual_is_multiple_of` fired) | 🟢 |
+| 1.97.1, not 1.97.0 | it fixes an LLVM miscompilation that exists since at least 1.87 | 🟢 |
+| 1.97 and not the newest (1.100, 12 Nov 2026) | the AI assistant's workspace has 1.97 and can't download toolchains; at 1.97 it can still build and test locally. Moving to 1.100 is one commit (CONTRIBUTING, "Rust version") | 🟡 by choice, to be raised |
+| No lower minimum (MSRV) tested | CoSTOS is a program shipped as an image, not a library others build with their own Rust | 🟢 |
+
+Going to 1.97 unlocked one MSRV-gated clippy lint: `collapsible_if`
+with let-chains (stable since 1.88), 11 places folded into one condition
+each, the same logic (one of them a property test in `costos-safety`;
+its mutation run is unchanged).
+
 ### 6.4 Interfaces
 
 | Interface | Purpose |

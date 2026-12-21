@@ -95,6 +95,19 @@ only reading them makes them obvious.
 - Comparisons go in tables, with 🟢🟡🔴 ratings and a cost or effort column
   where that helps.
 
+## Rust version
+
+The Rust every build uses is pinned in `rust-toolchain.toml`
+([ARCHITECTURE 6.3](docs/ARCHITECTURE.md#63-runtime)). To move to a newer
+one:
+
+1. One commit: `channel` in `rust-toolchain.toml` and `rust-version` in
+   `Cargo.toml` to the same minor version (the newest point release of
+   it).
+2. Run all the checks; a new clippy lint goes into the commits after it,
+   one per lint.
+3. Note the change in ARCHITECTURE 6.3.
+
 ## Versions
 
 Versions go `x.y.0` … `x.y.9`, then `x.(y+1).0`, never `x.y.10`
