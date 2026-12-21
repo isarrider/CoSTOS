@@ -460,12 +460,12 @@ mod tests {
         (0..n)
             .map(|_| {
                 t += 1000 + (g.next() % 7) as i64 - 3;
-                if g.next() % 97 == 0 {
+                if g.next().is_multiple_of(97) {
                     t += 3_600_000; // a gap
                 }
                 let mut s = Sample::empty(t);
                 for v in &mut s.temps {
-                    *v = if g.next() % 13 == 0 {
+                    *v = if g.next().is_multiple_of(13) {
                         f32::NAN
                     } else {
                         (g.next() % 20_000) as f32 / 100.0 - 50.0
@@ -474,24 +474,24 @@ mod tests {
                 s.speed = (g.next() % 101) as u8;
                 s.requested = (g.next() % 101) as u8;
                 s.delta_t_status = (g.next() % 8) as u8;
-                s.bx_speed = if g.next() % 2 == 0 {
+                s.bx_speed = if g.next().is_multiple_of(2) {
                     255
                 } else {
                     (g.next() % 101) as u8
                 };
-                s.delta_t = if g.next() % 5 == 0 {
+                s.delta_t = if g.next().is_multiple_of(5) {
                     f32::NAN
                 } else {
                     (g.next() % 9000) as f32 / 100.0 - 20.0
                 };
-                s.heat_w = if g.next() % 3 == 0 {
+                s.heat_w = if g.next().is_multiple_of(3) {
                     f32::NAN
                 } else {
                     (g.next() % 60_000) as f32 / 10.0 - 500.0
                 };
-                s.alarm = g.next() % 50 == 0;
-                s.inhibit = g.next() % 70 == 0;
-                s.intervention = g.next() % 30 == 0;
+                s.alarm = g.next().is_multiple_of(50);
+                s.inhibit = g.next().is_multiple_of(70);
+                s.intervention = g.next().is_multiple_of(30);
                 Fixed::of(&s)
             })
             .collect()
