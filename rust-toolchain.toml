@@ -1,0 +1,20 @@
+# The one Rust every build uses: CI, the Docker image, a build on your
+# machine (rustup reads this file and installs the version on first use).
+#
+# Why pinned and not "stable": the same compiler everywhere, so a build
+# can be repeated, and a new Rust release (with its new clippy lints)
+# arrives as a deliberate commit instead of turning CI red on a random
+# day. ARCHITECTURE 6.3, "Rust version".
+#
+# Updating: change `channel` here and `rust-version` in Cargo.toml to the
+# same minor version in one commit, run the full checks (CONTRIBUTING),
+# and fix what the new clippy finds in the commits after it.
+#
+# 1.97.1 and not 1.97.0: it fixes a miscompilation by an LLVM
+# optimization that exists since at least 1.87 (Rust blog, 2026-07-16).
+[toolchain]
+channel = "1.97.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"
+# Targets only where they are needed: the Docker build adds the musl ones,
+# CI's no_std job the RISC-V one.

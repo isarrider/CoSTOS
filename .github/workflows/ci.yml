@@ -14,9 +14,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+      # The Rust in rust-toolchain.toml, with rustfmt and clippy (rustup
+      # installs the active toolchain from that file).
+      - run: rustup toolchain install && rustc --version
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
@@ -33,7 +33,5 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: riscv32imafc-unknown-none-elf
+      - run: rustup toolchain install && rustup target add riscv32imafc-unknown-none-elf
       - run: cargo build -p costos-core -p costos-safety -p costos-cycle --target riscv32imafc-unknown-none-elf --release

@@ -7,10 +7,11 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/isarrider/CoSTOS"
-# 1.87: ctutils 0.4.4 (under argon2, the password hashing) needs it, and
-# its fix of RUSTSEC-2026-0385 (non-constant-time comparisons) is wanted.
-# CI and the Docker image build with the current stable Rust.
-rust-version = "1.87"
+# The Rust in rust-toolchain.toml, which every build uses: the oldest
+# version that is actually tested, so the promise is true. Raised together
+# with the toolchain (1.85 -> 1.87 for ctutils 0.4.4, RUSTSEC-2026-0385;
+# 1.87 -> 1.97 with the pinned toolchain).
+rust-version = "1.97"
 # Nothing here goes to crates.io: the crates are parts of one program.
 publish = false
 

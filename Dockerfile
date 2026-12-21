@@ -53,8 +53,13 @@ ARG TARGETARCH
 RUN pip3 install --break-system-packages --no-cache-dir ziglang cargo-zigbuild \
  || (apt-get update && apt-get install -y --no-install-recommends python3-pip \
      && pip3 install --break-system-packages --no-cache-dir ziglang cargo-zigbuild)
-RUN rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
 WORKDIR /src
+# The pinned Rust (rust-toolchain.toml) and the musl targets, in a layer
+# of their own: rebuilt only when the toolchain file changes.
+COPY rust-toolchain.toml ./
+RUN rustup toolchain install \
+ && rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl \
+ && rustc --version
 COPY . .
 # The commit this image is built from, shown on Settings → Diagnostics
 # (CI passes github.sha; empty in a local build: "local build").
