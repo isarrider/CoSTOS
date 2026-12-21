@@ -60,6 +60,7 @@ mod backend;
 mod buffer;
 mod clock;
 mod derived;
+mod diag;
 mod draw;
 mod guard;
 mod hat;
@@ -761,6 +762,10 @@ fn run(o: &Options) -> Result<Ended, String> {
             o.state_dir.clone(),
         )
     });
+    // Settings → Diagnostics: collected every diag::EVERY in the loop.
+    let mut diag_last: Option<std::time::Instant> = None;
+    // Its time stamp in local time (real time also in the simulator).
+    let diag_zone = jiff::tz::TimeZone::try_system().unwrap_or(jiff::tz::TimeZone::UTC);
     // An unclean stop (power cut, crash, kill -9, the stall guard): the
     // marker of the last run is still there. Created now, removed at the
     // end of a clean stop.
@@ -1000,6 +1005,22 @@ fn run(o: &Options) -> Result<Ended, String> {
                 (None, Some(url)) => costos_web::snapshot::Mode::Shadow { url: url.clone() },
                 (None, None) => costos_web::snapshot::Mode::Simulator { day: tick.day },
             };
+            // The mode in words, for the Diagnostics page.
+            let mode_words = match &mode {
+                costos_web::snapshot::Mode::Hat { drive, sim } => format!(
+                    "{}{}",
+                    if *drive {
+                        "HAT, driving the pump"
+                    } else {
+                        "HAT, watching only (shadow)"
+                    },
+                    if *sim { ", simulated HAT" } else { "" }
+                ),
+                costos_web::snapshot::Mode::Shadow { url } => {
+                    format!("shadow mode next to the BX ({url})")
+                }
+                costos_web::snapshot::Mode::Simulator { day } => format!("simulator, day {day}"),
+            };
             if let Some(newest) = restored_newest.take()
                 && i64::try_from(ts).unwrap_or(i64::MAX) < newest
             {
@@ -1043,6 +1064,31 @@ fn run(o: &Options) -> Result<Ended, String> {
                 ),
                 i64::try_from(ts).unwrap_or(i64::MAX),
             );
+            // Diagnostics: reads of what exists, well under a millisecond
+            // (diag.rs); every few seconds is plenty for a page.
+            if diag_last.is_none_or(|t| t.elapsed() >= diag::EVERY) {
+                diag_last = Some(std::time::Instant::now());
+                w.set_diagnostics(diag::collect(&diag::Inputs {
+                    now: diag_zone
+                        .to_datetime(jiff::Timestamp::now())
+                        .strftime("%Y-%m-%d %H:%M:%S")
+                        .to_string(),
+                    started,
+                    mode: mode_words,
+                    settings: &active.label,
+                    backend: backend.status(),
+                    health: backend.health(),
+                    lateness: backend.lateness(),
+                    clock: clock::kernel(),
+                    clock_holding: clock_gate.holding(),
+                    metrics: metrics.as_ref().map(|m| (m.health(), m.series())),
+                    mqtt: mqtt.as_ref().map(mqtt::Mqtt::status),
+                    mail: &active.settings.mail,
+                    host: host::series(),
+                    state_dir: &o.state_dir,
+                    in_docker,
+                }));
+            }
         }
         if let Some(m) = &metrics {
             // The clock gate first: a release shifts the held samples,
