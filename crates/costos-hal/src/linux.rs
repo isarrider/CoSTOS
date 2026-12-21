@@ -119,12 +119,18 @@ fn gpio_err(gpio: u32, e: impl std::fmt::Display) -> io::Error {
     io::Error::other(format!("GPIO {gpio}: {e}"))
 }
 
+/// Finds a GPIO line by its name (`GPIO27`). Not found is either the
+/// wrong machine or a container without the GPIO chips: the message says
+/// how to fix the latter, as it is what someone who forgot
+/// `--privileged` sees first (found testing the image, 21 Dec 2026).
 fn find(gpio: u32) -> io::Result<gpiocdev::FoundLine> {
     gpiocdev::find_named_line(&pins::line_name(gpio)).ok_or_else(|| {
         io::Error::new(
             ErrorKind::NotFound,
             format!(
-                "line GPIO{gpio} not found: not a Raspberry Pi, or no access to /dev/gpiochip*"
+                "line GPIO{gpio} not found: not a Raspberry Pi, or no access to \
+                 /dev/gpiochip* (in Docker: run with --privileged, or pass the \
+                 GPIO chips with --device; docs/bring-up.md, sections 6 and 7)"
             ),
         )
     })
