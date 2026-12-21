@@ -362,6 +362,7 @@ pub fn settings(who: Who<'_>, doc: &DocStatus, msg: Option<(bool, &str)>) -> Mar
                     li { a href="/settings/installation" { "Installation" } span class="hint" { " web address, history, metrics, PWM frequency" } }
                     li { a href="/settings/integrations" { "Integrations" } span class="hint" { " alarm mails" } }
                     li { a href="/settings/mqtt" { "MQTT & Home Assistant" } span class="hint" { " values on a broker, off until switched on" } }
+                    li { a href="/settings/diagnostics" { "Diagnostics" } span class="hint" { " version, uptime, watchdog, 1-Wire errors, metrics buffer, MQTT" } }
                     li { a href="/settings/tokens" { "API tokens" } span class="hint" { " for Home Assistant and scripts" } }
                     li { a href="/settings/backup" { "Backup" } span class="hint" { " download, or restore on a new device" } }
                     li { a href="/settings/users" { "Users" } span class="hint" { " who may change settings, passwords" } }
@@ -642,6 +643,59 @@ pub fn integrations(
                 form method="post" action="/settings/integrations/test" {
                     (csrf_field(who))
                     button type="submit" { "Send test mail" }
+                }
+            }
+        },
+    )
+}
+
+/// Settings → Diagnostics (ARCHITECTURE 7.1): the daemon's report on
+/// itself, one card per group, worst first; a link to the same as text.
+#[must_use]
+pub fn diagnostics(who: Who<'_>, d: Option<&crate::diagnostics::Diagnostics>) -> Markup {
+    use crate::diagnostics::Rating;
+    let chip = |r: Rating| match r {
+        Rating::Bad => html! { span class="chip bad" { "needs attention" } },
+        Rating::Warn => html! { span class="chip warn" { "worth a look" } },
+        Rating::Ok | Rating::Info => html! { span class="chip ok" { "fine" } },
+    };
+    // Groups with a problem first, the rest in the daemon's order (a
+    // stable sort keeps it).
+    let mut groups: Vec<&crate::diagnostics::Group> =
+        d.map(|d| d.groups.iter().collect()).unwrap_or_default();
+    groups.sort_by_key(|g| match g.worst() {
+        Rating::Bad => 0,
+        Rating::Warn => 1,
+        Rating::Ok | Rating::Info => 2,
+    });
+    frame(
+        "settings · diagnostics",
+        Page::Settings,
+        Some(who),
+        &html! {
+            p class="crumbs" { a href="/settings" { "Settings" } " › Diagnostics" }
+            @match d {
+                None => p class="hint" { "Not collected yet: the daemon reports every few seconds after its start. Reload in a moment." },
+                Some(d) => {
+                    p class="hint" {
+                        "Collected " (d.collected) " (every 5 s; reload for newer). Overall: " (chip(d.worst()))
+                        " · " a href="/settings/diagnostics.txt" { "as text" }
+                        " (to paste into an issue or a mail) · as JSON at "
+                        code { "/api/diagnostics" } " with an API token."
+                    }
+                    @for g in &groups {
+                        section class="card" {
+                            h2 { (g.title) " " (chip(g.worst())) }
+                            table class="changes diag" {
+                                @for r in &g.rows {
+                                    tr {
+                                        th { (r.name) }
+                                        td { @if !r.rating.mark().is_empty() { (r.rating.mark()) " " } (r.value) }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         },

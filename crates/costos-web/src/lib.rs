@@ -13,6 +13,7 @@
 //! | `GET /api/history/long` | the long history from VictoriaMetrics ([`vmhistory`], read only): `?seconds=N` (the last N seconds of the wall clock, 1 h … 400 days; default 90 days) and `&points=N`. The same JSON as `/api/history` (`kept_seconds` and `memory_bytes` 0); 404 without a metrics address, 502 when VictoriaMetrics fails. Answers are reused for 5 min |
 //! | `GET /api/history` | CoSTOS's own short-term history ([`history`]), averaged down: `?seconds=3600` (the last hour; default: all kept) or `?from=MS&to=MS` (Unix ms), and `&points=N` (default 720, at most 5000). Columnar JSON |
 //! | `GET /api/settings` | The settings in use as JSON (the settings document; no secrets are in it). **Needs an API token** ([`tokens`]) |
+//! | `GET /api/diagnostics` | What Settings → Diagnostics shows ([`diagnostics`]) as JSON: groups of rows with name, value and rating. **Needs an API token**; 503 before the daemon's first collection |
 //! | `POST /api/alarms/acknowledge` | Acknowledges the latched alarms and the inhibit, as Settings → Alarms does, logged with the token's name. **Needs an API token** |
 //! | `GET /healthz` | for monitors (Docker's `HEALTHCHECK` via `costos-bringup health`, Uptime Kuma …): `ok` while control seconds arrive; 503 `starting` before the first, 503 `stalled` when none came for [`STALE_AFTER`] |
 //! | `GET /assets/…` | htmx, its SSE extension, the stylesheet, the history charts and the theme switch, embedded in the binary |
@@ -28,6 +29,7 @@
 //! | `GET/POST /settings/sensors` | Which 1-Wire probe is which, offsets, the clone check (W2) |
 //! | `GET/POST /settings/system` | The control settings: ΔT, store maximum, speed, anti-seize, emergency limits, plausibility checks, heat quantity, store ([`system`], W5) |
 //! | `GET/POST /settings/integrations`, `POST …/password`, `POST …/test` | Alarm mails ([`mail`], ARCHITECTURE 6.7): the server, the recipients, what to mail; the password (a file of its own); a test mail |
+//! | `GET /settings/diagnostics`, `GET /settings/diagnostics.txt` | The daemon's report on itself ([`diagnostics`], ARCHITECTURE 7.1): version, uptime, the watchdog and the HAT's counters, the clock, the metrics buffer, MQTT, the process; as a page or as plain text to paste |
 //! | `GET/POST /settings/mqtt`, `POST …/password`, `POST …/test` | MQTT and Home Assistant discovery ([`mqtt`], ARCHITECTURE 6.4), off until switched on: the broker, the topics; the password (a file of its own); a login test that publishes nothing |
 //! | `GET /settings/review`, `POST /settings/apply`, `POST /settings/discard` | The draft's changes against the revision in use, apply or discard |
 //! | `GET/POST /settings/alarms` | Active alarms; acknowledging leaves a request for `costosd` ([`doc::ACKNOWLEDGE_FILE`], W3) |
@@ -53,6 +55,7 @@
 
 pub mod auth;
 pub mod backup;
+pub mod diagnostics;
 pub mod diagram;
 pub mod doc;
 pub mod events;
@@ -113,6 +116,18 @@ pub struct AppState {
     pub tokens: Arc<tokens::Tokens>,
     /// Recent answers of the long history ([`vmhistory`]).
     pub vm: Arc<vmhistory::Cache>,
+    /// The Diagnostics page's latest data ([`diagnostics`]).
+    pub diag: SharedDiag,
+}
+
+/// The latest diagnostics from `costosd` (`None` before the first
+/// collection, a few seconds after the start).
+pub type SharedDiag = Arc<RwLock<Option<Arc<diagnostics::Diagnostics>>>>;
+
+impl FromRef<AppState> for SharedDiag {
+    fn from_ref(s: &AppState) -> Self {
+        Arc::clone(&s.diag)
+    }
 }
 
 impl FromRef<AppState> for Arc<vmhistory::Cache> {
@@ -183,6 +198,7 @@ pub struct Web {
     listener: Mutex<Option<std::sync::mpsc::Sender<events::Event>>>,
     beat: Beat,
     addr: SocketAddr,
+    diag: SharedDiag,
 }
 
 impl Web {
@@ -226,7 +242,9 @@ impl Web {
                     .unwrap_or_else(|_| tokens::Tokens::in_memory())
             }
         };
+        let diag: SharedDiag = Arc::new(RwLock::new(None));
         let state = AppState {
+            diag: Arc::clone(&diag),
             latest: rx,
             history: Arc::clone(&history),
             auth,
@@ -272,7 +290,14 @@ impl Web {
             listener: Mutex::new(None),
             beat,
             addr: bound,
+            diag,
         })
+    }
+
+    /// Replaces what the Diagnostics page shows (`costosd` calls it every
+    /// few seconds). Never waits for a browser: only a short write lock.
+    pub fn set_diagnostics(&self, d: diagnostics::Diagnostics) {
+        *self.diag.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(d));
     }
 
     /// The address actually bound (port 0 resolved).
@@ -419,6 +444,9 @@ pub fn router(state: AppState) -> Router {
         .route("/settings/mqtt", get(mqtt_page).post(mqtt_post))
         .route("/settings/mqtt/password", post(mqtt_password_post))
         .route("/settings/mqtt/test", post(mqtt_test_post))
+        .route("/settings/diagnostics", get(diagnostics_page))
+        .route("/settings/diagnostics.txt", get(diagnostics_text))
+        .route("/api/diagnostics", get(api_diagnostics))
         .route("/settings/tokens", get(tokens_page).post(tokens_add))
         .route("/settings/tokens/revoke", post(tokens_revoke))
         .route("/settings/backup", get(backup_page))
@@ -1384,6 +1412,59 @@ async fn api_settings(
         Some(Err(e)) => (StatusCode::SERVICE_UNAVAILABLE, e).into_response(),
         None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
+}
+
+/// The latest diagnostics, if collected yet.
+fn diag_now(d: &SharedDiag) -> Option<Arc<diagnostics::Diagnostics>> {
+    d.read().unwrap_or_else(PoisonError::into_inner).clone()
+}
+
+/// Settings → Diagnostics (logged in): what the daemon reports on itself.
+async fn diagnostics_page(
+    State(auth): State<Arc<Auth>>,
+    State(diag): State<SharedDiag>,
+    headers: HeaderMap,
+) -> Response {
+    let Some((_, s)) = current(&auth, &headers) else {
+        return to_login("/settings/diagnostics");
+    };
+    let who = page::Who {
+        user: &s.user,
+        csrf: &s.csrf,
+    };
+    Html(page::diagnostics(who, diag_now(&diag).as_deref()).into_string()).into_response()
+}
+
+/// The same as plain text (logged in), to paste into an issue or a mail.
+async fn diagnostics_text(
+    State(auth): State<Arc<Auth>>,
+    State(diag): State<SharedDiag>,
+    headers: HeaderMap,
+) -> Response {
+    if current(&auth, &headers).is_none() {
+        return to_login("/settings/diagnostics");
+    }
+    let text = diag_now(&diag).map_or_else(
+        || "CoSTOS diagnostics: not collected yet, try again in a few seconds\n".to_owned(),
+        |d| d.as_text(),
+    );
+    ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text).into_response()
+}
+
+/// `/api/diagnostics` (API token): the same as JSON; 503 before the first
+/// collection.
+async fn api_diagnostics(
+    State(tokens): State<Arc<tokens::Tokens>>,
+    State(diag): State<SharedDiag>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(r) = bearer(&tokens, &headers) {
+        return r;
+    }
+    diag_now(&diag).map_or_else(
+        || (StatusCode::SERVICE_UNAVAILABLE, "not collected yet").into_response(),
+        |d| Json(&*d).into_response(),
+    )
 }
 
 async fn api_acknowledge(
@@ -2548,7 +2629,74 @@ mod tests {
             events: Arc::new(Mutex::new(events::EventLog::memory(100))),
             tokens: Arc::new(tokens::Tokens::in_memory()),
             vm: Arc::new(vmhistory::Cache::default()),
+            diag: Arc::new(RwLock::new(None)),
         }
+    }
+
+    /// Diagnostics: the page and the text need a login, the JSON a token;
+    /// before the first collection all say so; problems sort first.
+    #[tokio::test]
+    async fn diagnostics_page_text_and_api() {
+        let (_tx, rx) = watch::channel::<Latest>(None);
+        let st = state(rx, 5);
+        let app = router(st.clone());
+        let r = send(app.clone(), "GET", "/settings/diagnostics", None, None).await;
+        assert_eq!(r.0, StatusCode::SEE_OTHER, "login first");
+        let r = send(app.clone(), "GET", "/settings/diagnostics.txt", None, None).await;
+        assert_eq!(r.0, StatusCode::SEE_OTHER, "the text too");
+        let (cookie, _) = logged_in(&st, &app).await;
+        let r = send(
+            app.clone(),
+            "GET",
+            "/settings/diagnostics",
+            Some(&cookie),
+            None,
+        )
+        .await;
+        assert!(r.3.contains("Not collected yet"), "{}", r.3);
+        let r = send(app.clone(), "GET", "/settings", Some(&cookie), None).await;
+        assert!(r.3.contains(r#"href="/settings/diagnostics""#));
+
+        *st.diag.write().unwrap() = Some(Arc::new(diagnostics::Diagnostics::example()));
+        let r = send(
+            app.clone(),
+            "GET",
+            "/settings/diagnostics",
+            Some(&cookie),
+            None,
+        )
+        .await;
+        assert_eq!(r.0, StatusCode::OK);
+        let (hat, costos) = (
+            r.3.find("Watchdog and HAT").unwrap(),
+            r.3.find("<h2>CoSTOS").unwrap(),
+        );
+        assert!(hat < costos, "the group with a warning first");
+        assert!(r.3.contains("worth a look") && r.3.contains("1-Wire faults S3"));
+        let r = send(
+            app.clone(),
+            "GET",
+            "/settings/diagnostics.txt",
+            Some(&cookie),
+            None,
+        )
+        .await;
+        assert!(r.3.starts_with("CoSTOS diagnostics, "), "{}", r.3);
+
+        let req = |t: Option<&str>| {
+            let mut b = Request::builder().uri("/api/diagnostics");
+            if let Some(t) = t {
+                b = b.header(header::AUTHORIZATION, format!("Bearer {t}"));
+            }
+            b.body(Body::empty()).unwrap()
+        };
+        let resp = app.clone().oneshot(req(None)).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        let token = st.tokens.create("test", "alex", 1).unwrap();
+        let resp = app.clone().oneshot(req(Some(&token))).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let b = resp.into_body().collect().await.unwrap().to_bytes();
+        assert!(String::from_utf8_lossy(&b).contains(r#""rating":"warn""#));
     }
 
     /// The events page and API: open to everyone, filtered by kind,

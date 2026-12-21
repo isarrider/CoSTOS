@@ -260,6 +260,8 @@ ul.sections a { color: var(--ink); font-weight: 600; }
 .guide table, table.changes { border-collapse: collapse; width: 100%; margin: 0.5rem 0; font-size: 0.9rem; }
 .guide th, .guide td, table.changes th, table.changes td { text-align: left; padding: 0.35rem 0.5rem; border-bottom: 1px solid var(--line); vertical-align: top; }
 table.changes code { word-break: break-all; }
+/* Settings → Diagnostics: the names in one column on every card. */
+table.diag th { width: 45%; font-weight: 600; }
 /* A small marker in a table cell ("restart"). */
 .chip { display: inline-block; font-size: 0.75rem; padding: 0.05rem 0.45rem; border-radius: 1rem; border: 1px solid var(--safety-ink); color: var(--safety-ink); white-space: nowrap; }
 /* The 1-Wire probes' clone check: genuine, suspect, clone, missing or not
