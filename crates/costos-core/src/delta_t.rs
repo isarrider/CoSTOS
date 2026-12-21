@@ -822,4 +822,48 @@ mod tests {
             }
         }
     }
+
+    /// The minimum run time ends exactly after `min_run` (120 s): at
+    /// 119 s the pump is still held, at 120 s it stops.
+    #[test]
+    fn minimum_run_time_edge() {
+        let cfg = DeltaTConfig::DEFAULT;
+        let (s, o) = run(&cfg, DeltaTState::default(), 0, 1, c(60.0), c(40.0));
+        assert!(o.pump_on);
+        // ΔT 1 K from the next second on (the smoothing window fills
+        // within seconds): below `off`, only the minimum run time keeps
+        // it on.
+        let (s, o) = run(&cfg, s, 1, 118, c(41.0), c(40.0));
+        assert!(o.pump_on, "119 s: still held");
+        assert_eq!(o.status, DeltaTStatus::HeldByMinRun);
+        let (_, o) = run(&cfg, s, 119, 1, c(41.0), c(40.0));
+        assert!(o.pump_on, "second 119 itself");
+        let (_, o) = run(&cfg, s, 119, 2, c(41.0), c(40.0));
+        assert!(!o.pump_on, "second 120: stops");
+    }
+
+    /// A collector exactly at `collector_min` (10 °C) may start; just
+    /// below it may not.
+    #[test]
+    fn collector_minimum_edge() {
+        let cfg = DeltaTConfig::DEFAULT;
+        let (_, o) = step(
+            &cfg,
+            DeltaTState::default(),
+            Seconds::new(0),
+            c(10.0),
+            c(0.0),
+            None,
+        );
+        assert!(o.pump_on, "exactly the minimum");
+        let (_, o) = step(
+            &cfg,
+            DeltaTState::default(),
+            Seconds::new(0),
+            c(9.5),
+            c(0.0),
+            None,
+        );
+        assert!(!o.pump_on, "below it");
+    }
 }

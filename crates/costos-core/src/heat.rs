@@ -404,4 +404,29 @@ mod tests {
         assert_eq!(s.counters.starts, 5);
         assert_eq!(s.counters.collector_hot_seconds, 3);
     }
+
+    /// Whole watt-hours move to the counter, the rest stays: 2.5 Wh of
+    /// joules give 2 Wh and leave exactly 0.5 Wh (1800 J).
+    #[test]
+    fn carry_keeps_the_remainder() {
+        let mut j = 2.5 * J_PER_WH;
+        let mut n = 7;
+        carry(&mut j, &mut n);
+        assert_eq!(n, 9);
+        assert!((j - 0.5 * J_PER_WH).abs() < 0.01, "{j}");
+        // Below one watt-hour nothing moves.
+        let mut j = 0.9 * J_PER_WH;
+        carry(&mut j, &mut n);
+        assert_eq!(n, 9);
+    }
+
+    /// "Above `collector_hot`" (80 °C): exactly 80 °C doesn't count.
+    #[test]
+    fn collector_hot_is_above_the_limit() {
+        let cfg = HeatConfig::REFERENCE;
+        let s = step(&cfg, HeatState::default(), Duty::OFF, c(80.0), None, None);
+        assert_eq!(s.counters.collector_hot_seconds, 0);
+        let s = step(&cfg, s, Duty::OFF, c(80.5), None, None);
+        assert_eq!(s.counters.collector_hot_seconds, 1);
+    }
 }

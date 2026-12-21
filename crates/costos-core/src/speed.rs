@@ -580,4 +580,68 @@ mod tests {
             }
         }
     }
+
+    /// Settings at their edges: min = max (a fixed speed) is allowed; one
+    /// bad gain is enough to refuse; steps need a step, an interval and a
+    /// band that isn't negative (0 is allowed: no dead band).
+    #[test]
+    fn settings_edges() {
+        let mut c = SpeedConfig::DEFAULT;
+        c.min = Duty::clamped(60);
+        c.max = Duty::clamped(60);
+        assert_eq!(c.validate(), Ok(()), "a fixed speed");
+        for (kp, ki) in [(f32::NAN, 0.02), (2.0, f32::NAN), (-1.0, 0.02), (2.0, -0.1)] {
+            let mut c = SpeedConfig::DEFAULT;
+            c.mode = SpeedMode::Pi { kp, ki };
+            assert_eq!(c.validate(), Err(SpeedConfigError::BadGain), "{kp} {ki}");
+        }
+        let steps = |step, interval, band: f32| {
+            let mut c = SpeedConfig::bx_like(Duty::clamped(30));
+            c.mode = SpeedMode::Steps {
+                step,
+                interval: Seconds::new(interval),
+                band: Kelvin::from_const(band),
+            };
+            c.validate()
+        };
+        assert_eq!(steps(1, 30, 0.0), Ok(()), "no dead band");
+        assert_eq!(steps(0, 30, 1.0), Err(SpeedConfigError::BadSteps));
+        assert_eq!(steps(101, 30, 1.0), Err(SpeedConfigError::BadSteps));
+        assert_eq!(steps(1, 0, 1.0), Err(SpeedConfigError::BadSteps));
+        assert_eq!(steps(1, 30, -0.5), Err(SpeedConfigError::BadSteps));
+    }
+
+    /// The PI integral grows with the time since the last cycle: after a
+    /// missed second (2 s) by twice what one second adds, so a late
+    /// cycle doesn't lose or double its integral.
+    #[test]
+    fn integral_scales_with_the_time_step() {
+        let cfg = SpeedConfig::DEFAULT;
+        // Past the kick, controlling at ΔT 12 K (2 K over the setpoint).
+        let (s, _) = run(&cfg, SpeedState::default(), 0, 60, 12.0);
+        let l0 = s.level();
+        assert!(l0 > 30.0 && l0 < 99.0, "{l0}");
+        let (s1, _, _) = step(&cfg, s, Seconds::new(60), true, k(12.0));
+        let (s2, _, _) = step(&cfg, s, Seconds::new(61), true, k(12.0));
+        let (one, two) = (s1.level() - l0, s2.level() - l0);
+        assert!(one > 0.0, "{one}");
+        assert!((two - 2.0 * one).abs() < 1e-4, "{one} {two}");
+    }
+
+    /// Steps: the band is exclusive. 1 K over or under the setpoint (the
+    /// BX-like band) changes nothing; 1.5 K does.
+    #[test]
+    fn step_band_edges() {
+        let cfg = SpeedConfig::bx_like(Duty::clamped(30));
+        // Up to about 50 % first, so there is room both ways.
+        let (s, up) = run(&cfg, SpeedState::default(), 0, 600, 20.0);
+        let level = *up.last().unwrap();
+        assert!(level > 40 && level < 60, "{level}");
+        let (s, at_plus) = run(&cfg, s, 600, 300, 11.0);
+        assert!(at_plus.iter().all(|&p| p == level), "+1 K: no change");
+        let (s, at_minus) = run(&cfg, s, 900, 300, 9.0);
+        assert!(at_minus.iter().all(|&p| p == level), "-1 K: no change");
+        let (_, beyond) = run(&cfg, s, 1200, 300, 11.5);
+        assert!(*beyond.last().unwrap() > level, "+1.5 K: up");
+    }
 }

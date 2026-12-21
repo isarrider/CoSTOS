@@ -629,4 +629,27 @@ mod tests {
             }
         }
     }
+
+    /// The default purge interval is a week (ARCHITECTURE 5.3).
+    #[test]
+    fn purge_once_a_week_by_default() {
+        assert_eq!(
+            AntiSeizeConfig::DEFAULT.purge_interval,
+            Seconds::new(604_800)
+        );
+    }
+
+    /// A window may end exactly at midnight, not a second later.
+    #[test]
+    fn window_may_end_at_midnight() {
+        let mut cfg = AntiSeizeConfig::DEFAULT;
+        cfg.start = TimeOfDay::new(82_800).unwrap(); // 23:00
+        cfg.window = Seconds::new(3600);
+        assert_eq!(cfg.validate(), Ok(()));
+        cfg.window = Seconds::new(3601);
+        assert_eq!(
+            cfg.validate(),
+            Err(AntiSeizeConfigError::WindowCrossesMidnight)
+        );
+    }
 }

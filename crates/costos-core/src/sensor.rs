@@ -167,4 +167,18 @@ mod tests {
         assert!(PlausibleRange::new(c(5.0), c(5.0)).is_none());
         assert!(PlausibleRange::new(c(5.0), c(10.0)).is_some());
     }
+
+    /// Both limits are inclusive (the doc comment of `check`): exactly
+    /// the minimum and exactly the maximum pass, a hair beyond fails.
+    #[test]
+    fn limits_are_inclusive() {
+        for r in [PlausibleRange::COLLECTOR, PlausibleRange::STORE] {
+            assert_eq!(r.check(Ok(r.min)), Ok(r.min));
+            assert_eq!(r.check(Ok(r.max)), Ok(r.max));
+            let below = Celsius::new(r.min.get() - 0.1).unwrap();
+            let above = Celsius::new(r.max.get() + 0.1).unwrap();
+            assert_eq!(r.check(Ok(below)), Err(SensorFault::OutOfRange));
+            assert_eq!(r.check(Ok(above)), Err(SensorFault::OutOfRange));
+        }
+    }
 }

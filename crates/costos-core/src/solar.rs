@@ -343,4 +343,16 @@ mod tests {
         let (_, o) = step(&cfg, s, &inputs(70, Err(SensorFault::OpenCircuit), c(40.0)));
         assert!(o.requested.is_off());
     }
+
+    /// `speed_level` reports the speed control's inner level: within the
+    /// speed range while the pump runs.
+    #[test]
+    fn speed_level_while_running() {
+        let cfg = SolarConfig::DEFAULT;
+        let (s, o) = run(&cfg, settled(), 1, 300, 60.0, 40.0);
+        assert!(!o.requested.is_off());
+        let l = s.speed_level();
+        assert!((30.0..=100.0).contains(&l), "{l}");
+        assert_eq!(l.to_bits(), s.speed.level().to_bits(), "the same value");
+    }
 }
