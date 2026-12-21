@@ -57,6 +57,10 @@ only reading them makes them obvious.
   manual, the data sheet), not from the code you just wrote; a test that
   only repeats the code checks nothing.
 - Safety properties get a property test (`proptest`) as well as examples.
+- Code that reads outside input (a file in the state directory, an
+  upload, another program's answer, what the kernel writes) gets a fuzz
+  target with `costos-fuzz` ([ARCHITECTURE 8.5](docs/ARCHITECTURE.md#85-fuzzing-costos-fuzz)):
+  it must give a value or an error, never panic or hang.
 - Each test has a doc comment saying what situation it stands for.
 
 ## Commits and history

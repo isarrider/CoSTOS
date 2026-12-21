@@ -1027,8 +1027,8 @@ tested against a real VictoriaMetrics):
 | Derived series | `costos_heat_power_w` (heat output now, W; negative when the loop takes heat out of the store), `costos_store_mean_celsius` and `costos_store_content_kwh` (mean of S2/S3/S4 when present, against `settings.store`: volume 800 l and reference 20 °C by default), `costos_upper_coil_delta_t` (S6 − S7; positive = the heat pump charges the store), `costos_setting_delta_t_on_k`, `_off_k`, `costos_setting_speed_setpoint_k`, `costos_setting_speed_min_percent`, `costos_setting_store_max_celsius` and `costos_settings_revision` (which settings were in force, so a change shows up as a step next to its effect), `costos_speed_level_percent` (the speed control's inner level: PI integral or step speed), in shadow mode the day's comparison `costos_shadow_agree_today_percent`, `costos_shadow_differences_today`, `costos_shadow_only_costos_today_minutes`, `_only_bx_`, `_no_bx_data_`, `costos_shadow_speed_diff_today_percent` | — | 🟢 |
 | Health | `costos_uptime_seconds`, `costos_cycle_ms` (time the cycle took), `costos_tick_late_ms`, `costos_metrics_waiting`, `costos_metrics_sent_total`, `costos_metrics_dropped_total`, `costos_clock_holding` and `costos_clock_held_dropped_total` (samples held until the clock is set); with the HAT its diagnostics (watchdog self-test and timeout, S1 resistance, v_sat and rejected share, 1-Wire faults per sensor, PWM readback; bring-up 4.1); shadow mode `costos_vbus_data_age_seconds`, `costos_vbus_unusable_seconds_total`; on a Pi `costos_pi_cpu_celsius` and `costos_pi_throttled` (firmware bit field, 0 = fine, bits 0/16 = under-voltage; left out where `/sys` lacks the files, a plain `docker run` sees them) | Pump feedback (FB1) | 🟢 |
 | Timestamps | The cycle's own second in ms (real time: wall clock; simulator: its simulated seconds from the start). After a boot, while systemd-timesyncd hasn't synced the clock, samples are held and then re-stamped from the monotonic clock (`clock.rs`, below) | — | 🟢 |
-| Sending | A thread of its own; each request carries the newest sample plus up to 599 of the oldest waiting; a sample leaves the queue only after a 2xx; backoff 1 s doubling to 60 s; optional bearer token (the file `metrics-token` in the state directory, set on Settings → Installation, never in a revision) | Basic auth | 🟢 |
-| Buffer | In memory (`buffer.rs`): uncompressed for `installation.metrics.raw_hours` (default 1; 2.3 KB a sample, about 8 MB an hour), then **losslessly compressed** in blocks of 10 minutes (the time stamp once per sample, then zstd: measured 176×, about 1.1 MB a day), sent as zstd with `Content-Encoding: zstd` (**VictoriaMetrics v1.114.0 or later, LTS v1.110.4**); `installation.metrics.buffer_mb` (default 512) caps both: well over a year of outage. Beyond it the oldest are dropped and counted. What is unsent at a stop goes to the state directory (`metrics-queue.txt`, `metrics-queue.blocks/*.zst`) and is sent first after the next start | A continuous spill to disk (would survive a crash or power cut; decided against for the SD card's sake, below) | 🟢 |
+| Sending | A thread of its own; each request carries the newest sample plus up to 599 of the oldest waiting; a sample leaves the queue only after a 2xx; backoff 1 s doubling to 60 s, **ended at once by a stop** (before 21 Dec 2026 a plain sleep: during an outage a `docker stop` waited up to 60 s, past the 20 s stop timeout, and the waiting samples were lost to the kill; found by the soak test, 8.6); **HTTP 400 drops the request** and counts it (the server can't use it, a retry won't change that; VictoriaMetrics itself skips bad lines with 204 and answers 400 only to a body it can't decompress, checked against v1.114.0), every other failure is retried; optional bearer token (the file `metrics-token` in the state directory, set on Settings → Installation, never in a revision) | Basic auth | 🟢 |
+| Buffer | In memory (`buffer.rs`): uncompressed for `installation.metrics.raw_hours` (default 1; 2.3 KB a sample, about 8 MB an hour), then **losslessly compressed** in blocks of 10 minutes (the time stamp once per sample, then zstd: measured 176×, about 1.1 MB a day) **with zstd's frame checksum**, so a block damaged in memory or on the SD card fails to decompress and is dropped and counted instead of sending wrong values (without it, about half of the damaged blocks in the fuzz run decompressed into slightly different text; an empty block file counts as damaged too, 8.5), sent as zstd with `Content-Encoding: zstd` (**VictoriaMetrics v1.114.0 or later, LTS v1.110.4**); `installation.metrics.buffer_mb` (default 512) caps both: well over a year of outage. Beyond it the oldest are dropped and counted. What is unsent at a stop goes to the state directory (`metrics-queue.txt`, `metrics-queue.blocks/*.zst`) and is sent first after the next start | A continuous spill to disk (would survive a crash or power cut; decided against for the SD card's sake, below) | 🟢 |
 
 Useful queries in Grafana: `costos_temperature_01 or
 vbus2influx_temperature_01` (both controllers' collector reading),
@@ -1211,7 +1211,10 @@ supply).
   | The metrics buffer is 80 % full | the buffer holds 80 % of its limit (with 512 MB that is months of outage) | warning | 🟢 |
   | Metrics samples are being dropped | the dropped count grows: the oldest samples are lost for good | alarm | 🟢 |
 
-  The last two may come again once the buffer has fallen below half.
+  The last two come once per outage: again only after VictoriaMetrics
+  was reachable and the buffer below half. (Re-arming on the size alone
+  repeated them within one outage, each time waiting samples were
+  compressed into a block; soak test, 8.6.)
   An MQTT alarm comes with MQTT, if ever (10.2).
 
 **Precision (decided 2 Dec 2026).** Measured and computed as finely as
@@ -1288,7 +1291,7 @@ from the plan above:
 | No floods | `costosd` `mailer.rs`: the first event opens a batch, sent 30 s later (events that come together share a mail) and never sooner than the gap after the last one; everything in between joins it, at most 100 events a mail. A flapping sensor: one mail per gap | 🟢 tested |
 | Content | Subject: the first alarm or warning (+ how many more); text: each event with local date and time, then the values now (every configured sensor, the pump, the inhibit, active alarms and problems), then the links to the web interface and `/events` | 🟢 |
 | Never in the way | The web interface hands each event to the mail thread through a channel that never waits; the thread sends with `lettre` (rustls, ring, the Mozilla roots compiled in: the image has no CA store, no OpenSSL). A failure is retried every 5 min, given up after 6 h with a log line; a stop doesn't wait for a mail | 🟢 |
-| Not yet | The pump feedback, PWM readback and supply alarms of the list above come with the HAT's diagnostics as events once they exist; "buffer full" for the metrics | 🟡 |
+| Not yet | The pump feedback, PWM readback and supply alarms of the list above come with the HAT's diagnostics as events once they exist ("buffer full" for the metrics: done, 6.5) | 🟡 |
 
 ---
 
@@ -1599,7 +1602,8 @@ docs have the full table):
 
 ## 8. Testing strategy
 
-1. **Unit and property tests** on `costos-core` and `costos-safety`.
+1. **Unit and property tests** on `costos-core` and `costos-safety`;
+   unit tests everywhere else (about 400 in all).
 2. **Replay tests**: feed recorded VBus data (temperatures plus RESOL relay
    states) through the core, and report where CoSTOS would have decided
    differently. This is the main tool for checking the behaviour against the
@@ -1610,6 +1614,8 @@ docs have the full table):
    resistors (or a decade box) in place of the Pt1000 sensors, LEDs or lamps
    in place of the pumps. Test the watchdog by killing the process and
    unplugging the SBC.
+5. **Fuzzing** of every parser of outside input (8.5).
+6. **Soak test**: the daemon through a simulated year (8.6).
 
 ### 8.1 Replay data and what it shows about the BX Plus
 
@@ -2333,6 +2339,86 @@ euros), so **the defaults stay** (10 K, 30 %, like the BX) for shadow mode; SW10
 (8.2) recommends 8 K at 40 % for the reference installation after the
 changeover. The colder the water around the coil really is, the more a
 lower ΔTset and a higher minimum speed pay off.
+
+### 8.5 Fuzzing (`costos-fuzz`)
+
+**Why.** "No panics" (6.1) is a rule for the code; fuzzing checks it
+against inputs nobody thought of. Everything CoSTOS reads from outside
+can be anything: files in the state directory after a power cut or on a
+dying SD card, an uploaded backup, the answers of vbus2influx and
+VictoriaMetrics, what the kernel writes for the 1-Wire sensors and the
+S1 front end. A panic in any of them stops the control loop (the HAT's
+watchdog then stops the pump, and the stall guard restarts CoSTOS, but
+it would happen again at once).
+
+**How** (21 Dec 2026). `cargo fuzz` needs a nightly toolchain, which
+CoSTOS doesn't use; `crates/costos-fuzz` is a small mutation fuzzer on
+stable Rust instead: from valid seeds, 1 to 8 mutations per input (bit
+flips, "interesting" bytes, inserted, deleted, duplicated and spliced
+runs, truncation, edge integers; for JSON also a node replaced by an
+edge value such as 1e308, `u64::MAX`, a 10 000-character string or 200
+levels of nesting, keys removed or added), each run caught so the
+failing input is saved (`target/fuzz-crashes/`), and a call longer than
+2 s counted as a hang. Inputs a target accepts join the seeds, so it
+works its way into the valid part. Each crate fuzzes its own parsers in
+its tests: a few thousand inputs in every `cargo test` (seconds),
+`COSTOS_FUZZ_ITERS=1000000 cargo test --release fuzz` for a long run.
+
+| Target | Where | Also checks | Long run (21 Dec 2026) | Rating |
+|---|---|---|---|---|
+| Settings document, revision file | `costos-config/tests/fuzz.rs` | a valid document survives the round trip to JSON; the store falls back past a damaged revision | 1 000 000 / 200 000, none failed | 🟢 |
+| Backup file, `history.bin`, `events.jsonl`, `users.json`, `tokens.json` | `costos-web/tests/fuzz.rs` | the event log still takes events after damage; a users file with absurd hash parameters must fail a login, not take minutes | 1 000 000 / 200 000 / 20 000 (users: a real login each), none failed | 🟢 |
+| The store drawing from any valid settings | same | no `NaN` or `inf` in the SVG (sizes of 0, coils at the top, huge numbers) | 1 000 000, none failed | 🟢 |
+| History blocks (zstd and the raw format behind it) | `costos-web` `history/codec.rs` | — | 1 000 000 each, none failed | 🟢 |
+| VictoriaMetrics' answer (the long history) | `costos-web` `vmhistory.rs` | always as many buckets as asked | 1 000 000, none failed | 🟢 |
+| `w1_slave` text, 1-Wire names | `costos-hal/tests/fuzz.rs` | the genuine-or-clone check on whatever was read | 1 000 000 each, none failed | 🟢 |
+| S1 edge times | `costos-pt1000/tests/fuzz.rs` | a duty is finite and between 0 and 1 | 1 000 000, none failed | 🟢 |
+| vbus2influx's answer | `costosd` `vbus.rs` | **every reading a fault or a finite temperature** (1e308 as f32 is infinite), the BX's speed ≤ 100 % | 1 000 000, none failed | 🟢 |
+| Metrics blocks and their stored text, the saved queue, counters, latched alarms, `/proc/uptime`, the Pi's temperature and throttle files | `costosd` `buffer.rs`, `persist.rs`, `clock.rs`, `host.rs` | **a damaged block never gives other text** | 1 000 000 / 200 000, none failed **after the fix below** | 🟢 |
+
+**Found.** Nothing panicked or hung. One real gap: **damaged metrics
+blocks decompressed into wrong text.** zstd without its frame checksum
+hands back what a flipped bit makes of the data: 2 149 of 4 001 damaged
+blocks "decompressed", and a changed digit (55.5 → 57.5) would have
+reached VictoriaMetrics as a wrong value. Also, an empty block file (a
+power cut) decompressed into nothing, and its samples were then counted
+as sent. Fixed: blocks carry the checksum, an empty block is damaged,
+both are dropped and counted (6.5). After the fix, 106 of a million
+damaged blocks decompressed, each into the original text.
+
+### 8.6 Soak test (`tools/soak/`)
+
+**Why.** Unit tests run for seconds; CoSTOS runs for years on a Pi with
+1-8 GB. A slow leak, a file that only grows, a thread per restart or a
+web page that gets slower with history would only show after months.
+
+**How** (21 Dec 2026). `tools/soak/run.sh` runs the simulator at full
+speed (about a simulated day per wall-clock second) through a year in
+two halves with a stop and restart in between (counters, history,
+events and the metrics queue must carry over), while `monitor.py`
+samples the daemon every 2 s (memory, threads, open files, the state
+directory) and requests the overview, the history (a day, 720 points),
+the events and their JSON once a second. Two runs:
+
+| Run | Setup | Result | Rating |
+|---|---|---|---|
+| A, a year, VictoriaMetrics reachable (`fakevm.py`, 15.7 million samples accepted) | 989 page requests | **memory 28 → 30 MB, flat** in both halves; 5-6 threads, 7-9 open files throughout; every request answered, none slower than 1 s; the state directory grows only by `events.jsonl` (345 KB for 3 656 events: 1 825 pump starts; capped at 10 000 lines, so about 1 MB after 2.7 years, then rewritten to half, unit test `the_file_stays_bounded`); counters, history and events carried over the restart | 🟢 |
+| B, VictoriaMetrics unreachable, buffer 32 MB | — | memory at the full buffer about 80 MB (32 MB of samples plus the text's overhead), flat; the buffer events came (80 %, then "dropped") | 🟢 after two fixes |
+
+**Found in B:**
+
+| Finding | Effect on the Pi | Fix | Rating |
+|---|---|---|---|
+| The pause between two sends (up to 60 s) was a plain sleep, so a stop waited for it | a `docker stop` during an outage took up to 60 s; Docker kills after 20 s (`--stop-timeout`), so **the samples waiting for VictoriaMetrics were lost**, the very ones the buffer keeps | the pause waits on the stop (unit test `a_stop_ends_the_pause_between_tries`); B again: both halves end with 0, 13 604 waiting samples saved and queued first at the next start | 🟢 fixed |
+| The stall guard was disarmed only on SIGTERM, not when the loop ended otherwise | the end of `--days`/`--seconds` (and in principle the restart for new installation settings) could be cut off with 70 while saving | disarmed after the loop on every path | 🟢 fixed |
+| The buffer events re-armed whenever the buffer fell below half, which compressing an hour of samples does during an outage | repeated "80 % full" and "dropped" events (and mails) within one outage | re-armed only after VictoriaMetrics was reachable again (6.5) | 🟢 fixed |
+| At full simulator speed the buffer fills with uncompressed samples: compression waits for the next try, up to 60 s, which is two simulated months | none (in real time that is 60 samples) | none; B shows memory at the cap and the events, not how long a 32 MB buffer lasts (the 1.1 MB a day of 6.5 is measured separately) | 🟡 simulator only |
+
+To repeat: `cargo build --release -p costosd`, then
+`python3 tools/soak/fakevm.py 18428 &` and
+`tools/soak/run.sh A http://127.0.0.1:18428 512 18090` (or
+`tools/soak/run.sh B http://127.0.0.1:1 32 18091` for an outage);
+the logs and CSVs go to `soak-out/`.
 
 ---
 
