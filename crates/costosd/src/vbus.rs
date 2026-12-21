@@ -463,6 +463,27 @@ mod tests {
         );
     }
 
+    /// RUSTSEC-2026-0650: a hostile answer nesting deeply through
+    /// serde_json's `RawValue` marker overflowed the stack before
+    /// serde_json 1.0.157 (it is compiled in, axum enables `raw_value`):
+    /// the daemon aborted. Now it is an unreadable answer like any other:
+    /// every sensor faulty, the pump off. Found by `cargo deny` (8.9);
+    /// the payload is the advisory's own.
+    #[test]
+    fn deeply_nested_raw_value_is_an_error_not_a_crash() {
+        let mut nested = "1".to_string();
+        for _ in 0..400 {
+            let text = format!("{}{nested}{}", "[".repeat(120), "]".repeat(120))
+                .replace('\\', "\\u005c")
+                .replace('"', "\\u0022");
+            nested = format!(r#"{{"$serde_json::private::RawValue":"{text}"}}"#);
+        }
+        let s = parse(&nested, DEFAULT_MAP, now(), Duration::from_secs(60));
+        assert!(s.readings.collector.is_err());
+        assert!(s.readings.store_bottom.is_err());
+        assert_eq!(s.reference, None);
+    }
+
     #[test]
     fn faults() {
         let st = Duration::from_secs(60);
