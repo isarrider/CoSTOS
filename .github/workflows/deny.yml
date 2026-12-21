@@ -1,0 +1,34 @@
+# The dependencies (deny.toml, ARCHITECTURE 8.9): security advisories,
+# yanked versions, licences, sources.
+#
+# On every push and pull request, and once a week: a new advisory for a
+# crate CoSTOS already uses appears without any change here, and a failed
+# scheduled run is mailed to the repository owner by GitHub.
+name: Dependencies
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Mondays 05:23 UTC (off the hour, when scheduled runs bunch up).
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+jobs:
+  deny:
+    name: cargo deny (${{ matrix.checks }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Advisories on their own, so a new advisory doesn't hide a
+        # licence problem or the other way round.
+        checks:
+          - advisories
+          - bans licenses sources
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check ${{ matrix.checks }}

@@ -1,0 +1,59 @@
+# cargo-deny: what CI checks about the dependencies on every push
+# (ARCHITECTURE 8.9). Run locally with `cargo deny check`.
+#
+# | Check | Fails on |
+# |---|---|
+# | advisories | a RustSec security advisory or an unmaintained notice for a crate in the build, a yanked version |
+# | licenses | a licence not in `allow` below (CoSTOS is MIT; everything it ships must allow that) |
+# | bans | a wildcard version requirement; two versions of one crate only warn |
+# | sources | a crate from anywhere but crates.io (no git dependencies) |
+
+[graph]
+# Only what CoSTOS is built for: the Docker image (musl, amd64 and
+# arm64) and a plain Linux build. Windows-only crates in Cargo.lock
+# (pulled in by cross-platform dependencies) don't count.
+targets = [
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+]
+
+[advisories]
+version = 2
+yanked = "deny"
+# An advisory that doesn't apply to how CoSTOS uses a crate goes here,
+# with the reason, e.g.:
+#   { id = "RUSTSEC-0000-0000", reason = "only the server side is affected; CoSTOS uses the client" },
+ignore = []
+
+[licenses]
+version = 2
+# Permissive licences only. Each one is here because a crate in the build
+# uses it (`cargo deny list` shows which).
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "0BSD",
+    "BSL-1.0",
+    "ISC",
+    "Unicode-3.0",
+    "Unlicense",
+    # webpki-roots (the Mozilla CA list for TLS to VictoriaMetrics or a
+    # mail server): a permissive data licence.
+    "CDLA-Permissive-2.0",
+]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# The workspace's own crates refer to each other by path.
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

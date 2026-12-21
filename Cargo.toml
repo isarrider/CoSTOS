@@ -11,6 +11,8 @@ repository = "https://github.com/isarrider/CoSTOS"
 # its fix of RUSTSEC-2026-0385 (non-constant-time comparisons) is wanted.
 # CI and the Docker image build with the current stable Rust.
 rust-version = "1.87"
+# Nothing here goes to crates.io: the crates are parts of one program.
+publish = false
 
 [workspace.dependencies]
 costos-core = { path = "crates/costos-core" }
