@@ -35,6 +35,7 @@ zstd = { version = "0.13", default-features = false }
 lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "builder", "hostname", "rustls", "ring", "webpki-roots"] }
 
 [dev-dependencies]
+costos-fuzz.workspace = true
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 

@@ -421,4 +421,12 @@ mod tests {
         assert!(!file.exists());
         std::fs::remove_dir_all(&d).unwrap();
     }
+
+    /// Fuzzing (`costos-fuzz`): `/proc/uptime` text.
+    #[test]
+    fn fuzz_uptime_text() {
+        costos_fuzz::run("uptime", &[b"12345.67 54321.00\n"], 20_000, |b| {
+            BootClock::parse(&String::from_utf8_lossy(b)).is_some()
+        });
+    }
 }

@@ -598,4 +598,28 @@ mod tests {
         assert_eq!(zigzag(-1), 1);
         assert_eq!(zigzag(1), 2);
     }
+
+    /// Fuzzing (`costos-fuzz`): a block of `history.bin` as a power cut or
+    /// a bad SD card may leave it. `decode` must give samples or nothing,
+    /// never panic, and stay fast; a block that decodes must have its
+    /// samples in time order (the queries rely on it).
+    #[test]
+    fn fuzz_decode_block() {
+        let seeds: Vec<Vec<u8>> = (0..4).map(|k| encode(&random_block(k, 300))).collect();
+        let refs: Vec<&[u8]> = seeds.iter().map(Vec::as_slice).collect();
+        costos_fuzz::run("history_block", &refs, 3000, |b| !decode(b).is_empty());
+    }
+
+    /// The same behind zstd: the raw block format itself, where a flipped
+    /// bit can't be caught by zstd first.
+    #[test]
+    fn fuzz_decode_raw() {
+        let seeds: Vec<Vec<u8>> = (0..4)
+            .map(|k| unzstd(&encode(&random_block(k + 10, 200))).unwrap())
+            .collect();
+        let refs: Vec<&[u8]> = seeds.iter().map(Vec::as_slice).collect();
+        costos_fuzz::run("history_block_raw", &refs, 6000, |b| {
+            decode_raw(b).is_some_and(|v| !v.is_empty())
+        });
+    }
 }

@@ -14,5 +14,8 @@ costos-cycle.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
+[dev-dependencies]
+costos-fuzz.workspace = true
+
 [lints]
 workspace = true

@@ -675,4 +675,32 @@ mod tests {
         assert_eq!(g.index(1400.0), None);
         assert_eq!(g.index(1000.0), None);
     }
+
+    /// Fuzzing (`costos-fuzz`): VictoriaMetrics' answer is outside input
+    /// (another program, maybe a proxy in front). Whatever its body, it
+    /// becomes a [`Series`]'s buckets or an error, never a panic: odd time
+    /// stamps (negative, NaN text, 1e300), values that don't parse, series
+    /// without a name, thousands of points.
+    #[test]
+    fn fuzz_answer() {
+        let seed = br#"{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"__name__":"costos_temperature_01"},"values":[[1765843200,"61.5"],[1765929600,"62"]]},{"metric":{},"values":[[1765843200,"1"],[1766016000,"0"]]}]}}"#;
+        let err = br#"{"status":"error","errorType":"422","error":"too many samples"}"#;
+        let g = Grid {
+            start: 1_765_756_800,
+            step: 86_400,
+            n: 10,
+        };
+        costos_fuzz::run("vm_answer", &[seed, err], 6000, |b| {
+            let Ok(text) = std::str::from_utf8(b) else {
+                return false;
+            };
+            let Ok(a) = serde_json::from_str::<Answer>(text) else {
+                return false;
+            };
+            let result = a.data.map(|d| d.result).unwrap_or_default();
+            let v = buckets(g, &result, f64::max);
+            assert_eq!(v.len(), g.n);
+            true
+        });
+    }
 }

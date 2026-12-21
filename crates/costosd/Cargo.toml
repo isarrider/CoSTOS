@@ -34,5 +34,8 @@ libc = "0.2"
 signal-hook = "0.4"
 jiff = { version = "1", features = ["tzdb-bundle-always"] }
 
+[dev-dependencies]
+costos-fuzz.workspace = true
+
 [lints]
 workspace = true

@@ -239,4 +239,38 @@ mod tests {
         let e = load_alarms(&path).unwrap_err();
         assert!(e.contains("deleting it"), "{e}");
     }
+
+    /// Fuzzing (`costos-fuzz`): `counters.json` and the latched alarms,
+    /// as a power cut during the write (which is atomic, but the SD card
+    /// may still return garbage) may leave them: read or refused, never a
+    /// panic.
+    #[test]
+    fn fuzz_saved_files() {
+        let dir = std::env::temp_dir().join(format!("costosd-fuzz-persist-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let c = dir.join("counters.json");
+        let a = dir.join("alarms.json");
+        save(
+            &c,
+            Counters {
+                heat_wh: 15_000,
+                starts: 3,
+                ..Counters::default()
+            },
+        )
+        .unwrap();
+        save_alarms(&a, SavedAlarms::default()).unwrap();
+        let seed_c = fs::read(&c).unwrap();
+        let seed_a = fs::read(&a).unwrap();
+        costos_fuzz::run("counters_file", &[&seed_c], 3000, |b| {
+            fs::write(&c, b).unwrap();
+            load(&c).is_ok()
+        });
+        costos_fuzz::run("alarms_file", &[&seed_a], 3000, |b| {
+            fs::write(&a, b).unwrap();
+            load_alarms(&a).is_ok()
+        });
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

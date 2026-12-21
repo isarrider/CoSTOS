@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/costos-core", "crates/costos-safety", "crates/costos-replay", "crates/costos-sim", "crates/costos-cycle", "crates/costos-config", "crates/costosd", "crates/costos-pt1000", "crates/costos-web", "crates/costos-hal", "crates/costos-bringup"]
+members = ["crates/costos-core", "crates/costos-safety", "crates/costos-replay", "crates/costos-sim", "crates/costos-cycle", "crates/costos-config", "crates/costosd", "crates/costos-pt1000", "crates/costos-web", "crates/costos-hal", "crates/costos-bringup", "crates/costos-fuzz"]
 
 [workspace.package]
 version = "0.1.0"
@@ -18,6 +18,7 @@ costos-sim = { path = "crates/costos-sim" }
 costos-pt1000 = { path = "crates/costos-pt1000" }
 costos-web = { path = "crates/costos-web" }
 costos-hal = { path = "crates/costos-hal" }
+costos-fuzz = { path = "crates/costos-fuzz" }
 proptest = { version = "1", default-features = false, features = ["std"] }
 
 [workspace.lints.rust]
@@ -46,3 +47,13 @@ overflow-checks = true
 # costos-cycle runs the chain above every second: same rule.
 [profile.release.package.costos-cycle]
 overflow-checks = true
+
+# Password hashing optimized in test builds too: Argon2id in a debug build
+# takes seconds per hash, so every login in a test (and the users.json
+# fuzz target, which logs in against whatever hash it read) would take
+# minutes. Only the hashing crates; CoSTOS's own code stays debug.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3

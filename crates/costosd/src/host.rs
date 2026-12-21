@@ -108,4 +108,15 @@ mod tests {
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    /// Fuzzing (`costos-fuzz`): the Pi's temperature and throttle files.
+    #[test]
+    fn fuzz_host_files() {
+        costos_fuzz::run("host_temp", &[b"48312\n"], 20_000, |b| {
+            parse_temp(&String::from_utf8_lossy(b)).is_some_and(f64::is_finite)
+        });
+        costos_fuzz::run("host_throttled", &[b"0x50005\n"], 20_000, |b| {
+            parse_throttled(&String::from_utf8_lossy(b)).is_some()
+        });
+    }
 }

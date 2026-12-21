@@ -609,4 +609,48 @@ mod tests {
         let r = b.read();
         assert_eq!(r.collector, Err(SensorFault::ReadError));
     }
+
+    /// Fuzzing (`costos-fuzz`): vbus2influx's answer is outside input. A
+    /// reading must be a sensor fault or a finite temperature, never NaN
+    /// or infinite (1e308 as f32 is infinite: it must become a fault, not
+    /// a value the checks downstream have to be trusted to catch); the
+    /// reference speed a whole percent; the extras and passthrough must
+    /// cope with the same body.
+    #[test]
+    fn fuzz_endpoint_body() {
+        let seed = body("2026-11-29T11:59:57.5Z", 55.0, 100.0, 34.0);
+        let off = body("2026-11-29T11:59:30Z", 12.5, 0.0, 0.0);
+        costos_fuzz::run(
+            "vbus_body",
+            &[seed.as_bytes(), off.as_bytes()],
+            20_000,
+            |b| {
+                let text = String::from_utf8_lossy(b);
+                let s = parse(&text, DEFAULT_MAP, now(), Duration::from_secs(60));
+                let r = &s.readings;
+                let all = [
+                    Some(r.collector),
+                    Some(r.store_bottom),
+                    r.store_top,
+                    r.flow,
+                    r.ret,
+                ];
+                for c in all.into_iter().flatten().flatten() {
+                    assert!(c.get().is_finite(), "reading {c:?} from {text}");
+                }
+                if let Some(refr) = s.reference {
+                    assert!(refr.speed_percent <= 100, "speed {refr:?}");
+                }
+                for x in parse_extra(Some(&text), DEFAULT_EXTRA, &s)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                {
+                    assert!(x.get().is_finite(), "extra {x:?}");
+                }
+                let _ = parse_passthrough(Some(&text), &[1, 2, 3, 4, 5], &s);
+                r.collector.is_ok()
+            },
+        );
+    }
 }

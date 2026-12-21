@@ -12,5 +12,8 @@ costos-core.workspace = true
 costos-pt1000.workspace = true
 gpiocdev = "0.8"
 
+[dev-dependencies]
+costos-fuzz.workspace = true
+
 [lints]
 workspace = true

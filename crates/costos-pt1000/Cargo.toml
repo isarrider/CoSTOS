@@ -10,5 +10,8 @@ rust-version.workspace = true
 [dependencies]
 costos-core.workspace = true
 
+[dev-dependencies]
+costos-fuzz.workspace = true
+
 [lints]
 workspace = true

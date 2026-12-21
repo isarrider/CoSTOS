@@ -170,6 +170,7 @@ version = "0.1.0"
 dependencies = [
  "costos-core",
  "costos-cycle",
+ "costos-fuzz",
  "costos-safety",
  "serde",
  "serde_json",
@@ -191,10 +192,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "costos-fuzz"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "costos-hal"
 version = "0.1.0"
 dependencies = [
  "costos-core",
+ "costos-fuzz",
  "costos-pt1000",
  "gpiocdev",
 ]
@@ -204,6 +213,7 @@ name = "costos-pt1000"
 version = "0.1.0"
 dependencies = [
  "costos-core",
+ "costos-fuzz",
 ]
 
 [[package]]
@@ -237,6 +247,7 @@ dependencies = [
  "argon2",
  "axum",
  "costos-config",
+ "costos-fuzz",
  "getrandom 0.4.4",
  "http-body-util",
  "lettre",
@@ -258,6 +269,7 @@ dependencies = [
  "costos-config",
  "costos-core",
  "costos-cycle",
+ "costos-fuzz",
  "costos-hal",
  "costos-safety",
  "costos-sim",
