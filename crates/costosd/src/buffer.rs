@@ -254,13 +254,29 @@ fn shift_text(text: &str, shift_ms: i64) -> io::Result<String> {
     from_stored(&to_stored(std::slice::from_ref(&text.to_owned())), shift_ms)
 }
 
-/// zstd at `level`.
+/// zstd at `level`, **with the frame checksum** (4 bytes, xxHash64 of
+/// the content). Without it a flipped bit in a block kept in memory or in
+/// the state directory often still decompresses, into slightly different
+/// text: the fuzz run of 21 Dec 2026 found 2 149 of 4 001 damaged blocks
+/// "fine". A wrong digit would then reach VictoriaMetrics as a wrong value
+/// (it skips lines that don't parse, but 55.5 → 57.5 parses). With the
+/// checksum the decompression fails, `metrics.rs` drops the block as
+/// damaged and counts it. Blocks from before (no checksum) still read.
 fn zstd_pack(data: &[u8], level: i32) -> io::Result<Vec<u8>> {
-    zstd::bulk::compress(data, level)
+    let mut c = zstd::bulk::Compressor::new(level)?;
+    c.set_parameter(zstd::zstd_safe::CParameter::ChecksumFlag(true))?;
+    c.compress(data)
 }
 
-/// zstd back, at most [`MAX_UNPACKED`].
+/// zstd back, at most [`MAX_UNPACKED`]. An empty input is an error, not
+/// empty text: zstd reads zero bytes as zero frames, so a block file that
+/// a power cut left empty would otherwise be "sent" as an empty request
+/// and its samples counted as sent (found by the fuzz run, 21 Dec 2026);
+/// as an error it is dropped and counted as damaged.
 fn zstd_unpack(data: &[u8]) -> io::Result<Vec<u8>> {
+    if data.is_empty() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "empty block"));
+    }
     zstd::bulk::decompress(data, MAX_UNPACKED)
 }
 
@@ -592,11 +608,26 @@ impl Buffer {
         }
     }
 
-    /// A block that can't be turned into a request (damaged) is dropped
-    /// and counted, so it doesn't block the queue forever.
-    pub fn discard(&mut self, id: u64) {
-        if let Some(b) = self.remove_block(id) {
-            self.dropped = self.dropped.saturating_add(b.samples as u64);
+    /// A request that can never succeed is dropped and counted, so it
+    /// doesn't hold up the queue forever: a block that can't be turned
+    /// into a request (damaged), or samples the server refused as
+    /// malformed (HTTP 400, `metrics.rs`). Counted as dropped, not sent.
+    pub fn discard(&mut self, pick: &Pick) {
+        match pick {
+            Pick::Block { id, .. } => {
+                if let Some(b) = self.remove_block(*id) {
+                    self.dropped = self.dropped.saturating_add(b.samples as u64);
+                }
+            }
+            Pick::Raw { .. } => {
+                // Same removal as a confirmation, then moved from "sent"
+                // to "dropped".
+                let sent = self.sent;
+                self.confirm(pick);
+                let gone = self.sent.saturating_sub(sent);
+                self.sent = sent;
+                self.dropped = self.dropped.saturating_add(gone);
+            }
         }
     }
 
@@ -954,12 +985,47 @@ mod tests {
         assert!(b.is_empty());
         assert_eq!(b.sent, BLOCK as u64 + 2);
         b.add_block(5, vec![1, 2, 3], false);
-        let Some(Pick::Block { id, .. }) = b.pick() else {
-            panic!("a block")
-        };
-        b.discard(id);
+        let pick = b.pick().unwrap();
+        assert!(matches!(pick, Pick::Block { .. }), "a block");
+        b.discard(&pick);
         assert!(b.is_empty());
         assert_eq!(b.dropped, 5);
+        // Raw samples the server refused: dropped and counted, not sent.
+        b.push(sample(1));
+        b.push(sample(2));
+        let pick = b.pick().unwrap();
+        assert!(matches!(pick, Pick::Raw { .. }));
+        let sent = b.sent;
+        b.discard(&pick);
+        assert!(b.is_empty());
+        assert_eq!((b.sent, b.dropped), (sent, 7));
+    }
+
+    /// The frame checksum (`zstd_pack`): every single-bit flip anywhere in
+    /// a block gives an error or, by chance, the same text; never other
+    /// text (which would reach VictoriaMetrics as wrong values). Before
+    /// the checksum, about half of the damaged blocks in the fuzz run
+    /// decompressed into something.
+    #[test]
+    fn a_damaged_block_never_gives_other_text() {
+        let samples: Vec<String> = (0..50).map(sample).collect();
+        let packed = pack(&samples).unwrap();
+        let good = unpack(&packed, 0).unwrap();
+        let mut caught = 0;
+        for i in 0..packed.len() {
+            for bit in [0, 3, 7] {
+                let mut p = packed.clone();
+                p[i] ^= 1 << bit;
+                match unpack(&p, 0) {
+                    Ok(t) => assert_eq!(t, good, "byte {i} bit {bit} changed the text"),
+                    Err(_) => caught += 1,
+                }
+            }
+        }
+        assert!(
+            caught > packed.len() * 2,
+            "almost every flip is caught: {caught}"
+        );
     }
 
     /// Held samples are never picked; blocks never mix held and real
@@ -1118,5 +1184,62 @@ mod tests {
         let c = BufferConfig::new(1, 512);
         assert_eq!(c.raw_samples, 3600);
         assert_eq!(c.max_bytes, 512 * 1024 * 1024);
+    }
+
+    /// Fuzzing (`costos-fuzz`): a saved block and the stored text inside
+    /// it. A block that a power cut or the SD card damaged must give text
+    /// or an error (it is then dropped as damaged, `metrics.rs`), never a
+    /// panic; and never more than [`MAX_UNPACKED`] (a "zip bomb" in the
+    /// state directory must not eat the Pi's memory).
+    #[test]
+    fn fuzz_saved_block() {
+        let samples: Vec<String> = (0..200).map(sample).collect();
+        let packed = pack(&samples).unwrap();
+        let stored = to_stored(&samples);
+        let good = unpack(&packed, 3_600_000).unwrap();
+        costos_fuzz::run("metrics_block", &[&packed], 4000, |b| {
+            match unpack(b, 3_600_000) {
+                Ok(t) => {
+                    assert!(t.len() <= MAX_UNPACKED * 2, "unpacked {} bytes", t.len());
+                    // The frame checksum and the empty-block rule: damage
+                    // never turns into other text (see zstd_pack).
+                    assert_eq!(t, good, "a damaged block gave other text");
+                    true
+                }
+                Err(_) => false,
+            }
+        });
+        costos_fuzz::run("metrics_stored_text", &[stored.as_bytes()], 20_000, |b| {
+            let text = String::from_utf8_lossy(b);
+            from_stored(&text, -3_600_000).is_ok()
+        });
+    }
+
+    /// The waiting samples saved at a stop (`metrics.txt` and its
+    /// siblings): read back or refused.
+    #[test]
+    fn fuzz_saved_text() {
+        let dir = std::env::temp_dir().join(format!("costosd-fuzz-buffer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("metrics.txt");
+        let mut b = Buffer::new(cfg(100, 1 << 20));
+        for k in 0..50 {
+            b.push(sample(k));
+        }
+        save(&path, &b.drain(), Some("boot-1")).unwrap();
+        let seed = std::fs::read(&path).unwrap();
+        costos_fuzz::run("metrics_saved_text", &[&seed], 2000, |bytes| {
+            std::fs::write(&path, bytes).unwrap();
+            match load(&path, Some("boot-1")) {
+                Ok((d, _lost)) => {
+                    let mut b = Buffer::new(cfg(100, 1 << 20));
+                    b.restore(d);
+                    true
+                }
+                Err(_) => false,
+            }
+        });
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

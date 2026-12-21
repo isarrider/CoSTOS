@@ -562,8 +562,18 @@ impl Metrics {
 enum PostError {
     /// The network or VictoriaMetrics: try again later.
     Send(String),
-    /// The block itself can't be unpacked: drop it (`Buffer::discard`).
+    /// The block itself can't be unpacked (its checksum fails, or it
+    /// isn't zstd): drop it (`Buffer::discard`).
     Damaged(String),
+    /// The server answered 400: it can't use this request, and sending it
+    /// again won't change that. Dropped like a damaged block, or it would
+    /// hold up everything behind it forever. VictoriaMetrics itself
+    /// answers 400 only to a body it can't decompress (lines that don't
+    /// parse are skipped with 204, checked against v1.114.0 on
+    /// 21 Dec 2026), so this guards against a proxy in front of it. Every
+    /// other failure (401, 403, 413, 5xx, the network) is retried: those
+    /// are settings or outages, and the samples should wait for the fix.
+    Refused(String),
 }
 
 /// One request: plain text, or a block unpacked and packed again as zstd
@@ -585,7 +595,12 @@ fn post(agent: &ureq::Agent, url: &str, token: Option<&str>, pick: &Pick) -> Res
         }
     }
     .map(|_| ())
-    .map_err(|e| PostError::Send(e.to_string()))
+    .map_err(|e| match e {
+        ureq::Error::StatusCode(400) => {
+            PostError::Refused("refused by the server as malformed (HTTP 400)".into())
+        }
+        e => PostError::Send(e.to_string()),
+    })
 }
 
 fn send_loop(url: &str, token: Option<&str>, shared: &Shared) {
@@ -652,10 +667,12 @@ fn send_loop(url: &str, token: Option<&str>, shared: &Shared) {
                 backoff = Duration::from_secs(1);
             }
             Err(PostError::Damaged(e)) => {
-                if let Pick::Block { id, .. } = &pick {
-                    st.buf.discard(*id);
-                }
+                st.buf.discard(&pick);
                 st.last_error = Some(format!("damaged block dropped: {e}"));
+            }
+            Err(PostError::Refused(e)) => {
+                st.buf.discard(&pick);
+                st.last_error = Some(format!("samples dropped: {e}"));
             }
             Err(PostError::Send(e)) => {
                 st.last_error = Some(e);
@@ -828,6 +845,71 @@ mod tests {
             "{}",
             m.status()
         );
+        let _ = m.stop();
+    }
+
+    /// A server that answers 400 (a proxy refusing the body): that
+    /// request is dropped and counted, and the next one goes through, so
+    /// one refused request can't hold up the queue forever.
+    #[test]
+    fn a_refused_request_does_not_block_the_queue() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let mut bodies = Vec::new();
+            for answer in ["400 Bad Request", "204 No Content"] {
+                let (s, _) = listener.accept().unwrap();
+                let mut r = BufReader::new(s.try_clone().unwrap());
+                let mut len = 0;
+                loop {
+                    let mut l = String::new();
+                    r.read_line(&mut l).unwrap();
+                    if let Some(v) = l.to_ascii_lowercase().strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap();
+                    }
+                    if l == "\r\n" {
+                        break;
+                    }
+                }
+                let mut body = vec![0; len];
+                r.read_exact(&mut body).unwrap();
+                let mut s = s;
+                write!(
+                    s,
+                    "HTTP/1.1 {answer}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+                .unwrap();
+                bodies.push(String::from_utf8(body).unwrap());
+            }
+            bodies
+        });
+        let m = Metrics::start(&format!("http://{addr}/"), None, BufferConfig::new(24, 64));
+        m.push("costos_refused 1 1764444000000\n".into());
+        // The second sample only after the first was refused.
+        for _ in 0..100 {
+            if m.status().contains("1 dropped") {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(m.status().contains("0 sent, 1 dropped"), "{}", m.status());
+        assert!(m.health().unwrap().last_error.unwrap().contains("HTTP 400"));
+        m.push("costos_next 1 1764444001000\n".into());
+        let bodies = server.join().unwrap();
+        assert_eq!(
+            bodies,
+            [
+                "costos_refused 1 1764444000000\n",
+                "costos_next 1 1764444001000\n"
+            ]
+        );
+        for _ in 0..50 {
+            if m.status().contains("1 sent") {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(m.status().contains("1 sent, 1 dropped"), "{}", m.status());
         let _ = m.stop();
     }
 
