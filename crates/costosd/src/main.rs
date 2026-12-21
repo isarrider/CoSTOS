@@ -1244,6 +1244,13 @@ fn run(o: &Options) -> Result<Ended, String> {
                 .map_err(|e| format!("counters: {e}"))?;
         }
     }
+    // Whatever ended the loop (a stop, a restart for new settings, the end
+    // of --days or --seconds): saving below may take seconds, which is no
+    // hang. Before, only a SIGTERM disarmed the guard, so a long save at
+    // the end of a simulator run was cut off with 70 (soak test).
+    if let Some(g) = &guard {
+        g.disarm();
+    }
     persist::save(&counters_path, state.counters()).map_err(|e| format!("counters: {e}"))?;
     event(
         web.as_ref(),

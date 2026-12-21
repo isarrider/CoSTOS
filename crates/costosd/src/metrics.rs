@@ -681,8 +681,15 @@ fn send_loop(url: &str, token: Option<&str>, shared: &Shared) {
                     // No more tries at the stop: the rest is saved.
                     return;
                 }
-                drop(st);
-                thread::sleep(backoff);
+                // The pause before the next try, ended early by a stop
+                // only (new samples don't shorten it). A plain sleep here
+                // held a `docker stop` for up to 60 s during an outage,
+                // past Docker's stop timeout (20 s in bring-up 6), so the
+                // samples waiting for VictoriaMetrics, the very ones this
+                // buffer keeps, were lost to the kill (soak test,
+                // 21 Dec 2026).
+                let wait = cvar.wait_timeout_while(st, backoff, |st| !st.stop);
+                drop(wait);
                 backoff = (backoff.saturating_mul(2)).min(Duration::from_secs(60));
             }
         }
@@ -911,6 +918,25 @@ mod tests {
         }
         assert!(m.status().contains("1 sent, 1 dropped"), "{}", m.status());
         let _ = m.stop();
+    }
+
+    /// A stop during the pause between two tries ends the pause at once:
+    /// `stop` returns long before the pause would (soak test, 21 Dec
+    /// 2026: it used to wait up to 60 s, past Docker's stop timeout).
+    #[test]
+    fn a_stop_ends_the_pause_between_tries() {
+        let m = Metrics::start("http://127.0.0.1:9", None, BufferConfig::new(24, 64));
+        m.push("costos_wait 1 1764444000000\n".into());
+        // Refused at once, twice: now in the second pause (2 s, until ~3 s).
+        thread::sleep(Duration::from_millis(1500));
+        let t = Instant::now();
+        let unsent = m.stop();
+        assert!(
+            t.elapsed() < Duration::from_millis(500),
+            "stop took {:?}",
+            t.elapsed()
+        );
+        assert_eq!(unsent.samples(), 1, "the sample comes back out to be saved");
     }
 
     /// Nobody listening: samples stay queued (up to the limit, then the
