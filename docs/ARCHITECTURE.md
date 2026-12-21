@@ -1035,7 +1035,35 @@ tested against a real VictoriaMetrics):
 | Sending | A thread of its own; each request carries the newest sample plus up to 599 of the oldest waiting; a sample leaves the queue only after a 2xx; backoff 1 s doubling to 60 s, **ended at once by a stop** (before 21 Dec 2026 a plain sleep: during an outage a `docker stop` waited up to 60 s, past the 20 s stop timeout, and the waiting samples were lost to the kill; found by the soak test, 8.6); **HTTP 400 drops the request** and counts it (the server can't use it, a retry won't change that; VictoriaMetrics itself skips bad lines with 204 and answers 400 only to a body it can't decompress, checked against v1.114.0), every other failure is retried; optional bearer token (the file `metrics-token` in the state directory, set on Settings → Installation, never in a revision) | Basic auth | 🟢 |
 | Buffer | In memory (`buffer.rs`): uncompressed for `installation.metrics.raw_hours` (default 1; 2.3 KB a sample, about 8 MB an hour), then **losslessly compressed** in blocks of 10 minutes (the time stamp once per sample, then zstd: measured 176×, about 1.1 MB a day) **with zstd's frame checksum**, so a block damaged in memory or on the SD card fails to decompress and is dropped and counted instead of sending wrong values (without it, about half of the damaged blocks in the fuzz run decompressed into slightly different text; an empty block file counts as damaged too, 8.5), sent as zstd with `Content-Encoding: zstd` (**VictoriaMetrics v1.114.0 or later, LTS v1.110.4**); `installation.metrics.buffer_mb` (default 512) caps both: well over a year of outage. Beyond it the oldest are dropped and counted. What is unsent at a stop goes to the state directory (`metrics-queue.txt`, `metrics-queue.blocks/*.zst`) and is sent first after the next start | A continuous spill to disk (would survive a crash or power cut; decided against for the SD card's sake, below) | 🟢 |
 
-Useful queries in Grafana: `costos_temperature_01 or
+**Grafana dashboard** (21 Dec 2026): `tools/grafana/costos-dashboard.json`,
+import it in Grafana (Dashboards → New → Import) and pick the
+VictoriaMetrics data source (any Prometheus-type data source; the one
+variable `ds`). Rows: *Now* (S1, S3, S2, pump, heat output, heat today,
+alarm / inhibit / manual), *Temperatures* (S1–S5 with the store maximum
+in force; S6–S10), *Pump and control* (speed of CoSTOS, requested before
+the supervisor, the BX and manual mode; ΔT with its on/off/speed
+setpoints; a state timeline of the ΔT and speed control, anti-seize,
+store maximum, alarm, inhibit, safety interventions and manual mode),
+*Energy* (heat output, store content and mean temperature, per day: heat,
+pump electricity, pump hours, starts), and folded away *Shadow mode*
+(the day's comparison, who runs the pump, S1 of both, vbus2influx's data
+age) and *HAT, watchdog and health* (self-test, heartbeat, trip, 1-Wire
+faults per sensor, S1 front end, PWM readback, metrics buffer, the Pi's
+temperature and power, timing). A marker wherever the settings in force
+changed. Built by `make_dashboard.py` (the panels in readable Python);
+`check_dashboard.py URL` runs every query against a VictoriaMetrics and
+checks the layout. Checked against VictoriaMetrics v1.114.0 fed by
+`costosd` in shadow mode (with `vbus2influx_*` series beside it) and with
+the simulated HAT: 71 queries, 68 with data, the three empty ones being
+manual mode (not used in the run) and the Pi's own series (no Pi). The
+check caught two queries that VictoriaMetrics refused or answered with two
+series where one was meant; both fixed. Not yet loaded into a running
+Grafana (none reachable from the test machine): if a panel looks wrong
+there, the generator is the place to change it. Daily totals use 1-day
+steps, which VictoriaMetrics aligns to UTC midnight (1–2 h off local
+midnight).
+
+More queries for Grafana: `costos_temperature_01 or
 vbus2influx_temperature_01` (both controllers' collector reading),
 `costos_PWM_0_10V_A` against `vbus2influx_PWM_0_10V_A` (speed), and
 `costos_shadow_class >= 2` (the seconds with a difference), `costos_store_content_kwh` (energy in the

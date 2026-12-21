@@ -138,6 +138,7 @@ So far:
 | `tools/sim` | ngspice circuit simulations of the HAT, and the Python yield simulation (ARCHITECTURE 8.2) | 🟢 |
 | `tools/fab` | HAT check and JLCPCB order files with KiCad 7: DRC, ground rules, BOM against the board, Gerbers/drill/BOM/placement; CI job "HAT check" on every upload ([HAT-development 4.2](docs/HAT-development.md)) | 🟢 |
 | `tools/flow` | Recheck of the flow table from the store's energy balance, with the hot-water draws found in the store's own temperatures ([ARCHITECTURE 8.4](docs/ARCHITECTURE.md)) | 🟢 |
+| `tools/grafana` | A Grafana dashboard for the `costos_*` series in VictoriaMetrics (temperatures, pump against the BX, ΔT with its setpoints, control and safety timeline, heat and store content, daily totals, shadow mode, watchdog and 1-Wire health); `make_dashboard.py` builds it, `check_dashboard.py` runs every query against a VictoriaMetrics ([ARCHITECTURE 6.5](docs/ARCHITECTURE.md#65-victoriametrics-push-and-buffering)) | 🟢 |
 
 ```sh
 cargo test --workspace                                   # unit, property, replay and simulation tests
