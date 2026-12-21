@@ -662,19 +662,46 @@ mod tests {
     /// acknowledgement clears it.
     #[test]
     fn latched_round_trip() {
-        let l = Latched {
+        let all = Latched {
             circulation_failures: 3,
             no_circulation: true,
-            delta_t_too_high: false,
+            delta_t_too_high: true,
             night_circulation: true,
             flow_return_swapped: true,
         };
-        let s = MonitorState::default().with_latched(l);
-        assert_eq!(s.latched(), l);
-        assert!(l.any());
+        // Every field on its own too: a field that with_latched forgot, or
+        // that any() ignored, shows up here (mutation testing found both
+        // untested, 8.5).
+        let one = [
+            Latched {
+                circulation_failures: 1,
+                ..Latched::default()
+            },
+            Latched {
+                no_circulation: true,
+                ..Latched::default()
+            },
+            Latched {
+                delta_t_too_high: true,
+                ..Latched::default()
+            },
+            Latched {
+                night_circulation: true,
+                ..Latched::default()
+            },
+            Latched {
+                flow_return_swapped: true,
+                ..Latched::default()
+            },
+        ];
+        for l in core::iter::once(all).chain(one) {
+            let s = MonitorState::default().with_latched(l);
+            assert_eq!(s.latched(), l, "survives a restart: {l:?}");
+            assert!(l.any(), "{l:?}");
+            // Acknowledging clears all of it.
+            assert_eq!(s.acknowledge().latched(), Latched::default());
+        }
         assert!(!Latched::default().any());
-        // Acknowledging clears all of it.
-        assert_eq!(s.acknowledge().latched(), Latched::default());
     }
 
     /// SW8: a loop carrying heat (collector 15 K above the store) with
@@ -879,5 +906,216 @@ mod tests {
         assert!(in_window(TimeOfDay::from_hm(23, 30).unwrap(), from, to));
         assert!(in_window(TimeOfDay::from_hm(2, 0).unwrap(), from, to));
         assert!(!in_window(TimeOfDay::from_hm(12, 0).unwrap(), from, to));
+    }
+
+    /// Every alarm counts on its own; the store-maximum notice doesn't.
+    #[test]
+    fn any_alarm_flag_by_flag() {
+        let none = Alarms::default();
+        assert!(!none.any_alarm());
+        let notice = Alarms {
+            store_max: true,
+            ..none
+        };
+        assert!(!notice.any_alarm(), "a notice, not an alarm");
+        for a in [
+            Alarms {
+                sensor: Some((0, SensorFault::OpenCircuit)),
+                ..none
+            },
+            Alarms {
+                no_circulation: true,
+                ..none
+            },
+            Alarms {
+                delta_t_too_high: true,
+                ..none
+            },
+            Alarms {
+                night_circulation: true,
+                ..none
+            },
+            Alarms {
+                flow_return_swapped: true,
+                ..none
+            },
+        ] {
+            assert!(a.any_alarm(), "{a:?}");
+        }
+    }
+
+    /// Acknowledging clears the latched alarms and the swapped check's
+    /// timer, and nothing else: a run in progress keeps being judged.
+    #[test]
+    fn acknowledge_clears_only_the_latched_part() {
+        let mut s = MonitorState::default().with_latched(Latched {
+            circulation_failures: 2,
+            no_circulation: true,
+            delta_t_too_high: true,
+            night_circulation: true,
+            flow_return_swapped: true,
+        });
+        s.swapped_since = Some(Seconds::new(5));
+        s.run_start = Some(Mark {
+            at: Seconds::new(1),
+            value: 60.0,
+        });
+        s.window_start = Seconds::new(7);
+        let a = s.acknowledge();
+        assert_eq!(a.latched(), Latched::default());
+        assert_eq!(a.swapped_since, None, "the swapped check starts over");
+        assert_eq!(a.run_start, s.run_start, "the current run is kept");
+        assert_eq!(a.window_start, Seconds::new(7));
+    }
+
+    /// The night window: `from` inclusive, `to` exclusive, wrapping or
+    /// not; `from == to` is an empty window.
+    #[test]
+    fn night_window_edges() {
+        let t = |h, m| TimeOfDay::from_hm(h, m).unwrap();
+        // Not wrapping: 08:00-17:00.
+        assert!(in_window(t(8, 0), t(8, 0), t(17, 0)));
+        assert!(in_window(t(16, 59), t(8, 0), t(17, 0)));
+        assert!(!in_window(t(17, 0), t(8, 0), t(17, 0)));
+        assert!(!in_window(t(7, 59), t(8, 0), t(17, 0)));
+        assert!(!in_window(t(23, 0), t(8, 0), t(17, 0)));
+        // Wrapping: 23:00-05:00.
+        assert!(in_window(t(23, 0), t(23, 0), t(5, 0)));
+        assert!(in_window(t(0, 0), t(23, 0), t(5, 0)));
+        assert!(in_window(t(4, 59), t(23, 0), t(5, 0)));
+        assert!(!in_window(t(5, 0), t(23, 0), t(5, 0)));
+        assert!(!in_window(t(22, 59), t(23, 0), t(5, 0)));
+        // Empty.
+        assert!(!in_window(t(9, 0), t(9, 0), t(9, 0)));
+    }
+
+    /// A check whose time is 0 is switched off: whatever happens, it never
+    /// fires. Two hours of a dead pump (collector 100 °C, store 40 °C,
+    /// flow colder than return, nothing moving), then a night with the
+    /// pump off and the collector jumping while the store drops.
+    #[test]
+    fn switched_off_checks_never_fire() {
+        let cfg = MonitorConfig {
+            circulation_window: Seconds::ZERO,
+            delta_t_high_for: Seconds::ZERO,
+            night_window: Seconds::ZERO,
+            swapped_after: Seconds::ZERO,
+            ..MonitorConfig::DEFAULT
+        };
+        let mut s = MonitorState::default();
+        for t in 0..7200 {
+            let mut i = base(t, true, 100.0, 40.0);
+            i.flow = Some(c(40.0));
+            i.ret = Some(c(45.0));
+            let (ns, a, inhibit) = step(&cfg, s, &i);
+            s = ns;
+            assert!(!a.any_alarm() && !inhibit, "second {t}: {a:?}");
+        }
+        for k in 0..600_u64 {
+            // Every other second 5 K up on the roof and 1 K down in the
+            // store: more than a night check needs, in one second.
+            let up = k % 2 == 1;
+            let (col, st) = if up { (15.0, 59.0) } else { (10.0, 60.0) };
+            let mut i = base(7200 + k, false, col, st);
+            i.time_of_day = TimeOfDay::from_hm(2, 0).unwrap();
+            let (ns, a, _) = step(&cfg, s, &i);
+            s = ns;
+            assert!(!a.night_circulation, "second {k}");
+        }
+    }
+
+    /// "Inhibit after 0 failures" means never: the alarm still comes,
+    /// the pump is not held off.
+    #[test]
+    fn inhibit_after_zero_means_never() {
+        let cfg = MonitorConfig {
+            circulation_failures_to_inhibit: 0,
+            ..MonitorConfig::DEFAULT
+        };
+        let mut s = MonitorState::default();
+        let mut alarm = false;
+        // Five dead starts of 15 minutes each.
+        for t in 0..5 * 1800_u64 {
+            let on = t % 1800 < 900;
+            let (ns, a, inhibit) = step(&cfg, s, &base(t, on, 60.0, 40.0));
+            s = ns;
+            alarm |= a.no_circulation;
+            assert!(!inhibit, "second {t}");
+        }
+        assert!(alarm, "the alarm itself still comes");
+        assert!(s.circulation_failures >= 3);
+    }
+
+    /// While running, a flow only 1 K over the return (below the 2 K) is
+    /// no circulation, however warm both pipes are.
+    #[test]
+    fn small_flow_over_return_is_no_circulation() {
+        let cfg = MonitorConfig::DEFAULT;
+        let mut s = MonitorState::default();
+        let mut alarm = false;
+        for t in 0..1800 {
+            // The start is judged fine (the flow warms by 3 K), then the
+            // pipes stay 1 K apart at 50/49 °C.
+            let mut i = base(t, true, 55.0, 45.0);
+            let f = if t < 60 { 46.0 } else { 50.0 };
+            i.flow = Some(c(f));
+            i.ret = Some(c(49.0));
+            let (ns, a, _) = step(&cfg, s, &i);
+            s = ns;
+            alarm |= a.no_circulation;
+        }
+        assert!(alarm);
+    }
+
+    /// ΔT too high: "more than 50 K" and "the store warms by less than
+    /// 1 K", both exclusive. Exactly 50 K never alarms; exactly 1 K of
+    /// store rise doesn't either.
+    #[test]
+    fn delta_t_too_high_edges() {
+        let cfg = MonitorConfig::DEFAULT;
+        let run = |dt: f32, rise: f32| {
+            let mut s = MonitorState::default();
+            let mut alarm = false;
+            for t in 0..1300_u64 {
+                let st = if t < 1200 { 40.0 } else { 40.0 + rise };
+                let mut i = base(t, true, st + dt, st);
+                i.delta_t = Some(Kelvin::from_const(dt));
+                let (ns, a, _) = step(&cfg, s, &i);
+                s = ns;
+                alarm |= a.delta_t_too_high;
+            }
+            alarm
+        };
+        assert!(!run(50.0, 0.0), "exactly 50 K is not more than 50 K");
+        assert!(run(50.5, 0.0));
+        assert!(!run(60.0, 1.0), "exactly 1 K of rise is enough");
+        assert!(run(60.0, 0.5));
+    }
+
+    /// Night circulation needs both: the collector up by 3 K *and* the
+    /// store down by 0.5 K (each inclusive). One of them alone is the
+    /// weather or a hot-water draw.
+    #[test]
+    fn night_circulation_needs_both() {
+        let cfg = MonitorConfig::DEFAULT;
+        let run = |rise: f32, drop: f32| {
+            let mut s = MonitorState::default();
+            let mut alarm = false;
+            for k in 0..900_u64 {
+                let f = k as f32 / 600.0;
+                let f = if f > 1.0 { 1.0 } else { f };
+                let mut i = base(k, false, 10.0 + rise * f, 50.0 - drop * f);
+                i.time_of_day = TimeOfDay::from_hm(2, 0).unwrap();
+                let (ns, a, _) = step(&cfg, s, &i);
+                s = ns;
+                alarm |= a.night_circulation;
+            }
+            alarm
+        };
+        assert!(run(3.0, 0.5), "both, exactly at the limits");
+        assert!(!run(3.0, 0.0), "the collector alone");
+        assert!(!run(0.0, 0.5), "the store alone");
+        assert!(!run(2.5, 0.5), "the collector short of 3 K");
+        assert!(!run(3.0, 0.25), "the store short of 0.5 K");
     }
 }
