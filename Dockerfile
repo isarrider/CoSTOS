@@ -56,6 +56,9 @@ RUN pip3 install --break-system-packages --no-cache-dir ziglang cargo-zigbuild \
 RUN rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
 WORKDIR /src
 COPY . .
+# The commit this image is built from, shown on Settings → Diagnostics
+# (CI passes github.sha; empty in a local build: "local build").
+ARG COSTOS_COMMIT=""
 RUN case "$TARGETARCH" in \
       amd64) T=x86_64-unknown-linux-musl ;; \
       arm64) T=aarch64-unknown-linux-musl ;; \
