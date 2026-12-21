@@ -172,6 +172,13 @@ pub struct CycleState {
     /// inhibit, so the web page, the metrics and the counters show what
     /// really reaches the pump. Not saved: a restart tests the board again.
     output_off: bool,
+    /// Manual mode (`costosd` `manual.rs`, ARCHITECTURE 7.1): the duty a
+    /// user set, which replaces the control chain's request. It goes
+    /// through the safety supervisor like any request, so the emergency
+    /// limits, a sensor fault and the minimum off time still stop the
+    /// pump; the inhibit and the hardware trip still hold it at 0 %.
+    /// Not saved: a restart is automatic again.
+    manual: Option<Duty>,
 }
 
 impl CycleState {
@@ -186,6 +193,7 @@ impl CycleState {
             heat: HeatState::from_counters(counters),
             inhibit: false,
             output_off: false,
+            manual: None,
         }
     }
 
@@ -256,6 +264,13 @@ impl CycleState {
         }
     }
 
+    /// Manual mode: `Some(duty)` replaces the control's request (see the
+    /// field), `None` is automatic. Set by the daemon before each step.
+    #[must_use]
+    pub const fn with_manual(self, manual: Option<Duty>) -> Self {
+        Self { manual, ..self }
+    }
+
     /// The user acknowledged the alarms: clears the latched ones and the
     /// inhibit.
     #[must_use]
@@ -279,6 +294,10 @@ impl Default for CycleState {
 pub struct CycleOutput {
     /// The duty to apply to the pump.
     pub duty: Duty,
+    /// What was asked of the supervisor: the control's request, the
+    /// manual duty, or 0 % while inhibited or tripped. `duty` is never
+    /// higher.
+    pub requested: Duty,
     /// The corrected, range-checked readings the decision used.
     pub readings: Readings,
     /// The control chain's result (request, ΔT, statuses).
@@ -340,8 +359,14 @@ pub fn step(
     };
     let (solar_state, solar_out) = solar::step(&config.solar, state.solar, &inputs);
 
+    // The request to the supervisor: off while inhibited or tripped
+    // (whatever manual mode says), else the manual duty, else the
+    // control's. The control chain keeps running in manual mode, so its
+    // statuses stay current and automatic takes over seamlessly.
     let requested = if state.inhibit || state.output_off {
         Duty::OFF
+    } else if let Some(m) = state.manual {
+        m
     } else {
         solar_out.requested
     };
@@ -397,9 +422,11 @@ pub fn step(
             heat,
             inhibit,
             output_off: state.output_off,
+            manual: state.manual,
         },
         CycleOutput {
             duty,
+            requested,
             readings: r,
             solar: solar_out,
             interventions,
@@ -513,6 +540,98 @@ mod tests {
     /// pump stays off and the alarm is shown, until acknowledged.
     /// The hardware holds the output off: 0 % whatever the sun, no
     /// start counted, nothing latched or saved; lifted, the pump runs.
+    /// Runs `secs` seconds from `t0` with `manual`, returning the state
+    /// and the duties.
+    fn run_manual(
+        mut s: CycleState,
+        t0: u64,
+        secs: u64,
+        manual: Option<Duty>,
+        col: f32,
+    ) -> (CycleState, Vec<Duty>) {
+        let cfg = config();
+        let mut duties = Vec::new();
+        for t in t0..t0 + secs {
+            let (ns, o) = step(
+                &cfg,
+                s.with_manual(manual),
+                Seconds::new(t),
+                TimeOfDay::MIDNIGHT,
+                &readings(col),
+            );
+            assert!(
+                o.duty.percent() <= o.requested.percent(),
+                "never above the request"
+            );
+            s = ns;
+            duties.push(o.duty);
+        }
+        (s, duties)
+    }
+
+    /// Manual ON with a cold collector (the control wants nothing): the
+    /// pump runs at the manual duty once the supervisor's start-up
+    /// latch and minimum off time allow; back to automatic, it stops.
+    #[test]
+    fn manual_runs_the_pump_the_control_would_not() {
+        let s = CycleState::start(Counters::default());
+        let (s, auto) = run_manual(s, 0, 120, None, 30.0);
+        assert!(
+            auto.iter().all(|d| d.is_off()),
+            "cold collector: automatic is off"
+        );
+        let forty = Duty::new(40).unwrap();
+        let (s, man) = run_manual(s, 120, 600, Some(forty), 30.0);
+        assert_eq!(man.last(), Some(&forty));
+        assert!(man.iter().all(|d| d.is_off() || *d == forty));
+        let (_, back) = run_manual(s, 720, 30, None, 30.0);
+        assert!(back.last().unwrap().is_off(), "automatic again: off");
+    }
+
+    /// Manual OFF in full sun: off; the request reported is 0 %.
+    #[test]
+    fn manual_off_holds_the_pump_off() {
+        let s = CycleState::start(Counters::default());
+        let (_, d) = run_manual(s, 0, 600, Some(Duty::OFF), 70.0);
+        assert!(d.iter().all(|d| d.is_off()));
+    }
+
+    /// The supervisor still applies: manual ON with the collector above
+    /// the emergency limit stays off.
+    #[test]
+    fn manual_cannot_pass_the_collector_emergency() {
+        let s = CycleState::start(Counters::default());
+        let (_, d) = run_manual(s, 0, 600, Some(Duty::FULL), 140.0);
+        assert!(d.iter().all(|d| d.is_off()), "steam risk: off");
+    }
+
+    /// The trip and the inhibit win over manual mode.
+    #[test]
+    fn manual_cannot_pass_the_trip() {
+        let cfg = config();
+        let mut s = CycleState::start(Counters::default());
+        for t in 0..600 {
+            let (ns, o) = step(
+                &cfg,
+                s.with_manual(Some(Duty::FULL)).with_output_off(true),
+                Seconds::new(t),
+                TimeOfDay::MIDNIGHT,
+                &readings(30.0),
+            );
+            s = ns;
+            assert!(o.duty.is_off() && o.requested.is_off(), "second {t}");
+        }
+    }
+
+    /// Manual mode isn't saved with the latched state: a restart (the
+    /// daemon builds a fresh state) is automatic.
+    #[test]
+    fn manual_is_not_saved() {
+        let s = CycleState::start(Counters::default()).with_manual(Some(Duty::FULL));
+        let fresh = CycleState::start(s.counters()).with_latched(s.latched());
+        assert_eq!(fresh.manual, None);
+    }
+
     #[test]
     fn output_off_holds_the_pump_at_zero() {
         let cfg = config();
