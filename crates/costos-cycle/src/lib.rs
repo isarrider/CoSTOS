@@ -408,7 +408,14 @@ pub fn step(
         flow: r.flow,
         ret: r.ret,
         delta_t: solar_out.delta_t.delta_t,
-        store_max_reached: !solar_out.store_max.allows_loading(),
+        // Only a real "reached": a store sensor without a value also
+        // blocks loading, but that is the sensor alarm's to report, not
+        // a full store (found running the container with vbus2influx
+        // gone: the event said "store maximum reached").
+        store_max_reached: matches!(
+            solar_out.store_max,
+            costos_core::store_max::StoreMaxStatus::Reached
+        ),
         sensors,
     };
     let (monitor, alarms, inhibit) = monitor::step(&config.monitor, state.monitor, &mon_in);
@@ -468,6 +475,27 @@ mod tests {
             store_top: Some(c(45.0)),
             flow: Some(c(38.0)),
             ret: Some(c(38.0)),
+        }
+    }
+
+    /// A store sensor without a value blocks loading (pump off) and
+    /// raises the sensor alarm, but not the "store maximum reached"
+    /// notice: the store isn't known to be full.
+    #[test]
+    fn a_store_sensor_fault_is_not_a_full_store() {
+        let cfg = config();
+        let mut r = readings(70.0);
+        r.store_bottom = Err(costos_core::SensorFault::OpenCircuit);
+        let mut s = CycleState::start(Counters::default());
+        for t in 0..120 {
+            let (ns, o) = step(&cfg, s, Seconds::new(t), TimeOfDay::MIDNIGHT, &r);
+            s = ns;
+            assert!(o.duty.is_off(), "second {t}");
+            assert!(!o.alarms.store_max, "second {t}: no store-maximum notice");
+            assert!(
+                o.alarms.sensor.is_some(),
+                "second {t}: the sensor alarm instead"
+            );
         }
     }
 

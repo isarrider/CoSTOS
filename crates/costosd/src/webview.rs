@@ -272,7 +272,12 @@ pub fn snapshot(out: &CycleOutput, ctx: Context<'_>) -> Snapshot {
             delta_t_status: format!("{:?}", out.solar.delta_t.status),
             speed_status: format!("{:?}", out.solar.speed),
             anti_seize: format!("{:?}", out.solar.anti_seize),
-            store_max_reached: !out.solar.store_max.allows_loading(),
+            // Only a real "reached" (a store sensor fault has its own
+            // alarm; see costos-cycle).
+            store_max_reached: matches!(
+                out.solar.store_max,
+                costos_core::store_max::StoreMaxStatus::Reached
+            ),
             store_max_c: ctx.store_max.get(),
             store_kwh: ctx.store_kwh.map(|k| (k * 100.0).round() / 100.0),
             upper_coil_dt: ctx.upper_coil_dt.map(|k| (k * 10.0).round() / 10.0),
