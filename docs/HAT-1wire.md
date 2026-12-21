@@ -1,7 +1,8 @@
 # CoSTOS HAT: 1-Wire edition
 
 Status: **rev B, ready to order** (Gemini's KiCad project, upload of
-13 Dec 2026, `CoSTOS_HAT_RevB` on branch `CoSTOS_Hats_2026_12_13`; checked in
+21 Dec 2026, `CoSTOS_HAT_RevB` on branch `CoSTOS_Hats_2026_12_21`, the
+13 Dec board with silkscreen additions only; checked in
 [HAT-development 4.2](HAT-development.md#42-review-of-geminis-discrete-front-end-branch-costos_hats-d28-d29)).
 Not built or tested yet: the [bring-up guide](bring-up.md) tests every
 block before the pump is connected. This page describes the 1-Wire
@@ -598,15 +599,22 @@ without the docs open. Silkscreen is free on both sides at JLCPCB, so this
 costs nothing. Rules: text at least 1 mm high with a 0.15 mm line (most of
 it 1.2–1.4 mm), nothing printed over pads or under terminal bodies.
 
-**What rev B prints** (upload of 13 Dec 2026, rendered from the board
-file's silkscreen layers; HAT-development 4.2):
+**What rev B prints** (upload of 21 Dec 2026, rendered from the board
+file's silkscreen layers with KiCad 7; HAT-development 4.2):
 
 | Where | What is printed | Read when | Readability |
 |---|---|---|---|
 | Top, at each terminal | Pin names at every pin (PT1+ PT1−, 5V DQ GND twice, PWM GND FB, +5V REL) and the block names PT1, 1W-A, 1W-B | while wiring, HAT on the Pi | 🟢 the most useful text |
-| Top, at the LEDs | PWR, WD, FAULT, V_DRV, PUMP, 1W-A, 1W-B next to each LED (4.8) | any time, HAT on the Pi | 🟢 |
-| Top, everywhere | The reference of every part (D2, R31, TP1–TP5, JP1, …), small | bring-up, fault finding, with section 12 | 🟡 small |
+| Top, at the LEDs | PWR, WD, FAULT, V_DRV, PUMP, 1W-A, 1W-B and REL (D7, not fitted on this order) next to each LED (4.8) | any time, HAT on the Pi | 🟢 |
+| Top, by the header | "CoSTOS 1-Wire HAT rev B 2026-12", so the revision shows with the HAT on the Pi (21 Dec) | any time | 🟢 |
+| Top, everywhere | The reference of every part (D2, R31, TP1–TP5, JP1, …), small. On this dense board many sit nearer a neighbour than their own part (about 70 of 186; HAT-development 4.2, 21 Dec): with a reference, find the part by its pads, not by the nearest text | bring-up, fault finding, with section 12 | 🟡 small, partly ambiguous |
 | Bottom | Board name and URL, the J6 and J2 pinouts with levels, every GPIO with its use, TP1–TP5 with their expected values, what each LED means (1.0 mm text) | before mounting, or with the HAT off | 🟡 hidden once on the Pi |
+| Bottom, lower left | `JLCJLCJLCJLC`: where JLCPCB prints its order number (choose "Order Number (Specify Position)" when ordering), so it can't land in the text above (21 Dec) | — | 🟢 |
+
+The real silkscreen (rendered from the board file; printed white on the
+green mask, here black on white):
+[top](img/hat-revb-silk-top.png) ·
+[bottom, seen from below](img/hat-revb-silk-bottom.png).
 
 The plan these docs made before rev B (D21) printed more:
 

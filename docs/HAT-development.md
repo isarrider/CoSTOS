@@ -660,11 +660,55 @@ The first HAT check attempt failed before KiCad was installed: the
 runner's extra Microsoft apt source answered 403. Both KiCad workflows
 now drop that source before `apt-get update`.
 
+**Order:** superseded by the upload of 21 Dec (below), which only adds
+silkscreen and footprint attributes.
+
+**Check of the upload of 21 Dec 2026 — silkscreen after Gemini's
+pre-order review** (branch `CoSTOS_Hats_2026_12_21`, based on main of
+15 Dec). Gemini reviewed the 13 Dec boards before the order (20 Dec);
+its points and what became of them:
+
+| Gemini's point | Verdict | Asked for |
+|---|---|---|
+| D7 (REL1 LED) has no name on the top | true; D7 isn't fitted on this order, the name helps if REL1 is fitted later | "REL" next to D7, both boards |
+| JLCPCB prints its order number anywhere, possibly into the back text | true: no `JLCJLCJLCJLC` marker | the marker on the back, both boards |
+| Board name and revision only on the back | true: hidden once on the Pi | a top tag, both boards |
+| All-Pt1000: PUMP label 3.68 mm from D12 | true; with it the known clipped FAULT label (13 Dec) | both moved |
+| Fiducials and holes not excluded from BOM/CPL in the file | true; `fab.py` already leaves them out by name | the KiCad attributes set anyway |
+| "Order from the provided BOM/CPL CSVs" | **no**: they still list REL1's parts; the order files come from `fab.py` (below) | — |
+| ENIG for crisper 0.8 mm text; check the 3D preview | ordering choices (D32; rotations below) | — |
+
+Checked in the upload (timestamps ignored, every other line compared;
+KiCad 7 for the renders):
+
+| Point | Found | Rating |
+|---|---|---|
+| Copper, pads, footprint positions, nets, values, BOM, netlist, schematics | unchanged on both boards; the schematics, netlists and READMEs differ only in the date; tracks 4077 / 5188, vias the same | 🟢 |
+| Added, 1-Wire board | "REL" 2.25 mm right of D7 (90°, 0.8 mm); "CoSTOS 1-Wire HAT rev B 2026-12" on the top by J1; `JLCJLCJLCJLC` on the back, lower left, 1.0 mm, mirrored, about 10 mm below the reference block | 🟢 |
+| Added and moved, All-Pt1000 board | "REL" and "CoSTOS All-Pt1000 HAT 2026-12" on the top, the marker on the back; FAULT (now 90°) and PUMP moved; D12's polarity dot replaced by a bar, **on the cathode side** (pad 1, GND) | 🟢 |
+| Attributes | FID1–3 and H1–4 `exclude_from_bom exclude_from_pos_files`, nothing else | 🟢 |
+| Reference texts moved to make room | 6 on the 1-Wire board (D7, D17, R305, R312, R324, R325), 9 on the All-Pt1000 board, some far (TP1 17 mm, R105GB 28 mm from their parts) | 🟡 see below |
+| HAT check (KiCad 7 DRC, BOM, order files) | **both boards green**: DRC clean apart from the missing footprint libraries, so the All-Pt1000 FAULT label no longer touches a pad; the 1-Wire board 163 placements, REL1 left off as before (run of 21 Dec) | 🟢 |
+| Gemini's DRC report | not renewed (no KiCad in its environment, said so); the HAT check is what counts | 🟡 |
+
+**Reference texts and their parts.** A script measured, for every part
+reference on the top, whether it sits nearer to its own pads than to
+any other part's. On the 1-Wire board 69 of 186 already didn't on
+13 Dec (a dense board, small text), 71 now: D17 and R312 became
+ambiguous (R312's text is now nearest R324), R325 improved. On the
+All-Pt1000 board it is 145 of 210, and its new "REL" is nearer D18 than
+D7. Cosmetic: nothing electrical, and the board isn't wrong, only
+harder to read; at the bench, find a part by its pads (the KiCad file or
+an interactive BOM), not by the nearest text. To fix at the next change
+of either board: references next to their own parts.
+
 **Order:** 2 × the onewire edition from `CoSTOS_HAT_RevB` on branch
-`CoSTOS_Hats_2026_12_13` (D31): the order files from `python3
-tools/fab/fab.py` on the branch (the HAT check run's `hat-fab`
-download is not kept when the job fails on the other board); lead-free
-HASL or ENIG and lead-free assembly (D32).
+`CoSTOS_Hats_2026_12_21` (D31): the order files from `python3
+tools/fab/fab.py` on the branch (not Gemini's CSVs, which still contain
+REL1); lead-free HASL or ENIG and lead-free assembly (D32); **"Order
+Number: Specify Position"** (the marker on the back), and check the
+assembly preview (LED colours, the red D36, J1 pin 1, the terminal
+directions, any turned part for `ROTATION_FIX`).
 
 **REL1 left off this order** (11 Dec 2026, owner): the reference
 installation doesn't use REL1, so `fab.py` drops its driver from the
