@@ -15,8 +15,15 @@
 //! |---|---|---|---|
 //! | Unreachable | every request has failed for [`UNREACHABLE_EVENT`] (1 h): short outages (a VictoriaMetrics update, a router restart) make no event | warning | after it was reachable again |
 //! | Reachable again | the first request that succeeds after that event: "Solved:", with how long it lasted and how many samples are now being sent | info (an all-clear) | — |
-//! | Buffer filling | the buffer holds [`FULL_WARN`] (80 %) of its limit | warning | after it fell below [`FULL_RESET`] (50 %) |
-//! | Samples dropped | the dropped count grew: the buffer is full and the oldest samples go | alarm (data lost for good) | after it fell below [`FULL_RESET`] |
+//! | Buffer filling | the buffer holds [`FULL_WARN`] (80 %) of its limit | warning | after VictoriaMetrics was reachable again and the buffer fell below [`FULL_RESET`] (50 %) |
+//! | Samples dropped | the dropped count grew: the buffer is full and the oldest samples go | alarm (data lost for good) | likewise |
+//!
+//! **Once per outage, not per dip.** The buffer's size also falls while
+//! VictoriaMetrics is still away: each time waiting samples are
+//! compressed into a block (an hour's text shrinks about 100×). Re-arming
+//! on the size alone repeated both events again and again in one outage
+//! (the soak test of 21 Dec 2026, simulator at full speed); so they
+//! re-arm only when the push works again.
 //!
 //! Pure: [`Watch::update`] gets the push's [`Health`] each second and
 //! returns what to log; the daemon writes it into the event log
@@ -35,7 +42,8 @@ pub const UNREACHABLE_EVENT: Duration = Duration::from_secs(3600);
 /// The buffer's share of its limit that makes the "filling" warning.
 pub const FULL_WARN: f64 = 0.8;
 
-/// Below this share the "filling" and "dropped" events may come again.
+/// Below this share, with VictoriaMetrics reachable again, the "filling"
+/// and "dropped" events may come again.
 pub const FULL_RESET: f64 = 0.5;
 
 /// What has been reported, so each event comes once per episode.
@@ -135,7 +143,7 @@ impl Watch {
         }
         self.dropped_seen = Some(h.dropped);
 
-        if share < FULL_RESET {
+        if share < FULL_RESET && h.failing_for.is_none() {
             self.filling = false;
             self.dropping = false;
         }
@@ -212,7 +220,8 @@ mod tests {
     }
 
     /// 80 % full warns once; dropping is an alarm once; both may come
-    /// again after the buffer fell below half.
+    /// again only after VictoriaMetrics was back and the buffer below
+    /// half, not when compression shrinks it during the outage.
     #[test]
     fn filling_and_dropping() {
         let mut w = Watch::default();
@@ -233,8 +242,17 @@ mod tests {
         assert_eq!(e[0].0, Level::Alarm);
         assert!(e[0].1.contains("lost for good (9 so far)"), "{}", e[0].1);
         assert!(w.update(&health(None, 512, 50)).is_empty(), "once");
-        // Sent away: below half, then filling again warns again.
-        assert!(w.update(&health(None, 200, 50)).is_empty());
-        assert_eq!(w.update(&health(None, 420, 50)).len(), 1);
+        // Still unreachable, compressed down below half and up again:
+        // the same outage, no new events.
+        // (The first look at two hours of failing is the "unreachable"
+        // warning, nothing else.)
+        let e = w.update(&health(Some(120), 100, 50));
+        assert_eq!(e.len(), 1);
+        assert!(e[0].1.starts_with("VictoriaMetrics unreachable"), "{e:?}");
+        assert!(w.update(&health(Some(121), 420, 60)).is_empty());
+        // Reachable again and sent away: below half, then a new outage
+        // that fills it warns again.
+        let _ = w.update(&health(None, 200, 60));
+        assert_eq!(w.update(&health(None, 420, 60)).len(), 1);
     }
 }
