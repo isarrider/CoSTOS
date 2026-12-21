@@ -67,6 +67,7 @@ mod hat;
 mod host;
 mod install;
 mod mailer;
+mod manual;
 mod metrics;
 mod metricswatch;
 mod mqtt;
@@ -764,6 +765,8 @@ fn run(o: &Options) -> Result<Ended, String> {
     });
     // Settings → Diagnostics: collected every diag::EVERY in the loop.
     let mut diag_last: Option<std::time::Instant> = None;
+    // Manual mode (manual.rs): automatic at every start.
+    let mut manual = manual::Manual::default();
     // Its time stamp in local time (real time also in the simulator).
     let diag_zone = jiff::tz::TimeZone::try_system().unwrap_or(jiff::tz::TimeZone::UTC);
     // An unclean stop (power cut, crash, kill -9, the stall guard): the
@@ -914,6 +917,32 @@ fn run(o: &Options) -> Result<Ended, String> {
                 eprintln!("alarms: {who} acknowledged, but nothing was latched");
             }
         }
+        // Manual mode (manual.rs, Settings → Manual mode): a request from
+        // the web page, taken before the step so this very second has it;
+        // then the end of its time. Only where CoSTOS drives the pump
+        // (not next to the BX: --shadow).
+        {
+            let mono = std::time::Instant::now();
+            let until = |d: Duration| {
+                let t = jiff::SignedDuration::try_from(d)
+                    .ok()
+                    .and_then(|d| jiff::Timestamp::now().checked_add(d).ok())
+                    .unwrap_or_else(jiff::Timestamp::now);
+                diag_zone.to_datetime(t).strftime("%H:%M").to_string()
+            };
+            let taken = costos_web::doc::take_manual(&o.state_dir)
+                .and_then(|r| manual.take(r, mono, o.vbus.is_none(), until));
+            for (level, text) in taken.into_iter().chain(manual.tick(mono)) {
+                log_notice!("manual: {text}");
+                event(
+                    web.as_ref(),
+                    ts,
+                    costos_web::events::Kind::Pump,
+                    level,
+                    text,
+                );
+            }
+        }
         // Counters from a restored backup (Settings → Backup): this
         // mode's go into the running state and are saved at once; the
         // other mode's file is written as it is.
@@ -968,7 +997,9 @@ fn run(o: &Options) -> Result<Ended, String> {
         let config = &active.config;
         // A tripped HAT (hat.rs) holds the output off: the control asks
         // for 0 % too, so page, metrics and counters match the pump.
-        let state_in = state.with_output_off(backend.output_off());
+        let state_in = state
+            .with_output_off(backend.output_off())
+            .with_manual(manual.duty());
         let (next, out) = costos_cycle::step(config, state_in, tick.now, tick.time_of_day, &raw);
         state = next;
         backend.apply(out.duty);
@@ -1060,6 +1091,7 @@ fn run(o: &Options) -> Result<Ended, String> {
                         latched: state.latched().any(),
                         clock_waiting: clock_gate.holding(),
                         store: &active.settings.store,
+                        manual: manual.view(std::time::Instant::now()),
                     },
                 ),
                 i64::try_from(ts).unwrap_or(i64::MAX),
@@ -1181,6 +1213,8 @@ fn run(o: &Options) -> Result<Ended, String> {
                     // Speed control internals, for tuning.
                     d.push(("speed_level_percent", f64::from(state.speed_level())));
                     d.extend(draws.series());
+                    // Manual mode: active 0/1 and its duty (-1 automatic).
+                    d.extend(manual.series());
                     // Health: of the daemon, the source and the push.
                     d.push(("uptime_seconds", started.elapsed().as_secs_f64()));
                     d.push(("cycle_ms", cycle_start.elapsed().as_secs_f64() * 1000.0));

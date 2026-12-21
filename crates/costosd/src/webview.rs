@@ -49,6 +49,8 @@ pub struct Context<'a> {
     pub clock_waiting: bool,
     /// The store's volume and shape, from the settings in use (W6).
     pub store: &'a costos_config::Store,
+    /// Manual mode, while active (`manual.rs`).
+    pub manual: Option<costos_web::snapshot::Manual>,
 }
 
 /// A duration in words a person reads at a glance: "45 s", "7 min",
@@ -260,7 +262,9 @@ pub fn snapshot(out: &CycleOutput, ctx: Context<'_>) -> Snapshot {
         },
         pump: Pump {
             percent: out.duty.percent(),
-            requested_percent: out.solar.requested.percent(),
+            // What the supervisor was asked for: the control's request,
+            // manual mode's duty, or 0 % while inhibited or tripped.
+            requested_percent: out.requested.percent(),
             heat_w: out.heat_power_w.map(f32::round),
         },
         control: Control {
@@ -285,6 +289,7 @@ pub fn snapshot(out: &CycleOutput, ctx: Context<'_>) -> Snapshot {
         latched: ctx.latched,
         clock_waiting: ctx.clock_waiting,
         store: ctx.store.clone(),
+        manual: ctx.manual,
     }
 }
 
@@ -330,6 +335,7 @@ mod tests {
                 latched: false,
                 clock_waiting: false,
                 store: &costos_config::Store::default(),
+                manual: None,
             },
         );
         assert_eq!(s.sensors[0].celsius, Some(60.0));
