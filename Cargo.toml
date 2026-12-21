@@ -7,7 +7,10 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/isarrider/CoSTOS"
-rust-version = "1.85"
+# 1.87: ctutils 0.4.4 (under argon2, the password hashing) needs it, and
+# its fix of RUSTSEC-2026-0385 (non-constant-time comparisons) is wanted.
+# CI and the Docker image build with the current stable Rust.
+rust-version = "1.87"
 
 [workspace.dependencies]
 costos-core = { path = "crates/costos-core" }
