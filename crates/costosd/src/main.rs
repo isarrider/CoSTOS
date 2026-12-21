@@ -68,6 +68,7 @@ mod install;
 mod mailer;
 mod metrics;
 mod metricswatch;
+mod mqtt;
 mod notify;
 mod persist;
 mod settings;
@@ -750,6 +751,16 @@ fn run(o: &Options) -> Result<Ended, String> {
             zone(),
         )
     });
+    // MQTT (mqtt.rs, ARCHITECTURE 6.4): a thread of its own that reads the
+    // newest snapshot once a second; it connects to nothing until the
+    // settings' mqtt.enabled is ticked (off by default).
+    let mqtt = web.as_ref().map(|w| {
+        mqtt::Mqtt::start(
+            active.settings.mqtt.clone(),
+            w.latest(),
+            o.state_dir.clone(),
+        )
+    });
     // An unclean stop (power cut, crash, kill -9, the stall guard): the
     // marker of the last run is still there. Created now, removed at the
     // end of a clean stop.
@@ -868,6 +879,11 @@ fn run(o: &Options) -> Result<Ended, String> {
                 && new.settings.mail != active.settings.mail
             {
                 m.configure(new.settings.mail.clone());
+            }
+            if let Some(m) = &mqtt
+                && new.settings.mqtt != active.settings.mqtt
+            {
+                m.configure(new.settings.mqtt.clone());
             }
             active = new;
         }
@@ -1311,6 +1327,10 @@ fn run(o: &Options) -> Result<Ended, String> {
         backend.status()
     );
     if let Some(m) = mailer {
+        m.stop();
+    }
+    // "offline" to the broker, then disconnect (about a second at most).
+    if let Some(m) = mqtt {
         m.stop();
     }
     // A clean stop: the next start won't report an unclean one.
