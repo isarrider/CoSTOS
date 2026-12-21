@@ -2527,6 +2527,66 @@ with the current time.
 **Still to do on the Pi**: the published arm64 image itself (musl), with
 the HAT (bring-up 6), and DNS names for VictoriaMetrics and the broker.
 
+### 8.8 Mutation testing (`cargo-mutants`)
+
+**Why.** Coverage says a line ran, not that a test would notice it being
+wrong. `cargo-mutants` changes the code one small step at a time (`>`
+to `>=`, `||` to `&&`, a function body to `Default::default()`, a field
+left out) and runs the tests: a change that no test notices ("missed") is
+either a gap in the tests or a change that can't make a difference
+("equivalent"). Run on the three crates the pump's safety rests on.
+
+**How** (21 Dec 2026, cargo-mutants 27.1). From the repository:
+
+```sh
+cargo install cargo-mutants
+cargo mutants -p costos-safety
+cargo mutants -p costos-core  --test-package costos-core,costos-cycle,costos-sim,costos-replay
+cargo mutants -p costos-cycle --test-package costos-cycle,costos-sim,costos-replay
+```
+
+The test packages include the simulation and replay tests, which also
+exercise `costos-core`. About 1 s per mutant; the three crates take
+about 10 min on two cores.
+
+| Crate | Mutants | Caught | Not compilable | Missed at first | Missed now |
+|---|---|---|---|---|---|
+| costos-safety | 36 | 33 | 0 | 3 | 3 equivalent |
+| costos-core | 421 | 389 | 27 | 58 (60 with its own tests only) | 5 equivalent |
+| costos-cycle | 34 | 26 | 8 | 11 | 0 |
+
+**What the gaps were**, now closed with tests written from the
+specification (each says which rule it pins):
+
+| Where | Gap | Rating before |
+|---|---|---|
+| `monitor`: "inhibit after 0 failures" | `> 0` changed to `>= 0` would hold the pump off for good, unnoticed | 🔴 |
+| `monitor`: every check switched off (time 0) | none of the four "off" settings was tested | 🔴 |
+| `monitor`: `with_latched`, `acknowledge` | the ΔT-too-high alarm could be lost at a restart or survive an acknowledgement; the round trip test had it `false` | 🔴 |
+| `monitor`: night circulation | it needs the collector rising **and** the store falling; `&&` to `||` went unnoticed, and the 3 K / 0.5 K limits weren't tested exactly | 🟡 |
+| `monitor`: running circulation, ΔT too high | flow over return `-` to `+`; "more than 50 K" and "less than 1 K of rise" at their exact values | 🟡 |
+| `monitor`: the night window | only the wrapping case, not its edges or a window within one day | 🟡 |
+| `cycle`: `restart`, `acknowledge`, `with_counters` | a restart could keep the old control and supervisor state; acknowledging or a backup restore could wipe what they must keep | 🔴 |
+| `speed`: PI integral | `ki × error × dt`: every test stepped 1 s, so `/ dt` went unnoticed; a late cycle would have got the integral wrong | 🟡 |
+| `speed`, `delta_t`, `anti_seize`, `sensor`, `heat`, `cycle`: limits | fixed speed (min = max), one bad gain, a band of 0, the step band edges, the minimum run time and collector minimum at their exact values, a window ending at midnight, the weekly purge, the plausible range (documented inclusive, never tested), the ±20 K offsets, the heat counter's remainder, "above 80 °C" | 🟡 |
+
+One test written for this was wrong at first, not the code: the minimum
+run time test expected the stop one second after ΔT fell, but ΔT is
+smoothed over a few seconds (as designed); it now feeds the low ΔT from
+the start.
+
+**The equivalent ones** (reviewed; no test can catch them, as the
+result is the same either way):
+
+| Where | Mutant | Why it changes nothing |
+|---|---|---|
+| `costos-safety` `supervise_solar_pump`, hottest store sensor | `t > b` → `t >= b` | equal: both branches give the same value |
+| `costos-safety` `supervise_solar_pump`, "never more than asked" | `allowed > requested` → `>=` or `==` | `allowed` is 0 % or `requested`, never more: the guard is redundant on purpose (it protects a future rule) |
+| `costos-core` `heat::FlowSource::flow` | `d < 10.0` → `<=` | 10 % reads the same table row either way |
+| `costos-core` `speed::to_duty` | `is_nan() \|\| <= 0.0` → `&&` | NaN and negatives cast to 0 % anyway |
+| `costos-core` `speed::limit` | `>` → `>=`, `<` → `<=` | at the limit both give the limit |
+| `costos-core` `speed::step` | `dt > MAX_DT` → `>=` | equal: both give `MAX_DT` |
+
 ## 9. Migration from the DeltaSol BX Plus
 
 | Phase | What runs | Exit criteria |

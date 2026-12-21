@@ -61,6 +61,10 @@ only reading them makes them obvious.
   upload, another program's answer, what the kernel writes) gets a fuzz
   target with `costos-fuzz` ([ARCHITECTURE 8.5](docs/ARCHITECTURE.md#85-fuzzing-costos-fuzz)):
   it must give a value or an error, never panic or hang.
+- A change to `costos-safety`, `costos-core` or `costos-cycle` gets a
+  mutation-testing run of that crate before it is pushed
+  ([ARCHITECTURE 8.8](docs/ARCHITECTURE.md#88-mutation-testing-cargo-mutants)):
+  no new "missed" beyond the equivalent ones listed there.
 - Each test has a doc comment saying what situation it stands for.
 
 ## Commits and history
