@@ -55,6 +55,11 @@ Built (✅) and planned (🔲):
   watchdogs, plausibility checks on every sensor, and a safety layer that
   can only switch things off, never on. See
   [Safety](docs/ARCHITECTURE.md#4-safety).
+- ✅ **Settings → Diagnostics**: version and commit, uptime, the
+  watchdog's self-test, heartbeat and trip, the 1-Wire fault counts per
+  sensor, the clock, the metrics buffer, MQTT, the Pi's temperature and
+  power, each rated 🟢🟡🔴; also as text to paste into an issue. See
+  [Web interface](docs/ARCHITECTURE.md#71-pages).
 - ✅ **MQTT with Home Assistant discovery**, optional and off until
   switched on in the settings: every value appears in Home Assistant as
   one "CoSTOS" device, read only. See

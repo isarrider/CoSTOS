@@ -311,7 +311,8 @@ path on a simulated HAT (S1 at 1100 Ω, fixed 1-Wire values).
 
 ### 4.1 Metrics from the HAT
 
-All `costos_` + the name, every second:
+All `costos_` + the name, every second (the same values, in words and
+rated, are on Settings → Diagnostics, ARCHITECTURE 7.1):
 
 | Series | Meaning | Alarm when |
 |---|---|---|
@@ -559,7 +560,7 @@ but the backlog after an outage would not.
 | 1 | At night (collector steady): note the BX's S1 | vbus2influx / Grafana |
 | 2 | Changeover switch to **CoSTOS** (pump PWM and the S1 cable move to the HAT) | |
 | 3 | CoSTOS without `--shadow` | `docker stop costos && docker rm costos`, then the command above without `--shadow http://…` |
-| 4 | Check | `docker logs costos`: watchdog self-test ok, "first readings"; no red banner; the pump starts on the next sunny morning; `costos_pwm_readback_ok` 1; the next morning "nightly test ok" (6.4) |
+| 4 | Check | `docker logs costos`: watchdog self-test ok, "first readings"; no red banner; Settings → Diagnostics all 🟢 (its "Watchdog and HAT" card has the same values in words); the pump starts on the next sunny morning; `costos_pwm_readback_ok` 1; the next morning "nightly test ok" (6.4) |
 | 5 | The S1 offset | compare with step 1, adjust (section 4.2) |
 | **Back to the BX** | any time | switch to BX, `docker stop costos && docker rm costos`, start it again with `--shadow` |
 

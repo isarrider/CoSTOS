@@ -1339,8 +1339,9 @@ Clock, Revisions, Users, API tokens and Backup, each change through the
 draft, review and apply (W1–W6, 2026-12-08 to 12-15). Every page has a
 light / dark / auto switch in its header. Tested in light and dark mode,
 on desktop and phone widths, with the simulator, the simulated HAT and
-in shadow mode. **Not built:** manual mode, the setup wizard, the
-output test, a diagnostics page (slices 6 and 7, 7.1).
+in shadow mode. Settings → Diagnostics followed on 21 Dec (7.1).
+**Not built:** manual mode, the setup wizard, the output test (slices 6
+and 7, 7.1).
 
 | Slice | Content | Status | Rating |
 |---|---|---|---|
@@ -1462,7 +1463,7 @@ The plan, with what exists (🟢 built, 🟡 partly, 🔴 not built):
 | **Settings → Integrations** | VictoriaMetrics (URL, auth, buffer size), MQTT + Home Assistant discovery, e-mail notifications (SMTP server, recipients, which events), each with a "test" button. | 🟢 e-mail and MQTT & Home Assistant (6.8), each with its test; VictoriaMetrics is on Settings → Installation |
 | **Settings → Users & access** | Users, passwords, API tokens. | 🟢 (Users, API tokens) |
 | **Settings → Backup** | Download/upload the whole config, list of config revisions with diff and one-click rollback. | 🟢 (Backup; Revisions) |
-| **About / Diagnostics** | Version, uptime, watchdog state, board temperature, update check. | 🔴 (uptime is a metric, `costos_uptime_seconds`; no version on the page) |
+| **About / Diagnostics** | Version, uptime, watchdog state, board temperature, update check. | 🟢 **Settings → Diagnostics** (21 Dec 2026; `costosd` `diag.rs`, `costos_web::diagnostics`): every 5 s the daemon reports on itself in seven groups, each row in words and rated 🟢🟡🔴, groups with a problem first. **CoSTOS**: version and the commit the image was built from (Docker build argument `COSTOS_COMMIT`, CI's `github.sha`), how long the control loop runs, mode, settings in use, the source's status line, how late the last second started. **Watchdog and HAT**: self-test result and timeout, tests so far, age of the last one (🟡 after two days without a nightly re-test), heartbeat, trip, pump signal readback, S1's resistance, saturation and rejected windows, the 1-Wire fault count per sensor (🟡 from 100), in shadow mode vbus2influx's data age; series the page doesn't know yet are shown raw. **Clock**: the kernel's sync state, samples held. **Metrics**: working or failing for how long, waiting, buffer use (🟡 from 80 %), sent, dropped, the last error. **MQTT**: off, or connected / down (with the reason) and messages published and dropped. **Alarm mails**: on/off, recipients. **Host**: the Pi's CPU temperature (🟡 from 75 °C) and throttling / under-voltage (now 🔴, since the boot 🟡), load, memory, threads and open files of CoSTOS, free space for the state directory (🟡 below 200 MB). Also as plain text (`/settings/diagnostics.txt`, to paste into an issue) and as JSON with an API token (`/api/diagnostics`). Not built: the update check (CoSTOS makes no calls home) |
 
 ### 7.2 Setup wizard
 
@@ -2699,6 +2700,7 @@ the two don't collide (older commit messages still use the old names).
 | SW8 | ~~"Flow/return swapped" check~~ | **Done** (2026-12-14): `costos-core::monitor`, 10 min of running, S1 − S2 ≥ 5 K, S4 ≥ 1 K below S5 for 5 min; never on the 147 recorded days, on the first sunny day with the sensors exchanged; a simulation scenario (8.3). The no-circulation check is now independent of which of S4/S5 is which (6.2) | — | — | 🟢 |
 | SW9 | ~~Recalibrate the flow table~~ | **Done** (8.4): 0.45 × the first table, from the store balance on 67 summer days; heat counter, `costos-sim` and the yield model use it | — | — | 🟢 |
 | SW10 | ~~Recalibrate the yield model and rerun 8.2~~ | **Done** (2026-12-14): `yield_sim.py` with `costos-sim`'s calibration (`check`, `sw10`), checked against July–November 2026 (totals fit once 2026's 21–41 % extra sunshine is taken into account), all sweeps rerun, charts redrawn (8.2). The optimum moved as expected but stays flat: 6–8 K at 40–50 % gains about 7 kWh of electricity a year. Defaults unchanged for shadow mode; 8 K / 40 % recommended after the changeover | — | — | 🟢 |
+| W8 | ~~Diagnostics page~~ | **Done** (2026-12-21, 7.1): Settings → Diagnostics, as text and JSON too. Open: an update check (deliberately not: no calls home) | — | — | 🟢 |
 | W7 | ~~MQTT with Home Assistant discovery~~ | **Done** (2026-12-21, 6.8): off until switched on in the settings, read only, last will, discovery with one device, test button, password in its own file. Open: TLS, commands | — | — | 🟢 |
 | D1 | ~~`AGENTS.md` / `GEMINI.md`~~ | **Done**: both point AI tools to CONTRIBUTING.md | — | — | 🟢 |
 | W1 | ~~Users and login~~ | **Done** (2026-12-08): 7.5 "Implemented" | — | — | 🟢 |
