@@ -28,9 +28,9 @@
 //! to 60 s.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -46,6 +46,36 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Longest pause between two connection attempts.
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
+
+/// How the publishing stands, for Settings → Diagnostics (`crate::diag`).
+/// Shared between the MQTT thread (writes) and the control loop (reads a
+/// copy every few seconds; the lock is held only to copy).
+#[derive(Clone, Debug, Default)]
+pub struct Status {
+    /// Switched on in the settings in use.
+    pub enabled: bool,
+    /// `host:port` of the broker.
+    pub broker: String,
+    /// Connected since (none: not connected).
+    pub connected_since: Option<Instant>,
+    /// The last refusal or loss, in words, and since when it is down
+    /// (cleared at the next connect).
+    pub down: Option<(String, Instant)>,
+    /// Messages handed to the client since the start.
+    pub published: u64,
+    /// Messages dropped since the start because the client's queue was
+    /// full (a slow or stuck broker).
+    pub dropped: u64,
+}
+
+/// The shared [`Status`].
+type SharedStatus = Arc<Mutex<Status>>;
+
+/// Changes the shared status under its lock (a poisoned lock still holds
+/// a valid status: keep using it).
+fn update(st: &SharedStatus, f: impl FnOnce(&mut Status)) {
+    f(&mut st.lock().unwrap_or_else(PoisonError::into_inner));
+}
 
 /// What the connection thread reports.
 #[derive(Debug)]
@@ -70,6 +100,8 @@ struct Session {
     /// The configured sensors the discovery was sent for (`None`: not yet
     /// sent on this connection).
     discovered: Option<Vec<bool>>,
+    /// For the Diagnostics page.
+    status: SharedStatus,
 }
 
 /// The configured-sensor flags of a second (discovery changes with them).
@@ -101,7 +133,7 @@ fn words(e: &ConnectionError) -> String {
 
 impl Session {
     /// Starts connecting (the result comes as a [`Conn`] event).
-    fn open(cfg: &Cfg, password: Option<String>) -> Self {
+    fn open(cfg: &Cfg, password: Option<String>, status: SharedStatus) -> Self {
         let mut o = MqttOptions::new(cfg.client_id.clone(), cfg.host.clone(), cfg.port);
         o.set_keep_alive(Duration::from_secs(30));
         o.set_clean_session(true);
@@ -162,6 +194,7 @@ impl Session {
             last_state: None,
             last_trigger: None,
             discovered: None,
+            status,
         }
     }
 
@@ -175,6 +208,10 @@ impl Session {
                     self.told_down = false;
                     self.discovered = None;
                     self.last_state = None;
+                    update(&self.status, |s| {
+                        s.connected_since = Some(Instant::now());
+                        s.down = None;
+                    });
                     self.publish(&msg::status_topic(cfg), "online".into());
                 }
                 Conn::Down(why) => {
@@ -188,6 +225,12 @@ impl Session {
                     }
                     self.connected = false;
                     self.told_down = true;
+                    update(&self.status, |s| {
+                        s.connected_since = None;
+                        // Since the first failure of this outage.
+                        let since = s.down.as_ref().map_or_else(Instant::now, |d| d.1);
+                        s.down = Some((why, since));
+                    });
                 }
             }
         }
@@ -215,9 +258,17 @@ impl Session {
     /// Queues one retained message (QoS 0: a lost one is replaced by the
     /// next). A full queue (the broker is slow) drops it.
     fn publish(&self, topic: &str, payload: String) {
-        let _ = self
+        let ok = self
             .client
-            .try_publish(topic, QoS::AtMostOnce, true, payload);
+            .try_publish(topic, QoS::AtMostOnce, true, payload)
+            .is_ok();
+        update(&self.status, |s| {
+            if ok {
+                s.published = s.published.saturating_add(1);
+            } else {
+                s.dropped = s.dropped.saturating_add(1);
+            }
+        });
     }
 
     /// `offline`, then disconnect; ends the connection thread.
@@ -250,6 +301,7 @@ enum Msg {
 pub struct Mqtt {
     tx: Sender<Msg>,
     thread: Option<JoinHandle<()>>,
+    status: SharedStatus,
 }
 
 impl Mqtt {
@@ -262,12 +314,23 @@ impl Mqtt {
         state_dir: PathBuf,
     ) -> Self {
         let (tx, rx) = mpsc::channel::<Msg>();
+        let status: SharedStatus = Arc::new(Mutex::new(Status::default()));
+        let shared = Arc::clone(&status);
         let thread = thread::Builder::new()
             .name("costos-mqtt".into())
             .spawn(move || {
                 let mut cfg = cfg;
                 let mut session: Option<Session> = None;
                 loop {
+                    // What the settings say, for the Diagnostics page.
+                    update(&shared, |s| {
+                        s.enabled = cfg.enabled;
+                        s.broker = format!("{}:{}", cfg.host, cfg.port);
+                        if !cfg.enabled {
+                            s.connected_since = None;
+                            s.down = None;
+                        }
+                    });
                     match rx.recv_timeout(Duration::from_secs(1)) {
                         Ok(Msg::Config(c)) => {
                             if c != cfg {
@@ -275,6 +338,10 @@ impl Mqtt {
                                     log_notice!("mqtt: settings changed, disconnecting");
                                     s.close(&cfg);
                                 }
+                                update(&shared, |s| {
+                                    s.connected_since = None;
+                                    s.down = None;
+                                });
                                 cfg = c;
                             }
                         }
@@ -294,7 +361,7 @@ impl Mqtt {
                         )
                         .ok()
                         .flatten();
-                        session = Some(Session::open(&cfg, pw));
+                        session = Some(Session::open(&cfg, pw, Arc::clone(&shared)));
                     }
                     if let Some(s) = session.as_mut() {
                         let snap = latest();
@@ -303,7 +370,16 @@ impl Mqtt {
                 }
             })
             .ok();
-        Self { tx, thread }
+        Self { tx, thread, status }
+    }
+
+    /// A copy of how the publishing stands (Settings → Diagnostics).
+    #[must_use]
+    pub fn status(&self) -> Status {
+        self.status
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// A new revision's section (taken within a second).
@@ -427,6 +503,7 @@ mod tests {
         );
         thread::sleep(Duration::from_millis(1500));
         assert!(got.lock().unwrap().is_empty(), "off: nothing published");
+        assert!(!m.status().enabled && m.status().published == 0);
 
         m.configure(Cfg {
             enabled: true,
@@ -461,6 +538,9 @@ mod tests {
             wait_for(&got, |g| states(g) > before),
             "a pump change goes out at once"
         );
+        let st = m.status();
+        assert!(st.enabled && st.connected_since.is_some() && st.down.is_none());
+        assert!(st.published > 3 && st.dropped == 0, "{st:?}");
 
         m.stop();
         assert!(wait_for(&got, |g| g
@@ -493,6 +573,9 @@ mod tests {
             dir,
         );
         thread::sleep(Duration::from_secs(3));
+        let st = m.status();
+        assert!(st.enabled && st.connected_since.is_none(), "{st:?}");
+        assert!(st.down.is_some(), "the refusal is kept for the page");
         let t = Instant::now();
         m.stop();
         assert!(
