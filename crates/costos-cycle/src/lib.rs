@@ -745,4 +745,118 @@ mod tests {
         let s = CycleState::start(counters);
         assert_eq!(s.counters().heat_wh, 1234);
     }
+
+    /// A state with something in every part: running, counters, a
+    /// latched alarm with the inhibit.
+    fn busy() -> CycleState {
+        let cfg = config();
+        let counters = Counters {
+            heat_wh: 1234,
+            starts: 7,
+            ..Counters::default()
+        };
+        let mut s = CycleState::start(counters);
+        for t in 0..300 {
+            let (ns, _) = step(
+                &cfg,
+                s,
+                Seconds::new(t),
+                TimeOfDay::MIDNIGHT,
+                &readings(70.0),
+            );
+            s = ns;
+        }
+        s.with_latched(Latched {
+            alarms: costos_core::monitor::Latched {
+                no_circulation: true,
+                ..costos_core::monitor::Latched::default()
+            },
+            inhibit: true,
+        })
+    }
+
+    /// A restart: control and supervisor fresh (the supervisor latched
+    /// again, 4.2); alarms, inhibit and counters kept.
+    #[test]
+    fn restart_keeps_only_what_is_persisted() {
+        let s = busy();
+        assert_ne!(s.solar, SolarState::default(), "the test state runs");
+        let r = s.restart();
+        assert_eq!(r.solar, SolarState::default());
+        assert_eq!(r.supervisor, SupervisorState::default());
+        assert_eq!(r.latched(), s.latched());
+        assert_eq!(r.counters(), s.counters());
+    }
+
+    /// Acknowledging clears the alarms and the inhibit, nothing else.
+    #[test]
+    fn acknowledge_keeps_the_rest() {
+        let s = busy();
+        let a = s.acknowledge();
+        assert!(!a.latched().any());
+        assert_eq!(a.counters(), s.counters());
+        assert_eq!(a.solar, s.solar, "a running pump isn't disturbed");
+    }
+
+    /// A restored backup's counters replace the counters, nothing else.
+    #[test]
+    fn with_counters_replaces_the_counters() {
+        let s = busy();
+        let c = Counters {
+            heat_wh: 99_999,
+            pump_seconds: 42,
+            ..Counters::default()
+        };
+        let r = s.with_counters(c);
+        assert_eq!(r.counters(), c);
+        assert_eq!(r.latched(), s.latched());
+        assert_eq!(r.solar, s.solar);
+    }
+
+    /// The latched part counts as "anything" with the inhibit alone, an
+    /// alarm alone, or both.
+    #[test]
+    fn latched_any() {
+        let none = Latched::default();
+        assert!(!none.any());
+        assert!(
+            Latched {
+                inhibit: true,
+                ..none
+            }
+            .any()
+        );
+        let alarm = costos_core::monitor::Latched {
+            delta_t_too_high: true,
+            ..costos_core::monitor::Latched::default()
+        };
+        assert!(
+            Latched {
+                alarms: alarm,
+                ..none
+            }
+            .any()
+        );
+    }
+
+    /// Offsets: "at most ±20 K", inclusive.
+    #[test]
+    fn offset_limit_is_inclusive() {
+        let mut c = config();
+        c.offsets.collector = Kelvin::from_const(20.0);
+        assert_eq!(c.validate(), Ok(()));
+        c.offsets.collector = Kelvin::from_const(-20.0);
+        assert_eq!(c.validate(), Ok(()));
+        c.offsets.collector = Kelvin::from_const(20.5);
+        assert_eq!(c.validate(), Err(CycleConfigError::OffsetTooLarge));
+    }
+
+    /// The speed level comes from the speed control: within the speed
+    /// range while the pump runs.
+    #[test]
+    fn speed_level_while_running() {
+        let s = busy();
+        let l = s.speed_level();
+        assert!((30.0..=100.0).contains(&l), "{l}");
+    }
 }
