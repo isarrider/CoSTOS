@@ -32,6 +32,7 @@ use costos_config::mqtt::Mqtt;
 use serde_json::{Map, Value, json};
 
 use crate::Snapshot;
+use crate::snapshot::STORE_MAX_NOTICE;
 
 /// What Settings → Integrations posts for MQTT (every field a string, as
 /// a browser sends it; checkboxes present only when ticked).
@@ -176,8 +177,19 @@ pub fn state(s: &Snapshot) -> String {
     o.insert("pump_hours".into(), num(Some(s.counters.pump_hours), 2));
     o.insert("pump_starts".into(), json!(s.counters.starts));
     o.insert("pump_kwh".into(), num(Some(s.counters.pump_kwh), 3));
-    o.insert("alarm".into(), json!(!s.alarms.is_empty()));
-    o.insert("alarms".into(), json!(s.alarms.join(", ")));
+    // The store-maximum notice is no alarm (the store is simply full on a
+    // sunny afternoon): `alarm` and `alarms` leave it out, so an alarm
+    // automation in Home Assistant doesn't fire every sunny day; it has
+    // its own `store_max` (found writing the Home Assistant example).
+    let real: Vec<&str> = s
+        .alarms
+        .iter()
+        .map(String::as_str)
+        .filter(|a| *a != STORE_MAX_NOTICE)
+        .collect();
+    o.insert("alarm".into(), json!(!real.is_empty()));
+    o.insert("alarms".into(), json!(real.join(", ")));
+    o.insert("store_max".into(), json!(s.control.store_max_reached));
     o.insert("inhibit".into(), json!(s.inhibit));
     o.insert("intervention".into(), json!(!s.interventions.is_empty()));
     o.insert("interventions".into(), json!(s.interventions.join(", ")));
@@ -321,6 +333,8 @@ fn entities(s: &Snapshot) -> Vec<Entity> {
     v.push(binary("alarm", "Alarm", "problem"));
     v.push(binary("inhibit", "Pump inhibited", "problem"));
     v.push(binary("intervention", "Safety intervention", "problem"));
+    // The store is full: loading stops until it cools (no problem).
+    v.push(binary("store_max", "Store maximum reached", "heat"));
     // On while someone runs the pump by hand (no device class: neither a
     // problem nor running).
     v.push(Entity {
@@ -565,6 +579,7 @@ mod tests {
             "pump_kwh",
             "alarm",
             "alarms",
+            "store_max",
             "inhibit",
             "intervention",
             "interventions",
@@ -583,6 +598,19 @@ mod tests {
         off.pump.heat_w = None;
         let v: Value = serde_json::from_str(&state(&off)).unwrap();
         assert_eq!(v["heat_w"], json!(0.0), "0 W while the pump is off");
+
+        // The store-maximum notice is no alarm, but has its own value.
+        let mut full = Snapshot::example();
+        full.alarms = vec![STORE_MAX_NOTICE.into()];
+        full.control.store_max_reached = true;
+        let v: Value = serde_json::from_str(&state(&full)).unwrap();
+        assert_eq!(v["alarm"], json!(false));
+        assert_eq!(v["alarms"], json!(""));
+        assert_eq!(v["store_max"], json!(true));
+        full.alarms.push("no circulation".into());
+        let v: Value = serde_json::from_str(&state(&full)).unwrap();
+        assert_eq!(v["alarm"], json!(true));
+        assert_eq!(v["alarms"], json!("no circulation"));
     }
 
     /// Discovery: one entity per value with a unique id, the state and

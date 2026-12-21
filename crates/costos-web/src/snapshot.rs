@@ -207,6 +207,12 @@ pub struct Snapshot {
     pub manual: Option<Manual>,
 }
 
+/// The text of the store-maximum notice in [`Snapshot::alarms`]: listed
+/// with the alarms on the overview, but no alarm (MQTT leaves it out of
+/// `alarm`, the mails of "Cleared:"). One constant, so the daemon and the
+/// web side can't drift apart.
+pub const STORE_MAX_NOTICE: &str = "store maximum reached";
+
 /// Manual mode as the daemon runs it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Manual {

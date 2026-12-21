@@ -207,7 +207,7 @@ pub fn snapshot(out: &CycleOutput, ctx: Context<'_>) -> Snapshot {
         alarms.push(format!("sensor fault: {name} {fault:?}"));
     }
     for (on, text) in [
-        (a.store_max, "store maximum reached"),
+        (a.store_max, costos_web::snapshot::STORE_MAX_NOTICE),
         (a.no_circulation, "no circulation"),
         (a.delta_t_too_high, "ΔT too high"),
         (a.night_circulation, "circulation at night"),
