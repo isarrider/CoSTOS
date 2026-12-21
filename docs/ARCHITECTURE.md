@@ -6,7 +6,8 @@ VictoriaMetrics push, the web interface with every settings page, shadow
 mode against the BX and the HAT backend exist and are tested (section 10).
 Waiting: the RevB board (ready to order), its bench test, the DS18B20s,
 and weeks of shadow mode on the real system before the switch-over (9).
-Not built: manual mode, the setup wizard, MQTT (10.2). Each section says
+MQTT with Home Assistant discovery is built (6.8, off until switched on).
+Not built: manual mode, the setup wizard (10.2). Each section says
 what is implemented and what is still a plan; where the two differ, the
 "Implemented" notes are right.
 
@@ -987,7 +988,7 @@ From its ESPHome configuration (`Software/hardware/interval.yaml` and friends):
 | Settings by hand | **Removed** (W4): the web interface's settings pages do all of it (draft, review, apply, revisions, restore). Recovery is by files in the state directory: `users.json` deleted for a new setup code, `acknowledge-alarms` and `clock-set` created (`costosd --help`) | — |
 | Options | **Only for bring-up and development** (W4, section 1): no option runs the HAT, as the Docker image does (`costosd --state-dir /data`); `--sim` and its `--days`, `--speed` … (the simulator options are refused without it); `--shadow URL` (the BX's sensors only) or `--hat --shadow URL` (beside the HAT), `--vbus-*`, `--seconds`; `--hat-sim`; `--no-watchdog-test`; `--status-every` | — |
 | Web interface | At the settings' `installation.web` (default `0.0.0.0:8080`): the live overview, per-second history in memory with `GET /api/history` and the charts at `/history` (longer ranges, up to a year, read from VictoriaMetrics with `GET /api/history/long` where it is set up), the event log at `/events`, login, and the settings pages (Installation, Sensors, System, Alarms, Clock, Revisions, Users) with draft → review → apply (7, W2–W5) | Manual mode, the wizard (7) |
-| Backup | Settings → Backup (`costos-web/src/backup.rs`): one JSON file with the settings in use, `users.json` and `tokens.json` (hashes only), the counters of both modes and, only when the box is ticked, the metrics token and mail password in clear. Restore: the settings go into the draft (note "restore from the backup of …"), users and tokens are replaced at once (everyone logs in again), the secrets are written, and the counters go to `costosd` as the request file `restore-counters.json`, taken within a second (`CycleState::with_counters`, the running pump undisturbed). Downloads and restores are events. Not in a backup: earlier revisions, the history, the events, latched alarms, the metric backlog | — |
+| Backup | Settings → Backup (`costos-web/src/backup.rs`): one JSON file with the settings in use, `users.json` and `tokens.json` (hashes only), the counters of both modes and, only when the box is ticked, the metrics token, the mail password and the MQTT password in clear. Restore: the settings go into the draft (note "restore from the backup of …"), users and tokens are replaced at once (everyone logs in again), the secrets are written, and the counters go to `costosd` as the request file `restore-counters.json`, taken within a second (`CycleState::with_counters`, the running pump undisturbed). Downloads and restores are events. Not in a backup: earlier revisions, the history, the events, latched alarms, the metric backlog | — |
 | Alarm mails | Off by default; Settings → Integrations; from the event log through a thread of their own (6.7, `mailer.rs`); an unclean stop is detected by the `running` marker | — |
 | Container | `Dockerfile`: static musl binary, image `FROM scratch`, amd64 and arm64, published by CI as `ghcr.io/isarrider/costos` | — |
 
@@ -1008,7 +1009,7 @@ the model's heat to the Wh because both use the calibrated flow table.
 |---|---|
 | **Web interface + HTTP API** (axum) | Status, configuration, history, events; JSON for status, history, events and, with an API token, the settings and acknowledging alarms. Manual mode: not built. See section 7. |
 | **VictoriaMetrics** | All values pushed every second, with a local buffer for outages. See section 6.5. |
-| **MQTT** with Home Assistant discovery (**optional, off by default; not built**, deferred) | Sensors, outputs and alarms appear in HA automatically once enabled. Writes (manual mode) are a separate option, also off by default. The reference installation doesn't use it; meanwhile the JSON API with a token covers scripts. |
+| **MQTT** with Home Assistant discovery (**optional, off by default**; built 21 Dec 2026) | Sensors, the pump and the alarms appear in HA by themselves once switched on. **Read only**: no commands over MQTT (writes would come with manual mode, as their own option, also off). See section 6.8. |
 | **E-mail notifications** (**optional, off by default**) | A mail when something fails, and when it is fixed again. See section 6.7. |
 | **Logs** | To the journal (stdout/stderr under systemd), every state change and every safety intervention as a line, with its syslog priority (`costosd` `log.rs`: errors, warnings, notices; `journalctl -u costosd -p warning`). *Decided (M3)*: no `tracing` framework; a priority prefix is all the journal needs. |
 
@@ -1215,7 +1216,8 @@ supply).
   was reachable and the buffer below half. (Re-arming on the size alone
   repeated them within one outage, each time waiting samples were
   compressed into a block; soak test, 8.6.)
-  An MQTT alarm comes with MQTT, if ever (10.2).
+  Over MQTT (6.8) the alarms are the `alarm` / `alarms` values of the
+  state; the metrics events above are not published there.
 
 **Precision (decided 2 Dec 2026).** Measured and computed as finely as
 the electronics allow, *shown and sent* in 0.1 K, like vbus2influx and
@@ -1294,6 +1296,32 @@ from the plan above:
 | Not yet | The pump feedback, PWM readback and supply alarms of the list above come with the HAT's diagnostics as events once they exist ("buffer full" for the metrics: done, 6.5) | 🟡 |
 
 ---
+
+### 6.8 MQTT and Home Assistant
+
+**Implemented (21 Dec 2026).** Optional and **off by default**: nothing
+is sent until a user ticks "Publish to MQTT" on Settings → MQTT & Home
+Assistant and applies the draft. **Read only**: CoSTOS subscribes to
+nothing and takes no commands over MQTT; acknowledging alarms from Home
+Assistant goes through the HTTP API with a token (7.5).
+
+| Part | How | Rating |
+|---|---|---|
+| Settings | `mqtt` section of the settings document (**format 6**, `costos_config::mqtt`): on/off, broker host and port (1883), user, client id (1–23 letters, digits, `-`, `_`; MQTT 3.1.1's limit), topic (`costos`), discovery on/off and its prefix (`homeassistant`), the interval for the values (10 s, 1–3600). Checked before a revision is accepted. Applied live: a change closes the session and opens a new one, no restart | 🟢 tested |
+| Password | Its own file `mqtt-password` in the state directory (0600), set or removed on the page, never shown, never in a revision, in the backup only with the secrets box ticked (like the mail password, 6.7) | 🟢 |
+| Settings page | `/settings/mqtt` (`costos-web/src/mqtt.rs`, `page.rs`): the form (draft → review → apply), the password, and **Test the connection**: a plain MQTT 3.1.1 CONNECT with the saved settings and client id `<id>-test`, 5 s timeout, then the broker's answer in words (accepted, bad user name or password, not authorised, …). Publishes nothing | 🟢 tested against a fake broker and Mosquitto |
+| Topics | `<topic>/status`: `online` / `offline`, retained; `offline` is also the **last will**, so the broker sends it when CoSTOS disappears without a word (power cut, crash). `<topic>/state`: one JSON object, retained: `s1`…`s10` (°C, null when unconfigured or faulty), `pump_percent`, `requested_percent`, `pump_on`, `delta_t`, `heat_w` (0 while the pump is off; null only while it runs and the output can't be computed), `store_kwh`, `heat_kwh`, `pump_kwh`, `pump_hours`, `pump_starts`, `alarm`, `alarms` (the active ones as text), `inhibit`, `intervention`, `interventions`, `latched`, `mode` (normal, shadow …), `time` | 🟢 |
+| When | The state every interval, and **at once** when the pump starts or stops, an alarm comes or goes, the inhibit or an intervention changes. QoS 0 for the state (the next one follows soon), QoS 1 for `offline` at a clean stop | 🟢 |
+| Discovery | With discovery on: one retained config per entity at `<prefix>/<component>/<client id>/<key>/config`, all on one device "CoSTOS" (manufacturer, model, software version), availability from `<topic>/status`. Sensors: S1–S10 (only the configured ones; an unconfigured one gets an empty config, which removes it from Home Assistant), pump %, ΔT, heat output (W), store energy, heat and pump energy (kWh, `total_increasing`, for the energy dashboard), pump hours, pump starts, alarms (text). Binary sensors: pump on, alarm, inhibit, intervention (templates give Home Assistant's own `ON`/`OFF`). Entity ids are suggested with `default_entity_id` (`sensor.costos_s1`, …), which replaced `object_id` in Home Assistant 2025.10. Sent at every connect and again when the set of configured sensors changes | 🟢 |
+| Never in the way | `costosd` `mqtt.rs`: the `rumqttc` client (plain TCP, no TLS features compiled in) runs its connection in its own thread `costos-mqtt-conn`; the publishing side only reads the web interface's latest snapshot and uses `try_publish`, which never waits. A broker that is gone is retried from 1 s, doubling to 60 s, logged once per outage (`mqtt: …` lines in the journal). A stop ends it within about a second | 🟢 tested (no broker: stop in < 1 s) |
+| Tested end to end | Mosquitto 2.0.18 with a user and password, `costosd --sim`: `costos/status online`, 24 discovery configs (S6–S10 removed as unconfigured in the simulator), the state every interval; after `kill -9` of costosd the broker published `offline` (the last will) | 🟢 |
+| Not built | TLS to the broker (use a broker in the own network, or a local bridge); commands (set values, acknowledge) over MQTT; the metrics events (6.5) as MQTT alarms | 🟡 |
+
+**In Home Assistant**: the Mosquitto broker app (add-on) and the MQTT
+integration with discovery on (its default); a user for CoSTOS in the
+broker. Then the device "CoSTOS" appears under Settings → Devices with
+every value above; the kWh sensors can go straight into the energy
+dashboard.
 
 ## 7. Web interface
 
@@ -1431,7 +1459,7 @@ The plan, with what exists (🟢 built, 🟡 partly, 🔴 not built):
 | **Events** | Log of state changes, sensor faults, safety interventions and config changes (who, when, what). | 🟢 |
 | **Settings → Hardware** | Board, Pt1000 inputs and 1-Wire buses with a **bus scan** (lists every DS18x20 found with ROM ID, chip type and live reading; new or missing sensors are highlighted), per sensor: name, VBus channel number, calibration offset, live reading; outputs (relay/SSR/PWM, PWM profile and frequency, **test button**), flowmeter. | 🟡 the bus scan, offsets and the PWM frequency are on Settings → Sensors and Installation; no output test, no board choice |
 | **Settings → System** | Hydraulic layout (which sensor is collector/store bottom/store top, which output is the solar pump), the store's shape (dimensions, coils, connections, sensor heights) for the overview drawing, and the control functions with their parameters (ΔT on/off, setpoint, store max, optional functions). Each parameter has a short explanation, unit, allowed range and default. | 🟢 except the hydraulic layout (fixed to the reference installation's) |
-| **Settings → Integrations** | VictoriaMetrics (URL, auth, buffer size), MQTT + Home Assistant discovery, e-mail notifications (SMTP server, recipients, which events), each with a "test" button. | 🟡 e-mail with its test; VictoriaMetrics is on Settings → Installation; no MQTT |
+| **Settings → Integrations** | VictoriaMetrics (URL, auth, buffer size), MQTT + Home Assistant discovery, e-mail notifications (SMTP server, recipients, which events), each with a "test" button. | 🟢 e-mail and MQTT & Home Assistant (6.8), each with its test; VictoriaMetrics is on Settings → Installation |
 | **Settings → Users & access** | Users, passwords, API tokens. | 🟢 (Users, API tokens) |
 | **Settings → Backup** | Download/upload the whole config, list of config revisions with diff and one-click rollback. | 🟢 (Backup; Revisions) |
 | **About / Diagnostics** | Version, uptime, watchdog state, board temperature, update check. | 🔴 (uptime is a metric, `costos_uptime_seconds`; no version on the page) |
@@ -2571,7 +2599,7 @@ fallback.
 8. Switch over.
 9. Optional: e-mail notifications (6.7, off by default). *Done* (14 Dec
    2026), ahead of the switch-over, so they work in shadow mode already.
-10. Optional: MQTT + Home Assistant discovery (off by default).
+10. Optional: MQTT + Home Assistant discovery (off by default; built, 6.8).
 
 ### 10.1 Expected size
 
@@ -2607,7 +2635,7 @@ without tests, as a running total:
 | 4. Daemon + config + VictoriaMetrics | ≈ 6,000 | ≈ 16,500 |
 | 5. Web interface | ≈ 8,500 | ≈ 25,000 |
 | 6–8. Shadow mode, optional functions, switch-over | ≈ 2,000 (mostly in the core) | ≈ 27,000 |
-| 9–10. E-mail, MQTT | ≈ 1,500 | ≈ 28,500 |
+| 9–10. E-mail, MQTT (both built) | ≈ 1,500 | ≈ 28,500 |
 
 What drives the size:
 
@@ -2671,6 +2699,7 @@ the two don't collide (older commit messages still use the old names).
 | SW8 | ~~"Flow/return swapped" check~~ | **Done** (2026-12-14): `costos-core::monitor`, 10 min of running, S1 − S2 ≥ 5 K, S4 ≥ 1 K below S5 for 5 min; never on the 147 recorded days, on the first sunny day with the sensors exchanged; a simulation scenario (8.3). The no-circulation check is now independent of which of S4/S5 is which (6.2) | — | — | 🟢 |
 | SW9 | ~~Recalibrate the flow table~~ | **Done** (8.4): 0.45 × the first table, from the store balance on 67 summer days; heat counter, `costos-sim` and the yield model use it | — | — | 🟢 |
 | SW10 | ~~Recalibrate the yield model and rerun 8.2~~ | **Done** (2026-12-14): `yield_sim.py` with `costos-sim`'s calibration (`check`, `sw10`), checked against July–November 2026 (totals fit once 2026's 21–41 % extra sunshine is taken into account), all sweeps rerun, charts redrawn (8.2). The optimum moved as expected but stays flat: 6–8 K at 40–50 % gains about 7 kWh of electricity a year. Defaults unchanged for shadow mode; 8 K / 40 % recommended after the changeover | — | — | 🟢 |
+| W7 | ~~MQTT with Home Assistant discovery~~ | **Done** (2026-12-21, 6.8): off until switched on in the settings, read only, last will, discovery with one device, test button, password in its own file. Open: TLS, commands | — | — | 🟢 |
 | D1 | ~~`AGENTS.md` / `GEMINI.md`~~ | **Done**: both point AI tools to CONTRIBUTING.md | — | — | 🟢 |
 | W1 | ~~Users and login~~ | **Done** (2026-12-08): 7.5 "Implemented" | — | — | 🟢 |
 | W2 | ~~Installation settings in the web interface~~ | **Done** (2026-12-13): the settings' `installation` section (web address, history days, metrics with the token in a secrets file, PWM frequency, the 1-Wire probes keyed by ROM ID with their offsets; `costos-config/src/installation.rs`), `costosd` running on it and restarting itself (exit 75) for a change it can only read at a start, the pages Installation (with the PWM note and guide), Sensors (found probes, values, clone chips, the Petrich box, assign, forget, add by ROM ID, S1's offset) and Review (6.3, 7, 7.3), the 1-Wire reader's scan and clone checks, the light / dark / auto switch on every page, `costos-bringup health` at the settings' web address. Tested over HTTP and end to end with the simulator and the simulated HAT. Not built from W2's list: the mockup's draft bar (the settings home says when a draft waits) | — | — | 🟢 |

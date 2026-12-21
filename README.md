@@ -55,8 +55,11 @@ Built (✅) and planned (🔲):
   watchdogs, plausibility checks on every sensor, and a safety layer that
   can only switch things off, never on. See
   [Safety](docs/ARCHITECTURE.md#4-safety).
-- 🔲 Manual mode, a setup wizard for other installations, MQTT with Home
-  Assistant discovery (optional, off by default), built-in TLS
+- ✅ **MQTT with Home Assistant discovery**, optional and off until
+  switched on in the settings: every value appears in Home Assistant as
+  one "CoSTOS" device, read only. See
+  [MQTT and Home Assistant](docs/ARCHITECTURE.md#68-mqtt-and-home-assistant).
+- 🔲 Manual mode, a setup wizard for other installations, built-in TLS
   ([open work](docs/ARCHITECTURE.md#102-open-work)).
 
 ## Hardware
