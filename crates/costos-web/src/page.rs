@@ -64,6 +64,12 @@ pub fn live(s: &Snapshot) -> Markup {
     html! {
         div class="banners" {
             @for p in &s.problems { div class="banner error" role="alert" { (p) } }
+            @if let Some(m) = &s.manual {
+                div class="banner safety" {
+                    "Manual mode: " (manual_words(m.percent)) " until " (m.until) " (set by " (m.by) "), then automatic again · "
+                    a href="/settings/manual" { "change or end it" }
+                }
+            }
             @for a in &s.alarms { div class="banner alarm" { "Alarm: " (a) } }
             @for i in &s.interventions { div class="banner safety" { "Safety: " (i) } }
             @if s.inhibit { div class="banner safety" { "Pump inhibited by the plausibility checks: " a href="/settings/alarms" { "acknowledge" } " to release, once the cause is fixed" } }
@@ -74,7 +80,12 @@ pub fn live(s: &Snapshot) -> Markup {
             section class="card wide scroller" { (diagram::render(s)) }
             section class="card" {
                 h2 { "Pump" }
-                (kv("State", if running { "running" } else { "off" }))
+                (kv("State", match (running, s.manual.is_some()) {
+                    (true, false) => "running",
+                    (false, false) => "off",
+                    (true, true) => "running (manual mode)",
+                    (false, true) => "off (manual mode)",
+                }))
                 (kv("Speed", format!("{} %", s.pump.percent)))
                 (kv("Heat output", s.pump.heat_w.map_or_else(
                     || "–".to_owned(),
@@ -362,6 +373,7 @@ pub fn settings(who: Who<'_>, doc: &DocStatus, msg: Option<(bool, &str)>) -> Mar
                     li { a href="/settings/installation" { "Installation" } span class="hint" { " web address, history, metrics, PWM frequency" } }
                     li { a href="/settings/integrations" { "Integrations" } span class="hint" { " alarm mails" } }
                     li { a href="/settings/mqtt" { "MQTT & Home Assistant" } span class="hint" { " values on a broker, off until switched on" } }
+                    li { a href="/settings/manual" { "Manual mode" } span class="hint" { " run or stop the pump by hand for a while; the safety limits still apply" } }
                     li { a href="/settings/diagnostics" { "Diagnostics" } span class="hint" { " version, uptime, watchdog, 1-Wire errors, metrics buffer, MQTT" } }
                     li { a href="/settings/tokens" { "API tokens" } span class="hint" { " for Home Assistant and scripts" } }
                     li { a href="/settings/backup" { "Backup" } span class="hint" { " download, or restore on a new device" } }
@@ -643,6 +655,102 @@ pub fn integrations(
                 form method="post" action="/settings/integrations/test" {
                     (csrf_field(who))
                     button type="submit" { "Send test mail" }
+                }
+            }
+        },
+    )
+}
+
+/// A manual duty in words.
+fn manual_words(percent: u8) -> String {
+    match percent {
+        0 => "pump held off".into(),
+        100 => "pump at full speed".into(),
+        p => format!("pump at {p} %"),
+    }
+}
+
+/// Time left in words: "25 min", "2 h 05 min" (rounded up: "1 min"
+/// until the very end).
+fn left(seconds: u64) -> String {
+    let min = seconds.div_ceil(60);
+    if min < 60 {
+        format!("{min} min")
+    } else {
+        format!("{} h {:02} min", min / 60, min % 60)
+    }
+}
+
+/// Whether CoSTOS drives the pump in this mode (manual mode only then:
+/// in shadow mode the BX does, and CoSTOS's decision is only compared).
+#[must_use]
+pub const fn drives(mode: &crate::snapshot::Mode) -> bool {
+    match mode {
+        crate::snapshot::Mode::Simulator { .. } => true,
+        crate::snapshot::Mode::Hat { drive, .. } => *drive,
+        crate::snapshot::Mode::Shadow { .. } => false,
+    }
+}
+
+/// Settings → Manual mode (ARCHITECTURE 7.1): the pump on, off or at a
+/// speed, for a while; the safety supervisor still applies; it ends by
+/// itself, and with a restart.
+#[must_use]
+pub fn manual(who: Who<'_>, snap: Option<&Snapshot>, msg: Option<(bool, &str)>) -> Markup {
+    let max = crate::doc::MANUAL_MAX_MINUTES;
+    frame(
+        "settings · manual mode",
+        Page::Settings,
+        Some(who),
+        &html! {
+            p class="crumbs" { a href="/settings" { "Settings" } " › Manual mode" }
+            (message(msg))
+            section class="card form" {
+                h2 { "Manual mode" }
+                @match snap {
+                    None => p { "CoSTOS is starting; no control second yet." },
+                    Some(s) if !drives(&s.mode) => p {
+                        "Not available here: in shadow mode the BX drives the pump and CoSTOS only "
+                        "compares its decisions. Use the BX's own manual mode."
+                    },
+                    Some(s) => {
+                        @match &s.manual {
+                            Some(m) => {
+                                p { strong { "Active: " (manual_words(m.percent)) } " until " (m.until)
+                                    " (" (left(m.remaining_s)) " left), set by " (m.by) "." }
+                                form method="post" action="/settings/manual" {
+                                    (csrf_field(who))
+                                    input type="hidden" name="mode" value="auto";
+                                    input type="hidden" name="minutes" value="0";
+                                    button type="submit" { "Back to automatic now" }
+                                }
+                            }
+                            None => p { "Automatic: CoSTOS decides. Pump now " (s.pump.percent) " %." },
+                        }
+                        p class="hint" {
+                            "Manual mode replaces the control's decision for a while, for a test, filling, "
+                            "bleeding air or work on the system. " strong { "The safety supervisor still applies:" }
+                            " the collector and store emergency limits, a faulty sensor and the minimum off time "
+                            "still stop the pump, and the inhibit and a tripped output hold it off. The store "
+                            "maximum does " em { "not" } " apply (it is a control setting; the store emergency "
+                            "limit does). It always ends by itself (at most " (max / 60) " h) and with a restart "
+                            "of CoSTOS; while the pump is held off, the collector may stagnate on a sunny day."
+                        }
+                        form method="post" action="/settings/manual" {
+                            (csrf_field(who))
+                            fieldset {
+                                legend { "Pump" }
+                                label class="check" { input type="radio" name="mode" value="off" checked; " Off" }
+                                label class="check" { input type="radio" name="mode" value="on"; " On, full speed" }
+                                label class="check" { input type="radio" name="mode" value="percent"; " At a speed:" }
+                                label { "Speed, % (for “At a speed”)"
+                                    input name="percent" type="number" min="1" max="100" value="50"; }
+                            }
+                            label { "For how long, minutes (1–" (max) ")"
+                                input name="minutes" type="number" min="1" max=(max) required value="30"; }
+                            button type="submit" { "Start manual mode" }
+                        }
+                    }
                 }
             }
         },

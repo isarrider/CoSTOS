@@ -182,6 +182,8 @@ pub fn state(s: &Snapshot) -> String {
     o.insert("intervention".into(), json!(!s.interventions.is_empty()));
     o.insert("interventions".into(), json!(s.interventions.join(", ")));
     o.insert("latched".into(), json!(s.latched));
+    // Manual mode's duty, % (0 = held off), or null when automatic.
+    o.insert("manual".into(), json!(s.manual.as_ref().map(|m| m.percent)));
     o.insert(
         "mode".into(),
         json!(match &s.mode {
@@ -195,16 +197,22 @@ pub fn state(s: &Snapshot) -> String {
     Value::Object(o).to_string()
 }
 
+/// What [`trigger`] compares: pump running, alarms, inhibit,
+/// interventions, manual duty.
+pub type Trigger = (bool, Vec<String>, bool, Vec<String>, Option<u8>);
+
 /// What makes a state message go out at once instead of at the next
 /// `every_s`: the pump starting or stopping, an alarm, the inhibit or an
-/// intervention coming or going. Compare two seconds' values.
+/// intervention coming or going, manual mode starting, changing or
+/// ending. Compare two seconds' values.
 #[must_use]
-pub fn trigger(s: &Snapshot) -> (bool, Vec<String>, bool, Vec<String>) {
+pub fn trigger(s: &Snapshot) -> Trigger {
     (
         s.pump.percent > 0,
         s.alarms.clone(),
         s.inhibit,
         s.interventions.clone(),
+        s.manual.as_ref().map(|m| m.percent),
     )
 }
 
@@ -313,6 +321,18 @@ fn entities(s: &Snapshot) -> Vec<Entity> {
     v.push(binary("alarm", "Alarm", "problem"));
     v.push(binary("inhibit", "Pump inhibited", "problem"));
     v.push(binary("intervention", "Safety intervention", "problem"));
+    // On while someone runs the pump by hand (no device class: neither a
+    // problem nor running).
+    v.push(Entity {
+        component: "binary_sensor",
+        key: "manual".into(),
+        name: "Manual mode".into(),
+        extra: json!({
+            "value_template": "{{ 'ON' if value_json.manual is not none else 'OFF' }}",
+            "icon": "mdi:hand-back-right",
+        }),
+        present: true,
+    });
     v
 }
 
@@ -549,6 +569,7 @@ mod tests {
             "intervention",
             "interventions",
             "latched",
+            "manual",
             "mode",
             "time",
         ] {

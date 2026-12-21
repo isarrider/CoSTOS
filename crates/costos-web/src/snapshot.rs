@@ -203,6 +203,21 @@ pub struct Snapshot {
     /// The store's volume and shape from the settings in use, for the
     /// overview's drawing (W6; `crate::diagram`).
     pub store: costos_config::Store,
+    /// Manual mode, while active (ARCHITECTURE 7.1); `None`: automatic.
+    pub manual: Option<Manual>,
+}
+
+/// Manual mode as the daemon runs it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Manual {
+    /// The duty set, % (0 = held off).
+    pub percent: u8,
+    /// When it ends by itself, local `HH:MM`.
+    pub until: String,
+    /// Seconds left.
+    pub remaining_s: u64,
+    /// Who set it.
+    pub by: String,
 }
 
 impl Snapshot {
@@ -270,6 +285,7 @@ impl Snapshot {
             latched: false,
             clock_waiting: false,
             store: costos_config::Store::default(),
+            manual: None,
         }
     }
 }

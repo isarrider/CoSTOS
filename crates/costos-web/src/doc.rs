@@ -262,6 +262,58 @@ impl Doc {
 /// either.
 pub const ACKNOWLEDGE_FILE: &str = "acknowledge-alarms";
 
+/// The request file for manual mode (ARCHITECTURE 7.1): a
+/// [`ManualRequest`] as JSON, left by Settings → Manual mode and taken by
+/// `costosd` within a second ([`take_manual`]), like the
+/// acknowledgement.
+pub const MANUAL_FILE: &str = "manual-request";
+
+/// Longest manual mode, minutes: 12 h. It always ends by itself, so a
+/// forgotten "on" or "off" can't hold for days (a forgotten "off" would
+/// leave the collector stagnating through every sunny day).
+pub const MANUAL_MAX_MINUTES: u32 = 720;
+
+/// A manual-mode request.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ManualRequest {
+    /// `None`: back to automatic now; `Some(p)`: the pump at `p` %
+    /// (0 = off).
+    pub percent: Option<u8>,
+    /// For how long, 1 … [`MANUAL_MAX_MINUTES`] (ignored for automatic).
+    pub minutes: u32,
+    /// Who asked (the user, shown and logged).
+    pub user: String,
+}
+
+impl ManualRequest {
+    /// Checks the values; the daemon checks again on taking it.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.percent.is_some_and(|p| p > 100) {
+            return Err("the speed is 0 … 100 %".into());
+        }
+        if self.percent.is_some() && !(1..=MANUAL_MAX_MINUTES).contains(&self.minutes) {
+            return Err(format!(
+                "the duration is 1 … {MANUAL_MAX_MINUTES} minutes (it always ends by itself)"
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// For `costosd`: takes a manual-mode request if one waits (removing the
+/// file, so it acts once), checked; an unreadable one is an error.
+#[must_use]
+pub fn take_manual(state_dir: &Path) -> Option<Result<ManualRequest, String>> {
+    let path = state_dir.join(MANUAL_FILE);
+    let text = std::fs::read_to_string(&path).ok()?;
+    std::fs::remove_file(&path).ok()?;
+    Some(
+        serde_json::from_str::<ManualRequest>(&text)
+            .map_err(|e| format!("{}: {e}", path.display()))
+            .and_then(|r| r.validate().map(|()| r)),
+    )
+}
+
 /// The file that tells `costosd` "the clock was set by hand and is right
 /// now" (the same name as `costosd`'s `clock::CLOCK_SET_FILE`; a test
 /// there checks they agree). `costosd` releases the held metric samples
@@ -317,6 +369,13 @@ impl Doc {
     /// Asks `costosd` to acknowledge the alarms, as `user`.
     pub fn request_acknowledge(&self, user: &str) -> Result<(), String> {
         write_request(&self.state_dir, ACKNOWLEDGE_FILE, user)
+    }
+
+    /// Asks `costosd` for manual mode or automatic ([`ManualRequest`]).
+    pub fn request_manual(&self, r: &ManualRequest) -> Result<(), String> {
+        r.validate()?;
+        let text = serde_json::to_string(r).map_err(|e| e.to_string())?;
+        write_request(&self.state_dir, MANUAL_FILE, &text)
     }
 
     /// Hands counters from a backup to `costosd` ([`crate::backup`]).
@@ -758,6 +817,37 @@ mod tests {
     fn requests_and_dates() {
         let d = dir("req");
         let doc = Doc::open(&d, 10).unwrap();
+        assert_eq!(take_manual(&d), None);
+        let on = ManualRequest {
+            percent: Some(40),
+            minutes: 30,
+            user: "alex".into(),
+        };
+        doc.request_manual(&on).unwrap();
+        assert_eq!(take_manual(&d), Some(Ok(on)));
+        assert_eq!(take_manual(&d), None, "acts once");
+        let long = ManualRequest {
+            percent: Some(0),
+            minutes: MANUAL_MAX_MINUTES + 1,
+            user: "alex".into(),
+        };
+        assert!(doc.request_manual(&long).is_err(), "always ends by itself");
+        std::fs::write(
+            d.join(MANUAL_FILE),
+            r#"{"percent":101,"minutes":5,"user":"x"}"#,
+        )
+        .unwrap();
+        assert!(
+            matches!(take_manual(&d), Some(Err(_))),
+            "checked again on taking"
+        );
+        let auto = ManualRequest {
+            percent: None,
+            minutes: 0,
+            user: "alex".into(),
+        };
+        doc.request_manual(&auto).unwrap();
+        assert_eq!(take_manual(&d), Some(Ok(auto)));
         assert_eq!(take_acknowledge(&d), None);
         doc.request_acknowledge("alex").unwrap();
         assert_eq!(take_acknowledge(&d).as_deref(), Some("alex"));

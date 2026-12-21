@@ -340,6 +340,7 @@ pub fn changes(prev: &Snapshot, now: &Snapshot) -> Vec<Change> {
     let (was, is) = (prev.pump.percent > 0, now.pump.percent > 0);
     if !was && is {
         let why = match now.control.anti_seize.as_str() {
+            _ if now.manual.is_some() => "manual mode".to_owned(),
             "AntiSeize" => "anti-seize run".to_owned(),
             "Purge" => "purge at full speed".to_owned(),
             _ => delta_t(now),
@@ -352,6 +353,12 @@ pub fn changes(prev: &Snapshot, now: &Snapshot) -> Vec<Change> {
     } else if was && !is {
         let why = if now.inhibit {
             "inhibited".to_owned()
+        } else if now.manual.is_some() {
+            // Set to 0 % by hand.
+            "manual mode".to_owned()
+        } else if prev.manual.is_some() {
+            // Manual mode ended and automatic doesn't want the pump.
+            "manual mode ended".to_owned()
         } else if now.control.store_max_reached {
             "store maximum reached".to_owned()
         } else if !now.interventions.is_empty() {

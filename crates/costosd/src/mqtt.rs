@@ -96,7 +96,7 @@ struct Session {
     /// Logged that it is down (once per outage).
     told_down: bool,
     last_state: Option<Instant>,
-    last_trigger: Option<(bool, Vec<String>, bool, Vec<String>)>,
+    last_trigger: Option<msg::Trigger>,
     /// The configured sensors the discovery was sent for (`None`: not yet
     /// sent on this connection).
     discovered: Option<Vec<bool>>,

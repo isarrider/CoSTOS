@@ -29,6 +29,7 @@
 //! | `GET/POST /settings/sensors` | Which 1-Wire probe is which, offsets, the clone check (W2) |
 //! | `GET/POST /settings/system` | The control settings: ΔT, store maximum, speed, anti-seize, emergency limits, plausibility checks, heat quantity, store ([`system`], W5) |
 //! | `GET/POST /settings/integrations`, `POST …/password`, `POST …/test` | Alarm mails ([`mail`], ARCHITECTURE 6.7): the server, the recipients, what to mail; the password (a file of its own); a test mail |
+//! | `GET/POST /settings/manual` | Manual mode (ARCHITECTURE 7.1): the pump off, on or at a speed for 1 min … 12 h, through the request file [`doc::MANUAL_FILE`]; back to automatic. Only where CoSTOS drives the pump |
 //! | `GET /settings/diagnostics`, `GET /settings/diagnostics.txt` | The daemon's report on itself ([`diagnostics`], ARCHITECTURE 7.1): version, uptime, the watchdog and the HAT's counters, the clock, the metrics buffer, MQTT, the process; as a page or as plain text to paste |
 //! | `GET/POST /settings/mqtt`, `POST …/password`, `POST …/test` | MQTT and Home Assistant discovery ([`mqtt`], ARCHITECTURE 6.4), off until switched on: the broker, the topics; the password (a file of its own); a login test that publishes nothing |
 //! | `GET /settings/review`, `POST /settings/apply`, `POST /settings/discard` | The draft's changes against the revision in use, apply or discard |
@@ -444,6 +445,7 @@ pub fn router(state: AppState) -> Router {
         .route("/settings/mqtt", get(mqtt_page).post(mqtt_post))
         .route("/settings/mqtt/password", post(mqtt_password_post))
         .route("/settings/mqtt/test", post(mqtt_test_post))
+        .route("/settings/manual", get(manual_page).post(manual_post))
         .route("/settings/diagnostics", get(diagnostics_page))
         .route("/settings/diagnostics.txt", get(diagnostics_text))
         .route("/api/diagnostics", get(api_diagnostics))
@@ -1875,6 +1877,119 @@ async fn alarms_post(
     Html(page::alarms(who, snap.as_deref(), Some((msg.0, &msg.1))).into_string()).into_response()
 }
 
+/// Settings → Manual mode's form: `mode` is `auto`, `off`, `on` or
+/// `percent` (with `percent`), `minutes` the duration.
+#[derive(serde::Deserialize)]
+struct ManualForm {
+    csrf: String,
+    mode: String,
+    #[serde(default)]
+    percent: Option<String>,
+    #[serde(default)]
+    minutes: Option<String>,
+}
+
+async fn manual_page(
+    State(auth): State<Arc<Auth>>,
+    State(latest): State<watch::Receiver<Latest>>,
+    headers: HeaderMap,
+) -> Response {
+    let Some((_, s)) = current(&auth, &headers) else {
+        return to_login("/settings/manual");
+    };
+    let snap = latest_snapshot(&latest);
+    let who = page::Who {
+        user: &s.user,
+        csrf: &s.csrf,
+    };
+    Html(page::manual(who, snap.as_deref(), None).into_string()).into_response()
+}
+
+/// The form as a request, or what is wrong with it.
+fn manual_request(f: &ManualForm, user: &str) -> Result<doc::ManualRequest, String> {
+    let num = |v: &Option<String>, what: &str| -> Result<u32, String> {
+        v.as_deref()
+            .unwrap_or("")
+            .trim()
+            .parse::<u32>()
+            .map_err(|_| format!("{what}: a whole number, please"))
+    };
+    let percent = match f.mode.as_str() {
+        "auto" => None,
+        "off" => Some(0),
+        "on" => Some(100),
+        "percent" => {
+            let p = num(&f.percent, "speed")?;
+            if !(1..=100).contains(&p) {
+                return Err("speed: 1 … 100 %".into());
+            }
+            Some(u8::try_from(p).map_err(|e| e.to_string())?)
+        }
+        _ => return Err("choose off, on or a speed".into()),
+    };
+    let minutes = if percent.is_some() {
+        num(&f.minutes, "duration")?
+    } else {
+        0
+    };
+    let r = doc::ManualRequest {
+        percent,
+        minutes,
+        user: user.to_owned(),
+    };
+    r.validate()?;
+    Ok(r)
+}
+
+async fn manual_post(
+    State(auth): State<Arc<Auth>>,
+    State(doc): State<Arc<doc::Doc>>,
+    State(latest): State<watch::Receiver<Latest>>,
+    headers: HeaderMap,
+    Form(f): Form<ManualForm>,
+) -> Response {
+    let s = match check_post(&auth, &headers, &f.csrf) {
+        Ok((_, s)) => s,
+        Err(r) => return r,
+    };
+    let snap = latest_snapshot(&latest);
+    let msg = if snap.as_deref().is_some_and(|x| !page::drives(&x.mode)) {
+        (
+            false,
+            "Not in shadow mode: the BX drives the pump.".to_owned(),
+        )
+    } else {
+        match manual_request(&f, &s.user) {
+            Err(e) => (false, e),
+            Ok(r) => {
+                let d = Arc::clone(&doc);
+                let auto = r.percent.is_none();
+                match blocking(move || d.request_manual(&r)).await {
+                    Some(Ok(())) => {
+                        eprintln!("web: {} asked for manual mode: {}", s.user, f.mode);
+                        (
+                            true,
+                            if auto {
+                                "Asked: automatic again within a second.".to_owned()
+                            } else {
+                                "Asked: CoSTOS switches within a second (reload to see it)."
+                                    .to_owned()
+                            },
+                        )
+                    }
+                    Some(Err(e)) => (false, e),
+                    None => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                }
+            }
+        }
+    };
+    let who = page::Who {
+        user: &s.user,
+        csrf: &s.csrf,
+    };
+    Html(page::manual(who, snap.as_deref(), Some((msg.0, &msg.1))).into_string()).into_response()
+}
+
 async fn clock_page(
     State(auth): State<Arc<Auth>>,
     State(latest): State<watch::Receiver<Latest>>,
@@ -2631,6 +2746,92 @@ mod tests {
             vm: Arc::new(vmhistory::Cache::default()),
             diag: Arc::new(RwLock::new(None)),
         }
+    }
+
+    /// Manual mode: login, the form becomes a request file the daemon
+    /// takes; bad values and shadow mode are refused; the overview shows
+    /// the banner while the daemon reports it active.
+    #[tokio::test]
+    async fn manual_mode_page() {
+        use crate::snapshot::{Manual, Mode};
+        let (tx, rx) = watch::channel::<Latest>(None);
+        let st = state(rx, 6);
+        let app = router(st.clone());
+        let dir = st.doc.state_dir().to_path_buf();
+        let r = send(app.clone(), "GET", "/settings/manual", None, None).await;
+        assert_eq!(r.0, StatusCode::SEE_OTHER, "login first");
+        let (cookie, csrf) = logged_in(&st, &app).await;
+        let mut snap = Snapshot::example();
+        snap.mode = Mode::Simulator { day: 0 };
+        tx.send_replace(Some(Arc::new(snap.clone())));
+        let r = send(app.clone(), "GET", "/settings/manual", Some(&cookie), None).await;
+        assert!(
+            r.3.contains("Start manual mode") && r.3.contains("safety supervisor still applies")
+        );
+        let post = |body: String| {
+            let (app, cookie) = (app.clone(), cookie.clone());
+            async move { send(app, "POST", "/settings/manual", Some(&cookie), Some(&body)).await }
+        };
+
+        let r = post(format!("csrf={csrf}&mode=percent&percent=40&minutes=30")).await;
+        assert!(r.3.contains("Asked:"), "{}", r.3);
+        assert_eq!(
+            doc::take_manual(&dir),
+            Some(Ok(doc::ManualRequest {
+                percent: Some(40),
+                minutes: 30,
+                user: "alex".into()
+            }))
+        );
+        for bad in [
+            "mode=percent&percent=0&minutes=30",
+            "mode=percent&percent=101&minutes=30",
+            "mode=on&minutes=0",
+            "mode=off&minutes=721",
+            "mode=off&minutes=x",
+            "mode=boost&minutes=5",
+        ] {
+            let r = post(format!("csrf={csrf}&{bad}")).await;
+            assert!(!r.3.contains("Asked:"), "{bad} accepted");
+            assert_eq!(doc::take_manual(&dir), None, "{bad}");
+        }
+        let r = post(format!("csrf={csrf}&mode=auto&minutes=0")).await;
+        assert!(r.3.contains("automatic again"));
+        assert_eq!(doc::take_manual(&dir).unwrap().unwrap().percent, None);
+
+        // Active: the page offers the way back, the overview a banner.
+        snap.manual = Some(Manual {
+            percent: 0,
+            until: "15:30".into(),
+            remaining_s: 1500,
+            by: "alex".into(),
+        });
+        tx.send_replace(Some(Arc::new(snap.clone())));
+        let r = send(app.clone(), "GET", "/settings/manual", Some(&cookie), None).await;
+        assert!(
+            r.3.contains("pump held off") && r.3.contains("25 min left"),
+            "{}",
+            r.3
+        );
+        assert!(r.3.contains("Back to automatic now"));
+        let r = send(app.clone(), "GET", "/", None, None).await;
+        assert!(
+            r.3.contains("Manual mode: pump held off until 15:30"),
+            "{}",
+            r.3
+        );
+
+        // Shadow mode: refused.
+        snap.mode = Mode::Shadow {
+            url: "http://x/".into(),
+        };
+        snap.manual = None;
+        tx.send_replace(Some(Arc::new(snap)));
+        let r = send(app.clone(), "GET", "/settings/manual", Some(&cookie), None).await;
+        assert!(r.3.contains("Not available here"));
+        let r = post(format!("csrf={csrf}&mode=on&minutes=5")).await;
+        assert!(r.3.contains("Not in shadow mode"));
+        assert_eq!(doc::take_manual(&dir), None);
     }
 
     /// Diagnostics: the page and the text need a login, the JSON a token;
