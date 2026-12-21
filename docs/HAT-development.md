@@ -698,8 +698,9 @@ any other part's. On the 1-Wire board 69 of 186 already didn't on
 ambiguous (R312's text is now nearest R324), R325 improved. On the
 All-Pt1000 board it is 145 of 210, and its new "REL" is nearer D18 than
 D7. Cosmetic: nothing electrical, and the board isn't wrong, only
-harder to read; at the bench, find a part by its pads (the KiCad file or
-an interactive BOM), not by the nearest text. To fix at the next change
+harder to read; at the bench, find a part by its pads, with the
+interactive BOM (below; bring-up, "Finding a part"), not by the nearest
+text. To fix at the next change
 of either board: references next to their own parts.
 
 **Order:** 2 × the onewire edition from `CoSTOS_HAT_RevB` on branch
@@ -730,6 +731,7 @@ for JLCPCB come out of the same run:
 | Order files | Gerbers + drill as one zip, the BOM, the placement file (Designator, Mid X, Mid Y, Layer, Rotation) for the BOM's parts | export fails | 🟢 |
 | Notes | Empty silkscreen (no part labels or polarity marks) | — (note only) | 🟡 |
 | Placement rotations | Corrections per footprint in `ROTATION_FIX`, empty until JLCPCB's preview shows a turned part at the first order | — | 🟡 check once |
+| Interactive BOM (`tools/fab/ibom.py`, 21 Dec 2026) | One HTML page per board in the artifact (`<board>/<board>_ibom.html`): find any part by its reference, see its pads and net, top and bottom; LCSC number, manufacturer part and tolerance from the JLCPCB BOM; the parts `fab.py` leaves off shown as DNP. Built because the silkscreen references are often ambiguous (check of 21 Dec). The ordered board's page is in [`docs/ibom/`](ibom/CoSTOS_HAT_RevB_ibom.html) | — (no check, always built) | 🟢 |
 
 It runs by itself on every push that touches a bundle (an upload branch
 made from main carries the job), and by hand for any branch: Actions →

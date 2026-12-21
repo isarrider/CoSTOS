@@ -607,7 +607,7 @@ file's silkscreen layers with KiCad 7; HAT-development 4.2):
 | Top, at each terminal | Pin names at every pin (PT1+ PT1−, 5V DQ GND twice, PWM GND FB, +5V REL) and the block names PT1, 1W-A, 1W-B | while wiring, HAT on the Pi | 🟢 the most useful text |
 | Top, at the LEDs | PWR, WD, FAULT, V_DRV, PUMP, 1W-A, 1W-B and REL (D7, not fitted on this order) next to each LED (4.8) | any time, HAT on the Pi | 🟢 |
 | Top, by the header | "CoSTOS 1-Wire HAT rev B 2026-12", so the revision shows with the HAT on the Pi (21 Dec) | any time | 🟢 |
-| Top, everywhere | The reference of every part (D2, R31, TP1–TP5, JP1, …), small. On this dense board many sit nearer a neighbour than their own part (about 70 of 186; HAT-development 4.2, 21 Dec): with a reference, find the part by its pads, not by the nearest text | bring-up, fault finding, with section 12 | 🟡 small, partly ambiguous |
+| Top, everywhere | The reference of every part (D2, R31, TP1–TP5, JP1, …), small. On this dense board many sit nearer a neighbour than their own part (about 70 of 186; HAT-development 4.2, 21 Dec): with a reference, find the part with the [interactive BOM](ibom/CoSTOS_HAT_RevB_ibom.html) (bring-up), not by the nearest text | bring-up, fault finding, with section 12 | 🟡 small, partly ambiguous |
 | Bottom | Board name and URL, the J6 and J2 pinouts with levels, every GPIO with its use, TP1–TP5 with their expected values, what each LED means (1.0 mm text) | before mounting, or with the HAT off | 🟡 hidden once on the Pi |
 | Bottom, lower left | `JLCJLCJLCJLC`: where JLCPCB prints its order number (choose "Order Number (Specify Position)" when ordering), so it can't land in the text above (21 Dec) | — | 🟢 |
 

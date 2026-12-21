@@ -14,6 +14,17 @@ installation connected. The pump only gets connected once `watchdog` and
 card to CoSTOS running in Docker on DietPi; section 7 explains why it
 runs as root and how it could run without.
 
+**Finding a part.** The top silkscreen is dense and many references sit
+nearer a neighbour than their own part (HAT-development 4.2, 21 Dec).
+Use the **interactive BOM** instead: type a reference (R312, TP2, D36…)
+or click a BOM line, and the board drawing highlights its pads, top and
+bottom; click a pad to see its whole net. One offline HTML page,
+[`docs/ibom/CoSTOS_HAT_RevB_ibom.html`](ibom/CoSTOS_HAT_RevB_ibom.html)
+(download and open it; GitHub shows only its source), made by
+`tools/fab/ibom.py` from the ordered board. Parts this order doesn't fit
+(REL1's driver, the test pads, fiducials, D29's TVS spots) are greyed
+out, not hidden.
+
 ## 1. What runs where
 
 | Step | Tool | Needs | Time | Cost/effort |
