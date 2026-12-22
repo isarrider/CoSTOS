@@ -88,6 +88,23 @@ pub struct Day {
     pub clouds: Clouds,
 }
 
+/// The UTC time of day for a local simulator second: the control always
+/// gets UTC (ARCHITECTURE 6.3, "Time"), the simulator's clock is the
+/// day's local time (its sun follows `utc_offset`).
+#[must_use]
+pub fn utc_time_of_day(local_seconds: u32, utc_offset_h: f32) -> costos_core::TimeOfDay {
+    // Whole seconds of the offset (±14 h at most, so this fits easily).
+    #[allow(clippy::cast_possible_truncation)]
+    let offset = (utc_offset_h * 3600.0).round() as i64;
+    let utc = i64::from(local_seconds)
+        .saturating_sub(offset)
+        .rem_euclid(86_400);
+    u32::try_from(utc)
+        .ok()
+        .and_then(costos_core::TimeOfDay::new)
+        .unwrap_or(costos_core::TimeOfDay::MIDNIGHT)
+}
+
 impl Day {
     /// A clear midsummer day (10 July, 15–29 °C).
     pub const SUMMER_CLEAR: Self = Self {

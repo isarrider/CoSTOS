@@ -41,7 +41,7 @@ pub mod weather;
 use costos_core::heat::{Counters, HeatConfig};
 use costos_core::monitor::{Alarms, MonitorConfig};
 use costos_core::solar::SolarConfig;
-use costos_core::{Duty, PlausibleRange, Seconds, TimeOfDay};
+use costos_core::{Duty, PlausibleRange, Seconds};
 use costos_cycle::{CycleConfig, CycleState, Offsets, Readings};
 use costos_safety::{Interventions, SafetyConfig};
 
@@ -263,7 +263,9 @@ pub fn run(scenario: &Scenario) -> Run {
             flow: Some(s4),
             ret: Some(s5),
         };
-        let time_of_day = TimeOfDay::new(t % 86_400).unwrap_or(TimeOfDay::MIDNIGHT);
+        // The control gets UTC, as from the daemon; the simulator's clock
+        // is the day's local time.
+        let time_of_day = weather::utc_time_of_day(t, s.day.utc_offset);
         let (next, out) = costos_cycle::step(
             &config,
             state,
