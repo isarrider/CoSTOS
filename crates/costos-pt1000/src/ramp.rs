@@ -459,6 +459,129 @@ mod tests {
         );
     }
 
+    /// The ramp model on its own, without a calibration: the duty is 0 at
+    /// the bottom of the ramp and 1 at the top, and between them it
+    /// follows the ngspice circuit to within 0.02 of duty at the nominal
+    /// `v_sat`. (The calibrated tests can't show an error that only
+    /// shifts or scales the duty: the straight-line correction absorbs
+    /// it. Over the range it still matters, as the 22 K curvature does.)
+    #[test]
+    fn the_ramp_model_alone_follows_the_circuit() {
+        let ramp = Ramp::new(&RampNetwork::REV_D, V_SAT_NOMINAL);
+        assert!(ramp.high_fraction(ramp.vl).abs() < 1e-12);
+        assert!((ramp.high_fraction(ramp.vh) - 1.0).abs() < 1e-12);
+        let d = Divider::REV_D;
+        for &(r, duty) in &SPICE {
+            let model = ramp.high_fraction(d.sense(r));
+            assert!((model - duty).abs() < 0.02, "{r} Ω: {model} vs {duty}");
+        }
+        // Half of the period is rising, half falling, in the proportion
+        // of the two exponentials: the duty at mid-ramp is neither end.
+        let mid = ramp.high_fraction(0.5 * (ramp.vl + ramp.vh));
+        assert!((0.3..0.7).contains(&mid), "{mid}");
+    }
+
+    /// Bisection needs a sign change; a function that is zero at the
+    /// lower end counts as rising from there (the root is found), one
+    /// that is zero only at the upper end does not, and a non-finite end
+    /// gives up.
+    #[test]
+    fn bisect_edges() {
+        let r = bisect(0.0, 1.0, |x| x - 0.25).unwrap();
+        assert!((r - 0.25).abs() < 1e-12);
+        assert!(bisect(0.0, 1.0, |x| x + 1.0).is_none());
+        assert!(bisect(0.0, 1.0, |x| 0.25 - x).is_some());
+        let at_lo = bisect(0.0, 1.0, |x| x).unwrap();
+        assert!(at_lo.abs() < 1e-12);
+        assert!(bisect(-1.0, 0.0, |x| x).is_none());
+        assert!(bisect(0.0, 1.0, |x| if x > 0.5 { f64::NAN } else { x - 0.25 }).is_none());
+        // A sign change to +∞ at the upper end is still no bracket.
+        assert!(
+            bisect(0.0, 1.0, |x| if x > 0.99 {
+                f64::INFINITY
+            } else {
+                x - 0.25
+            })
+            .is_none()
+        );
+    }
+
+    /// The self-test accepts a gain of 0.8…1.25 and an offset under 0.2:
+    /// references measured with a gain or an offset outside that are
+    /// refused, inside it accepted.
+    #[test]
+    fn self_test_limits_gain_and_offset() {
+        let ramp = Ramp::new(&RampNetwork::REV_D, V_SAT_NOMINAL);
+        let d = Divider::REV_D;
+        let fit = |gain: f64, offset: f64| {
+            // measured = (model − offset) / gain, so the fit finds a =
+            // gain and b = offset.
+            let m = |r: f64| (ramp.high_fraction(d.sense(r)) - offset) / gain;
+            Calibration::fit(
+                &RampNetwork::REV_D,
+                d,
+                &[(1000.0, m(1000.0)), (2000.0, m(2000.0))],
+            )
+        };
+        assert!(fit(1.0, 0.0).is_ok());
+        assert!(fit(0.85, 0.0).is_ok());
+        assert!(fit(1.2, 0.0).is_ok());
+        assert!(fit(1.0, 0.15).is_ok());
+        assert!(fit(1.0, -0.15).is_ok());
+        assert_eq!(fit(0.75, 0.0), Err(ConvertError::SelfTest));
+        assert_eq!(fit(1.3, 0.0), Err(ConvertError::SelfTest));
+        assert_eq!(fit(1.0, 0.25), Err(ConvertError::SelfTest));
+        assert_eq!(fit(1.0, -0.25), Err(ConvertError::SelfTest));
+        // Gain fine, offset too big, and the reverse: each alone refuses.
+        assert_eq!(fit(0.7, 0.1), Err(ConvertError::SelfTest));
+        assert_eq!(fit(1.1, 0.3), Err(ConvertError::SelfTest));
+    }
+
+    /// Past the ends of the ramp after the correction: a duty that maps
+    /// below the bottom is a short, above 3 kΩ an open sensor, even when
+    /// the raw duty is inside 0.005…0.995 (and a raw duty past those
+    /// limits is refused whatever the correction).
+    #[test]
+    fn range_ends_after_the_correction() {
+        let ramp = Ramp::new(&RampNetwork::REV_D, V_SAT_NOMINAL);
+        let d = Divider::REV_D;
+        // An offset of 0.05: measured = model + 0.05.
+        let m = |r: f64| ramp.high_fraction(d.sense(r)) + 0.05;
+        let cal = Calibration::fit(
+            &RampNetwork::REV_D,
+            d,
+            &[(1000.0, m(1000.0)), (2000.0, m(2000.0))],
+        )
+        .unwrap();
+        assert_eq!(cal.path_ohms(0.02), Err(ConvertError::BelowRange));
+        assert_eq!(cal.path_ohms(0.99), Err(ConvertError::AboveRange));
+        assert_eq!(cal.path_ohms(0.999), Err(ConvertError::AboveRange));
+        assert_eq!(cal.path_ohms(0.001), Err(ConvertError::BelowRange));
+        assert_eq!(cal.path_ohms(f64::NAN), Err(ConvertError::BelowRange));
+        let r = cal.path_ohms(m(1500.0)).unwrap();
+        assert!((r - 1500.0).abs() < 0.01, "{r}");
+    }
+
+    /// The raw limits hold on their own: with a gain of 0.85 a raw duty of
+    /// 0.99 still maps inside the ramp (to about 0.84, below the 0.90 that
+    /// 3 kΩ gives) and converts, but 0.996 is refused as an open sensor
+    /// although the corrected value would convert too: a line high for
+    /// 99.6 % of the period is no reading.
+    #[test]
+    fn raw_duty_limits_hold_whatever_the_correction() {
+        let ramp = Ramp::new(&RampNetwork::REV_D, V_SAT_NOMINAL);
+        let d = Divider::REV_D;
+        let m = |r: f64| ramp.high_fraction(d.sense(r)) / 0.85;
+        let cal = Calibration::fit(
+            &RampNetwork::REV_D,
+            d,
+            &[(1000.0, m(1000.0)), (2000.0, m(2000.0))],
+        )
+        .unwrap();
+        assert!(cal.path_ohms(0.99).is_ok());
+        assert_eq!(cal.path_ohms(0.996), Err(ConvertError::AboveRange));
+    }
+
     /// Forgetting the 50 Ω would read about 13 K high.
     #[test]
     fn series_resistance_matters() {

@@ -39,10 +39,18 @@ pub fn temperature(r: f64) -> f64 {
     // Below 0 °C: Newton on the full equation, from the quadratic's root.
     for _ in 0..4 {
         let f = resistance(t) - r;
-        let df = R0 * (A + 2.0 * B * t + C * (4.0 * t * t * t - 300.0 * t * t));
-        t -= f / df;
+        t -= f / slope_below_zero(t);
     }
     t
+}
+
+/// dR/dt of the full equation below 0 °C, Ω/K: the derivative of
+/// `R0·(1 + A·t + B·t² + C·(t − 100)·t³)` is
+/// `R0·(A + 2B·t + C·(4t³ − 300t²))`. Newton converges even with a
+/// rough slope (the C term is tiny), so the inverse alone can't show an
+/// error here; the test checks it against a finite difference instead.
+fn slope_below_zero(t: f64) -> f64 {
+    R0 * (A + 2.0 * B * t + C * (4.0 * t * t * t - 300.0 * t * t))
 }
 
 /// Ω per K around `t` (3.85 at 0 °C): turns a resistance error into K.
@@ -81,5 +89,31 @@ mod tests {
             t += 0.5;
         }
         assert!((sensitivity(0.0) - 3.908).abs() < 0.001);
+    }
+
+    /// The Newton slope is the true derivative of the below-zero equation
+    /// (central difference, 1 mK step) over −50…−1 °C, to 1 ppm; a slope
+    /// that is only roughly right would still converge, so `round_trip`
+    /// can't catch it.
+    #[test]
+    fn newton_slope_is_the_derivative() {
+        let mut t = -50.0;
+        while t <= -1.0 {
+            let h = 1e-3;
+            let numeric = (resistance(t + h) - resistance(t - h)) / (2.0 * h);
+            let exact = slope_below_zero(t);
+            assert!(
+                ((exact - numeric) / numeric).abs() < 1e-6,
+                "{t} °C: {exact} vs {numeric}"
+            );
+            t += 0.5;
+        }
+        // The tolerance is tight enough to see the C term: at −50 °C it is
+        // about 0.13 % of the slope, 1 300 times the 1 ppm allowed.
+        let c_share = R0 * C * (4.0 * (-50.0_f64).powi(3) - 300.0 * 2500.0);
+        assert!(
+            (c_share / slope_below_zero(-50.0)).abs() > 1e-3,
+            "{c_share}"
+        );
     }
 }

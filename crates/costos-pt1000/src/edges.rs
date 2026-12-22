@@ -269,4 +269,181 @@ mod tests {
         let e = edges(0.5, 0.0001, 200, 0.0, 0.0, &mut Noise::new(1));
         assert_eq!(decode(&e, &EdgeConfig::REV_D), Err(EdgeError::Noise));
     }
+
+    /// Ideal edges (no jitter) for a list of `(period s, high fraction)`,
+    /// back to back from t = 1 s, ending with a rising edge.
+    fn ideal(periods: &[(f64, f64)]) -> Vec<Edge> {
+        let mut out = Vec::new();
+        let mut t = 1.0_f64;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let ns = |t: f64| (t * 1e9).round() as u64;
+        for &(p, h) in periods {
+            out.push(Edge {
+                t_ns: ns(t),
+                rising: true,
+            });
+            out.push(Edge {
+                t_ns: ns(t + h * p),
+                rising: false,
+            });
+            t += p;
+        }
+        out.push(Edge {
+            t_ns: ns(t),
+            rising: true,
+        });
+        out
+    }
+
+    /// The median of an odd count is the middle value, of an even count
+    /// the mean of the two middle ones (step 2 and 3 of the module docs).
+    #[test]
+    fn median_odd_and_even() {
+        assert!((median(&mut [3.0, 1.0, 2.0]) - 2.0).abs() < 1e-12);
+        assert!((median(&mut [4.0, 1.0, 3.0, 2.0]) - 2.5).abs() < 1e-12);
+        assert!((median(&mut [7.0]) - 7.0).abs() < 1e-12);
+        assert!((median(&mut [2.0, 1.0]) - 1.5).abs() < 1e-12);
+        assert!(median(&mut []).is_nan());
+    }
+
+    /// Exactly `min_periods` usable periods are enough; one fewer is not.
+    #[test]
+    fn min_periods_is_inclusive() {
+        let cfg = EdgeConfig::REV_D;
+        let e = ideal(&vec![(0.0138, 0.3); cfg.min_periods]);
+        assert_eq!(decode(&e, &cfg).unwrap().used, cfg.min_periods);
+        let e = ideal(&vec![(0.0138, 0.3); cfg.min_periods - 1]);
+        assert_eq!(decode(&e, &cfg), Err(EdgeError::TooFew));
+    }
+
+    /// The noise limit is "more than `max_rate` edges per second": a
+    /// window exactly at the limit is still decoded, and a single edge
+    /// (no span to divide by) is too few periods, not noise.
+    #[test]
+    fn noise_limit_is_exclusive_and_needs_a_span() {
+        // 41 edges (20 periods) spanning 0.1 s: 410 edges/s.
+        let cfg = EdgeConfig {
+            max_rate: 410.0,
+            ..EdgeConfig::REV_D
+        };
+        let e = ideal(&vec![(0.005, 0.3); 20]);
+        assert!(decode(&e, &cfg).is_ok());
+        let tighter = EdgeConfig {
+            max_rate: 409.0,
+            ..cfg
+        };
+        assert_eq!(decode(&e, &tighter), Err(EdgeError::Noise));
+        let one = [Edge {
+            t_ns: 1,
+            rising: true,
+        }];
+        assert_eq!(decode(&one, &EdgeConfig::REV_D), Err(EdgeError::TooFew));
+    }
+
+    /// A period whose edges carry the same timestamp (rise and fall
+    /// together, or fall and the next rise) is no measurement: it is
+    /// skipped, not counted and then rejected.
+    #[test]
+    fn coincident_edges_are_not_a_period() {
+        // A zero high time in the middle, then a full one (fall = rise).
+        let mut p = vec![(0.0138, 0.3); 30];
+        p[10] = (0.0138, 0.0);
+        p[20] = (0.0138, 1.0);
+        let d = decode(&ideal(&p), &EdgeConfig::REV_D).unwrap();
+        // Periods 10 and 20 are skipped: 28 used, none rejected.
+        assert_eq!((d.used, d.rejected), (28, 0), "{d:?}");
+        assert!((d.high_fraction - 0.3).abs() < 1e-9);
+    }
+
+    /// A period 5 % longer than the rest (a late interrupt) is dropped by
+    /// the ±2 % rule even when its duty looks normal; one 1 % longer is
+    /// kept.
+    #[test]
+    fn period_tolerance_rejects_stretched_periods() {
+        let mut p = vec![(0.0138, 0.3); 30];
+        p[15] = (0.0138 * 1.05, 0.3);
+        let d = decode(&ideal(&p), &EdgeConfig::REV_D).unwrap();
+        assert_eq!((d.used, d.rejected), (29, 1), "{d:?}");
+        p[15] = (0.0138 * 1.01, 0.3);
+        let d = decode(&ideal(&p), &EdgeConfig::REV_D).unwrap();
+        assert_eq!((d.used, d.rejected), (30, 0), "{d:?}");
+    }
+
+    /// The generator is xorshift64* (Vigna): the first values for seed 1
+    /// as computed independently (Python, 64-bit wrapping arithmetic), so
+    /// the simulations stay repeatable across changes.
+    #[test]
+    fn noise_is_xorshift64_star() {
+        let mut n = Noise::new(1);
+        for want in [
+            0.280_835_050_050_359_47,
+            0.671_137_253_026_676_4,
+            0.725_846_145_283_366_8,
+        ] {
+            assert!((n.uniform() - want).abs() < 1e-15);
+        }
+    }
+
+    /// Uniform in [0, 1) with mean ½ and variance 1/12; the Gaussian has
+    /// mean 0 and standard deviation 1 (100 000 draws).
+    #[test]
+    fn noise_distributions() {
+        let mut n = Noise::new(3);
+        let k = 100_000;
+        let (mut s, mut s2) = (0.0, 0.0);
+        for _ in 0..k {
+            let u = n.uniform();
+            assert!((0.0..1.0).contains(&u));
+            s += u;
+            s2 += u * u;
+        }
+        let kf = f64::from(k);
+        assert!((s / kf - 0.5).abs() < 0.005);
+        assert!((s2 / kf - (s / kf).powi(2) - 1.0 / 12.0).abs() < 0.002);
+        let (mut g, mut g2) = (0.0, 0.0);
+        for _ in 0..k {
+            let x = n.gauss();
+            g += x;
+            g2 += x * x;
+        }
+        assert!((g / kf).abs() < 0.02);
+        assert!((g2 / kf - 1.0).abs() < 0.02);
+    }
+
+    /// The jitter only ever delays (interrupt latency), by |N(0, σ)| with
+    /// mean σ·√(2/π); late interrupts add 0.2–2 ms on top.
+    #[test]
+    fn synthetic_delays() {
+        let period = 0.0138;
+        let delays = |jitter: f64, late: f64| -> Vec<f64> {
+            let e = edges(0.3, period, 2000, jitter, late, &mut Noise::new(5));
+            // Without delays, rising edges sit at 1 s + k·period; with
+            // these delays (< period) each stays in its own slot.
+            e.iter()
+                .filter(|x| x.rising)
+                .enumerate()
+                .map(|(k, x)| {
+                    #[allow(clippy::cast_precision_loss)]
+                    let ideal = 1.0 + k as f64 * period;
+                    #[allow(clippy::cast_precision_loss)]
+                    let t = x.t_ns as f64 * 1e-9;
+                    t - ideal
+                })
+                .collect()
+        };
+        let d = delays(20e-6, 0.0);
+        assert!(d.iter().all(|&x| x > -1e-9 && x < 120e-6), "only delays");
+        #[allow(clippy::cast_precision_loss)]
+        let mean = d.iter().sum::<f64>() / d.len() as f64;
+        let want = 20e-6 * (2.0 / std::f64::consts::PI).sqrt();
+        assert!((mean - want).abs() < 1.5e-6, "{mean} vs {want}");
+        let d = delays(0.0, 1.0);
+        assert!(
+            d.iter()
+                .all(|&x| (0.2e-3 - 1e-9..2.0e-3 + 1e-9).contains(&x))
+        );
+        #[allow(clippy::cast_precision_loss)]
+        let mean = d.iter().sum::<f64>() / d.len() as f64;
+        assert!((mean - 1.1e-3).abs() < 0.05e-3, "{mean}");
+    }
 }
