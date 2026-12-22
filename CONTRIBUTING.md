@@ -20,6 +20,12 @@ only reading them makes them obvious.
 | A sensor fault never counts as "cold" or "warm": unknown means pump off | ([ARCHITECTURE 4.2](docs/ARCHITECTURE.md#42-software-layer)) | Unit and property tests |
 | The replay days in `tests/replay/` stay unchanged, and every day keeps ≥ 99 % agreement with the BX Plus | They are the reference for "does CoSTOS decide like the old controller" ([ARCHITECTURE 8.1](docs/ARCHITECTURE.md#81-replay-data-and-what-it-shows-about-the-bx-plus)) | `costos-replay` tests |
 
+## New features are paused
+
+Since 22 December 2026 shadow mode on the real system comes first: only
+fixes, security updates, documentation and the hardware go on
+([ARCHITECTURE 9](docs/ARCHITECTURE.md#development-pause-shadow-mode-comes-first)).
+
 ## Code
 
 - **Comment generously.** Explain *why*, not only what: the physical

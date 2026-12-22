@@ -12,8 +12,12 @@ configured completely through a web interface.
 > hardware is not.** Control, safety, simulation, the daemon, the web
 > interface and shadow mode (CoSTOS computing beside the existing RESOL
 > controller, switching nothing) are done. The HAT (rev B) is ready to
-> order and not yet bench-tested. **Shadow mode is ready to try; don't
-> let CoSTOS drive a real pump yet.** When it is, this README will say so.
+> order and not yet bench-tested. **Don't let CoSTOS drive a real pump
+> yet.** When it may, this README will say so.
+>
+> **New features are paused since 22 December 2026; the next step is
+> shadow mode on the real system.** Until its results are in, only fixes
+> go in ([what that means](docs/ARCHITECTURE.md#development-pause-shadow-mode-comes-first)).
 
 ## Why
 

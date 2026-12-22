@@ -8,7 +8,9 @@ Waiting: the RevB board (ready to order), its bench test, the DS18B20s,
 and weeks of shadow mode on the real system before the switch-over (9).
 MQTT with Home Assistant discovery is built (6.8, off until switched on).
 Manual mode is built (7.1, 21 Dec).
-Not built: the setup wizard (10.2). Each section says
+Not built: the setup wizard (10.2).
+**New features are paused since 22 Dec 2026: shadow mode on the real
+system comes first (section 9, "Development pause").** Each section says
 what is implemented and what is still a plan; where the two differ, the
 "Implemented" notes are right.
 
@@ -3002,6 +3004,36 @@ the HAT's watchdog holding its output off. Phase 2 is `costosd` with no
 option (the HAT is the default) and the switch on CoSTOS. The steps from a new board to both:
 [bring-up.md](bring-up.md).
 
+#### Development pause: shadow mode comes first
+
+**Decided by the owner on 22 Dec 2026:** no new features for now; the next
+step is shadow mode on the Pi.
+
+**Why.** Everything that can be tested without the real system has been:
+simulation, the recorded days, every fault of vbus2influx, the image on an
+ARM machine (8.11). What is unknown now is how CoSTOS does beside the real
+BX for weeks, and more code doesn't answer that. A program that stands
+still is also easier to judge: a new image restarts the comparison and
+raises the question which version a difference came from.
+
+| Step | State on 22 Dec 2026 |
+|---|---|
+| Start CoSTOS on the Pi with `--shadow` (below; no HAT needed) | 🟡 next, by the owner |
+| Look at the log after a few days, then evaluate it (`tools/shadow/evaluate.py`, below) | 🟡 after the start |
+| 🟢 "Phase 1 is done": at least 14 complete days, 5 sunny and 3 mixed ones among them | 🟡 open; takes longer in winter |
+
+| Meanwhile | |
+|---|---|
+| Fixes for what shadow mode shows, with a test each | 🟢 yes |
+| Security updates of dependencies; corrections of the documentation | 🟢 yes |
+| The hardware: ordering the board and the DS18B20s, their documentation and bench test (10.2 H3, H5) | 🟢 yes, independent of the pause |
+| Settings (e.g. S1's offset) | 🟡 one at a time, with a note in the revision, so the log stays readable |
+| New features, rewrites, version updates without a reason | 🔴 not until the pause ends |
+
+Only update the image on the Pi for a fix that matters there, and save the
+log first (below). **The pause ends** when the owner says so, at the latest
+with the verdict of phase 1.
+
 #### Running shadow mode
 
 ```sh
@@ -3136,8 +3168,9 @@ fallback.
    push (M3), the Docker image, systemd (6.3, 6.6).
 5. Web interface: overview, setup wizard, all settings pages, users/login,
    manual mode. *Done* except the setup wizard (7).
-6. Shadow mode on the real system. *Ready* (`--shadow`, 9); waits for the
-   owner to start it on the Pi.
+6. Shadow mode on the real system. ***Next***: ready (`--shadow`, 9),
+   waits for the owner to start it on the Pi. New features are paused
+   until then and while it runs (9, "Development pause").
 7. Heat quantity, optional functions (cooling, tube collector, frost).
    *Heat quantity done* (6.2); collector cooling and recooling decided
    against for the reference installation (6.2); tube collector function
@@ -3227,6 +3260,9 @@ numbers: **H** hardware, **SW** software, **M** milestone work. "S" with a
 number always means a **sensor** (S1–S10, installation.md); the software
 items were called S1–S14 until 2 Dec 2026 and were renamed SW1–SW14 so
 the two don't collide (older commit messages still use the old names).
+
+**Paused since 22 Dec 2026** for shadow mode (9, "Development pause"):
+of this list only the hardware items (H) go on.
 
 | # | Topic | What is open | Depends on | Effort | Rating |
 |---|---|---|---|---|---|
