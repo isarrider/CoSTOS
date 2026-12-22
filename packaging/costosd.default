@@ -10,6 +10,3 @@ COSTOSD_ARGS="--hat --shadow http://localhost:11110/"
 # After the changeover, CoSTOS drives the pump (no options: the HAT):
 #COSTOSD_ARGS=""
 
-# Local time for the anti-seize window, the night check and the daily
-# totals.
-TZ=Europe/Berlin

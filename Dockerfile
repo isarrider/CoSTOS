@@ -11,7 +11,7 @@
 #
 # Run in shadow mode on the Pi that runs vbus2influx:
 #   docker run -d --name costos --network host \
-#     -v costos:/data -e TZ=Europe/Berlin \
+#     -v costos:/data \
 #     ghcr.io/isarrider/costos --shadow http://localhost:11110/
 # (vbus2influx elsewhere: its address instead of localhost.)
 #
@@ -23,7 +23,7 @@
 # or power cut, and again after the stall guard ends a hung daemon
 # (docs/bring-up.md 6.4).
 #   docker run -d --name costos --restart unless-stopped --network host --privileged \
-#     -v costos:/data -e TZ=Europe/Berlin \
+#     -v costos:/data \
 #     ghcr.io/isarrider/costos --hat --shadow http://localhost:11110/
 # (after a boot the metrics wait until the host's kernel reports the
 # clock synchronized; the container shares that kernel, no mount needed).
@@ -76,8 +76,8 @@ RUN case "$TARGETARCH" in \
 FROM scratch
 COPY --from=build /costosd /costosd
 COPY --from=build /costos-bringup /costos-bringup
-# Local time for the anti-seize window and the night check.
-ENV TZ=Europe/Berlin
+# No TZ: CoSTOS works in UTC, and how times are shown is a setting
+# (Settings → Time display, ARCHITECTURE 6.3).
 # The state directory is fixed to the mount point. Without arguments
 # after the image name it runs the HAT; everything else of an
 # installation is set on the web interface. Bring-up and development
