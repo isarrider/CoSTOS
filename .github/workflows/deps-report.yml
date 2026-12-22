@@ -1,0 +1,49 @@
+# The monthly dependency report (tools/deps/report.py, ARCHITECTURE 8.9):
+# what is behind (Rust, direct and indirect crates, GitHub Actions, the
+# Docker base image), as the job summary and as an issue.
+#
+# A report, no pull requests: each update stays a deliberate commit with
+# the full checks (CONTRIBUTING). The issue of the month before is closed
+# when the new one opens, so at most one is open; GitHub mails new issues
+# to the repository's watchers.
+name: Dependency report
+
+on:
+  schedule:
+    # The 1st of every month, 06:41 UTC (off the hour, when scheduled
+    # runs bunch up).
+    - cron: "41 6 1 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # The pinned Rust (rust-toolchain.toml): cargo update resolves for
+      # its rust-version, as a real update would.
+      - run: rustup toolchain install
+      - name: Write the report
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 tools/deps/report.py > report.md
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Open this month's issue, close the earlier ones
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="Dependency report $(date -u +%Y-%m)"
+          gh label create dependency-report --color 0E8A16 \
+            --description "The monthly dependency report" --force
+          # Earlier reports (and an earlier run this month) are closed:
+          # only the newest stays open.
+          for n in $(gh issue list --label dependency-report --state open \
+                       --json number --jq '.[].number'); do
+            gh issue close "$n" --comment "Superseded by the report of $(date -u +%Y-%m-%d)."
+          done
+          gh issue create --title "$title" --label dependency-report --body-file report.md
