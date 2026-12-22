@@ -2748,8 +2748,12 @@ failing the report. The first run here (22 Dec 2026, from the
 workspace, so without the GitHub and Debian answers): 12 direct
 dependencies 🟢; 5 🟡 (jiff 1.1.1, libc, proptest 1.12, tokio 1.55,
 ureq 3.6); 3 🔴 (maud 0.28, sha2 0.11, zstd 0.14); 35 indirect updates,
-2 held back. To repeat: `python3 tools/deps/report.py` from the
-repository root.
+2 held back. The first run in CI the same day (issue #4) added what
+the workspace couldn't reach: Rust 1.97.1 pinned, 1.100.1 out (🔴, the
+planned move); six actions a major version behind (🔴: checkout and
+upload-artifact v4 → v7, the four Docker actions one major each); the
+build stage on Debian bookworm, trixie stable (🟡). To repeat:
+`python3 tools/deps/report.py` from the repository root.
 
 ### 8.10 Crash consistency (`tools/crash/`)
 
