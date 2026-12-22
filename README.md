@@ -55,6 +55,11 @@ Built (✅) and planned (🔲):
   watchdogs, plausibility checks on every sensor, and a safety layer that
   can only switch things off, never on. See
   [Safety](docs/ARCHITECTURE.md#4-safety).
+- ✅ **UTC inside, your time on the screen**: CoSTOS works in UTC (no
+  daylight-saving jumps; the anti-seize start and the night window are
+  UTC times), and every page shows times in your browser's zone or a
+  fixed one (Settings → Time display). See
+  [Runtime](docs/ARCHITECTURE.md#63-runtime).
 - ✅ **Settings → Diagnostics**: version and commit, uptime, the
   watchdog's self-test, heartbeat and trip, the 1-Wire fault counts per
   sensor, the clock, the metrics buffer, MQTT, the Pi's temperature and
@@ -159,7 +164,7 @@ expected differences to the BX: [ARCHITECTURE 9](docs/ARCHITECTURE.md#running-sh
 ```sh
 docker volume create costos   # once: the state (settings, counters, alarms)
 docker run -d --name costos --restart unless-stopped --network host \
-  -v costos:/data -e TZ=Europe/Berlin \
+  -v costos:/data \
   ghcr.io/isarrider/costos --shadow http://localhost:11110/
 ```
 

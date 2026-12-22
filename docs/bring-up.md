@@ -351,7 +351,7 @@ Docker, `packaging/` has a systemd unit and its settings file:
 sudo install -m 755 costosd costos-bringup /usr/local/bin/
 sudo install -m 644 packaging/costosd.service /etc/systemd/system/
 sudo install -m 644 packaging/costosd.default /etc/default/costosd
-sudoedit /etc/default/costosd          # mode, metrics, web, TZ
+sudoedit /etc/default/costosd          # mode (--hat, --shadow URL)
 sudo systemctl daemon-reload
 sudo systemctl enable --now costosd
 journalctl -u costosd -f               # the log
@@ -525,7 +525,6 @@ measures S2–S10 itself and decides alongside (section 4).
 docker run -d --name costos --restart unless-stopped --network host \
   --privileged --stop-timeout 20 \
   -v costos:/data \
-  -e TZ=Europe/Berlin \
   ghcr.io/isarrider/costos --hat --shadow http://localhost:11110/
 ```
 
@@ -664,7 +663,7 @@ systemctl show -p RuntimeWatchdogUSec      # → RuntimeWatchdogUSec=15s
 # 3. CoSTOS with Docker's restart policy (required: it starts CoSTOS
 #    after a reboot or power cut, and the stall guard needs it):
 docker run -d --name costos --restart unless-stopped --network host \
-  --privileged --stop-timeout 20 -v costos:/data -e TZ=Europe/Berlin \
+  --privileged --stop-timeout 20 -v costos:/data \
   ghcr.io/isarrider/costos
 
 # 4. Check:
@@ -815,7 +814,6 @@ docker run -d --name costos --restart unless-stopped --network host \
   -v /sys:/sys \
   --cap-drop ALL \
   -v costos:/data \
-  -e TZ=Europe/Berlin \
   ghcr.io/isarrider/costos --hat --shadow http://localhost:11110/
 ```
 
