@@ -2756,6 +2756,19 @@ upload-artifact v4 → v7, the four Docker actions one major each); the
 build stage on Debian bookworm, trixie stable (🟡). To repeat:
 `python3 tools/deps/report.py` from the repository root.
 
+**What was done with the first report** (22 Dec 2026), one commit each,
+tried on a throwaway branch in CI first:
+
+| Update | What changed for CoSTOS | Checked | Rating |
+|---|---|---|---|
+| `cargo update` (jiff, libc, proptest, tokio, ureq, 35 indirect) | nothing in the code. ureq 3.6 made aws-lc-rs (C and assembly) its default TLS; CoSTOS uses ureq without TLS, so none of it is built in | all tests, `cargo tree` | 🟢 |
+| sha2 0.10 → 0.11 (API tokens' hashes) | nothing in the code; the second, older set of hash crates leaves the tree | all tests | 🟢 |
+| maud 0.27 → 0.28 (the pages' HTML) | names: `Markup` → `Html`, `Render` → `ToHtml`, `PreEscaped` → `Html::from_already_escaped_const` (fixed strings only, so user input can't go in unescaped there) | 16 pages from the old and the new build: the same HTML apart from numbers and tokens | 🟢 |
+| zstd 0.13 → 0.14 (metric buffer, history blocks) | nothing in the code; the C library built in goes from 1.5.7 to 1.6.0 | 600 blocks written by each version, read by the other | 🟢 |
+| Rust 1.97.1 → 1.100.1 | one new clippy lint, one place (a fuzz test) | CI: tests, `no_std` build, both image architectures | 🟢 |
+| GitHub Actions, six major versions | Node 24; the inputs used here are the same | every workflow run once | 🟢 |
+| Docker build stage bookworm → trixie | nothing: the image is `FROM scratch` with static binaries | both architectures built | 🟢 |
+
 ### 8.10 Crash consistency (`tools/crash/`)
 
 **Why.** The Pi will lose power (a fuse, a storm, someone pulling the
