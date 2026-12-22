@@ -2685,6 +2685,66 @@ Monday morning; a failed scheduled run is mailed by GitHub. Locally:
 | Yanked: serde / serde_core / serde_derive 1.0.229, pin-project-lite 0.2.18 | no known effect | updated to 1.0.230 and 0.2.19 | 🟢 |
 | Wildcard path dependencies between the workspace's crates | no: they are never published | `publish = false` for the workspace, which says so | 🟢 |
 
+### 8.10 Crash consistency (`tools/crash/`)
+
+**Why.** The Pi will lose power (a fuse, a storm, someone pulling the
+plug) and the daemon can die mid-write (the stall guard, the OOM killer,
+a `docker kill`). Every file CoSTOS keeps must come back whole: a
+damaged counters file would stop the start (on purpose: the yield
+statistics never restart from zero without a word), a damaged settings
+revision would fall back to an older one, a lost `users.json` would
+mean the setup code again.
+
+**The rule** (22 Dec 2026). Every file in the state directory is written
+through one function, `costos_config::atomic::write` (or
+`write_private` for secrets): a temporary `.<name>.tmp` beside the
+target, `fsync`, `rename` over the target, `fsync` of the directory. A
+reader sees the old file or the new one; the event log appends lines
+and only its rewrite to the newest entries goes through `atomic`.
+
+| Writer | Before | Now | Rating |
+|---|---|---|---|
+| settings revisions and draft (`costos-config` store) | temp, fsync, rename, dir fsync | the same, via `atomic` | 🟢 |
+| counters, latched alarms (`costosd::persist`) | temp, fsync, rename, dir fsync | the same, via `atomic` | 🟢 |
+| secrets (`installation::write_secret`, 0600) | temp, fsync, rename, dir fsync | the same, via `atomic::write_private` | 🟢 |
+| users (`auth.rs`), API tokens (`tokens.rs`) | temp, fsync, rename, **no directory fsync** | via `atomic` | 🟢 fixed: a power cut right after adding a user or revoking a token could bring the old file back |
+| event log rewrite (`events.rs`) | temp, fsync, rename, **no directory fsync** | via `atomic` | 🟢 fixed (the same) |
+| request files to `costosd` (`doc.rs`: clock set, …) | temp, fsync, rename, **no directory fsync** | via `atomic` | 🟢 fixed |
+| metric buffer at a stop (`buffer.rs`): held samples' text | temp, rename, **no fsync at all** | via `atomic` | 🟢 fixed: a power cut during a stop could leave an empty file under the real name |
+| metric buffer at a stop: one file per compressed block, the boot id | **written in place** | via `atomic`; `load` takes only `*.zst` | 🟢 fixed: a stop cut short could leave a cut-off block that fails to unpack |
+| event log appends | a line per event, no fsync | unchanged | 🟡 by design: a crash can cut off the last line; the loader skips a line it can't read, and an fsync per pump start isn't worth the card's wear |
+
+**The test.** `tools/crash/crash.py` starts `costosd --sim --speed 600`
+on one state directory again and again, keeps the web interface
+writing (settings drafts applied as new revisions, API tokens added and
+revoked, users added and removed, manual-mode requests) and kills the
+daemon with SIGKILL after a random 0.05-2 s. After each kill it checks
+offline that every JSON file parses, that every line of
+`events.jsonl` but a cut-off last one parses, and that the counters
+(heat loss, pump seconds, starts, pump energy) never went back; the next
+round's start must serve its page within 5 s and log nothing about a
+damaged file. At 600x the counters are saved every second of real
+time (`SAVE_EVERY`, 600 control seconds), so many kills land in a save.
+
+| Run | Kills | Writes during the kills | Result | Rating |
+|---|---|---|---|---|
+| before the fixes (seed 7) | 300 | 7 319 settings revisions, 7 614 token, 7 389 user, 7 372 manual writes | every start clean, no damaged file; the daemon noticed the unclean stop 299 times (once the kill came before its marker) | 🟢 |
+| after the fixes (seed 11) | 500 | 13 407 settings revisions, 13 849 token, 13 514 user, 13 494 manual writes | every start clean, no damaged file, the counters never went back (at the end 275 starts, 42.8 pump hours, 54.8 kWh store loss); unclean stop noticed 499 times | 🟢 |
+
+**What it can't show.** A kill -9 is a process crash: what the process
+wrote is in the kernel's page cache and survives, so the run before the
+fixes passes too. The missing `fsync` calls only matter when the power
+goes, which a test in a container can't pull; that half rests on the
+review above and on all writers sharing one function with its own unit
+tests (a leftover temporary file is truncated, not appended to; secrets
+are 0600). Lost on a power cut, by design: up to ten minutes of the
+counters (`SAVE_EVERY`), the event log's last line, the per-second
+history in memory (VictoriaMetrics holds the long one).
+
+To repeat: `cargo build --release -p costosd`, then
+`python3 tools/crash/crash.py --rounds 500`; logs and `summary.json` in
+`tools/crash/out/`.
+
 ## 9. Migration from the DeltaSol BX Plus
 
 | Phase | What runs | Exit criteria |
