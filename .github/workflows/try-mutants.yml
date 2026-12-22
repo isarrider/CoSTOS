@@ -1,0 +1,15 @@
+name: try mutants
+on:
+  push:
+    branches: ["try/**"]
+jobs:
+  m:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install && cargo install --locked cargo-mutants
+      - run: |
+          sudo apt-get update -qq; sudo modprobe gpio-sim || { sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)"; sudo modprobe gpio-sim; }
+          mountpoint -q /sys/kernel/config || sudo mount -t configfs none /sys/kernel/config
+          sudo -E env "PATH=$PATH" cargo mutants -p costos-hal -f 'crates/costos-hal/src/linux.rs' -j1 --timeout 60 -- --lib linux -- --include-ignored --test-threads=1 || true
+          echo MISSED; cat mutants.out/missed.txt; echo TIMEOUT; cat mutants.out/timeout.txt
