@@ -58,7 +58,8 @@ pub struct AntiSeizeConfig {
     /// Idle time after which the anti-seize run is due. Measured from the
     /// last cycle in which the pump ran at all (any duty above 0 %).
     pub idle_limit: Seconds,
-    /// Local time of day from which the anti-seize run may start.
+    /// Time of day (UTC, like every time in CoSTOS) from which the
+    /// anti-seize run may start.
     pub start: TimeOfDay,
     /// How long after `start` it may still start. If the run is due but
     /// the window has passed (for example the pump stopped at 13:30 the
@@ -92,14 +93,16 @@ pub enum AntiSeizeConfigError {
 }
 
 impl AntiSeizeConfig {
-    /// Defaults as decided in ARCHITECTURE 6.2: 24 h idle, 12:00 to 13:00,
-    /// 10 s; purge after 7 days without 100 %, for 60 s.
+    /// Defaults as decided in ARCHITECTURE 6.2: 24 h idle, 11:00 to 12:00
+    /// UTC (around the sun's highest point in central Europe, about
+    /// 11:15 UTC in Munich all year; 12:00 CET in winter, 13:00 CEST in
+    /// summer), 10 s; purge after 7 days without 100 %, for 60 s.
     pub const DEFAULT: Self = Self {
         idle_limit: Seconds::new(24 * 3600),
-        // 12:00 = 43 200 s; written as a constant because
+        // 11:00 UTC = 39 600 s; written as a constant because
         // `TimeOfDay::from_hm` returns an `Option` and the default must not
         // need an unwrap.
-        start: match TimeOfDay::new(43_200) {
+        start: match TimeOfDay::new(39_600) {
             Some(t) => t,
             None => TimeOfDay::MIDNIGHT,
         },
@@ -338,7 +341,7 @@ mod tests {
     }
 
     /// Time of day for an absolute time, with day 0 starting at midnight.
-    /// Good enough for tests; the daemon does this with the real time zone.
+    /// The daemon's time of day is UTC (`utc_parts` in costosd).
     fn tod(t: u64) -> TimeOfDay {
         TimeOfDay::new(u32::try_from(t % DAY).unwrap()).unwrap()
     }
@@ -387,7 +390,8 @@ mod tests {
         assert_eq!(AntiSeizeConfig::DEFAULT.validate(), Ok(()));
         assert_eq!(
             AntiSeizeConfig::DEFAULT.start,
-            TimeOfDay::from_hm(12, 0).unwrap()
+            TimeOfDay::from_hm(11, 0).unwrap(),
+            "11:00 UTC"
         );
     }
 
@@ -408,17 +412,17 @@ mod tests {
     }
 
     /// After more than 24 h idle, the pump runs exactly 10 s at 100 %,
-    /// starting at 12:00, and then not again that day.
+    /// starting at 11:00 UTC, and then not again that day.
     #[test]
     fn anti_seize_runs_ten_seconds_at_noon_after_a_day_idle() {
         let cfg = AntiSeizeConfig::DEFAULT;
-        // Last ran at 15:00 on day 0; the next 12:00 (day 1) is only 21 h
-        // later, so the run is due at 12:00 on day 2.
+        // Last ran at 15:00 on day 0; the next 11:00 (day 1) is only 20 h
+        // later, so the run is due at 11:00 on day 2.
         let state = ran_full_at(15 * 3600);
         let (_, out) = run(&cfg, state, DAY, 3 * DAY, Duty::OFF);
         let on: Vec<_> = out.iter().filter(|(_, d, _)| !d.is_off()).collect();
         assert_eq!(on.len(), 10);
-        assert_eq!(on[0].0, 2 * DAY + 12 * 3600);
+        assert_eq!(on[0].0, 2 * DAY + 11 * 3600);
         assert!(
             on.iter()
                 .all(|(_, d, s)| *d == Duty::FULL && *s == AntiSeizeStatus::AntiSeize)
@@ -434,14 +438,14 @@ mod tests {
             &cfg,
             ran_full_at(0),
             3 * DAY,
-            3 * DAY + 11 * 3600,
+            3 * DAY + 10 * 3600,
             Duty::OFF,
         );
         assert!(out.iter().all(|(_, d, _)| d.is_off()));
         let (_, out) = run(
             &cfg,
             ran_full_at(0),
-            3 * DAY + 13 * 3600,
+            3 * DAY + 12 * 3600,
             4 * DAY,
             Duty::OFF,
         );
@@ -540,7 +544,7 @@ mod tests {
             },
             ..AntiSeizeConfig::DEFAULT
         };
-        let noon = 2 * DAY + 12 * 3600;
+        let noon = 2 * DAY + 11 * 3600;
         let (_, out) = run(&cfg, ran_full_at(0), noon, noon + 60, Duty::OFF);
         let duties: Vec<u8> = out
             .iter()
@@ -651,5 +655,43 @@ mod tests {
             cfg.validate(),
             Err(AntiSeizeConfigError::WindowCrossesMidnight)
         );
+    }
+
+    /// The wall clock may step (NTP, a corrected start time); the idle
+    /// time is monotonic. A clock stepped back an hour into the window
+    /// right after the anti-seize run doesn't start a second one, and the
+    /// next day runs as usual. (A clock stepped forward over the whole
+    /// window just skips that day's run: harmless, the idle limit only
+    /// grows by a day, as the field's doc says.)
+    #[test]
+    fn clock_steps_never_double_the_run() {
+        let cfg = AntiSeizeConfig::DEFAULT;
+        let start = 11 * 3600;
+        // Due at 11:00 on day 2; run through 11:00:30 on the monotonic
+        // clock with the matching time of day.
+        let (state, out) = run(
+            &cfg,
+            ran_full_at(0),
+            2 * DAY + start - 10,
+            2 * DAY + start + 30,
+            Duty::OFF,
+        );
+        assert_eq!(out.iter().filter(|(_, d, _)| !d.is_off()).count(), 10);
+        // Then the clock steps back an hour: the time of day says 10:00:30
+        // and walks through the window again, the monotonic seconds go on.
+        let mut st = state;
+        let mut again = 0;
+        for k in 0..2 * 3600_u64 {
+            let mono = 2 * DAY + start + 31 + k;
+            let shown = tod(start - 3600 + 31 + k);
+            let (s, d, _) = step(&cfg, st, Seconds::new(mono), shown, Duty::OFF);
+            st = s;
+            again += usize::from(!d.is_off());
+        }
+        assert_eq!(again, 0, "no second run");
+        // The next day, with the clock right again: one run, as usual.
+        let (_, out) = run(&cfg, st, 3 * DAY, 4 * DAY, Duty::OFF);
+        let runs_day3 = out.iter().filter(|(_, d, _)| !d.is_off()).count();
+        assert_eq!(runs_day3, 10, "day 3 as usual");
     }
 }

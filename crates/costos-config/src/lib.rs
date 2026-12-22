@@ -35,6 +35,7 @@
 //! `std` crate (files, JSON); it is not part of the `no_std` set.
 
 pub mod diff;
+pub mod display;
 pub mod installation;
 pub mod mail;
 pub mod mqtt;
@@ -57,7 +58,7 @@ use serde::{Deserialize, Serialize};
 
 /// Version of the document format. Raised when a field changes meaning;
 /// a document of another version is rejected rather than guessed at.
-pub const FORMAT: u32 = 6;
+pub const FORMAT: u32 = 7;
 
 /// The whole settings document.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -96,6 +97,9 @@ pub struct Settings {
     /// Values on an MQTT broker with Home Assistant discovery ([`mqtt`],
     /// ARCHITECTURE 6.4); off until switched on.
     pub mqtt: mqtt::Mqtt,
+    /// How times are shown ([`display`]): CoSTOS works in UTC, people
+    /// read their own zone.
+    pub display: display::Display,
 }
 
 /// The store: its volume for the energy content, and its shape for the
@@ -471,6 +475,8 @@ pub enum ConfigError {
     Mail(String),
     /// The MQTT section is not usable; the text names the field.
     Mqtt(String),
+    /// The display section is not usable (an unknown time zone).
+    Display(String),
 }
 
 /// What the control's own check says, in words a settings page can show
@@ -542,9 +548,11 @@ impl fmt::Display for ConfigError {
             Self::Value(field) => write!(f, "{field}: not a valid value"),
             Self::TimeOfDay(field) => write!(f, "{field}: expected \"HH:MM\""),
             Self::Cycle(e) => f.write_str(cycle_message(*e)),
-            Self::Installation(msg) | Self::Store(msg) | Self::Mail(msg) | Self::Mqtt(msg) => {
-                f.write_str(msg)
-            }
+            Self::Installation(msg)
+            | Self::Store(msg)
+            | Self::Mail(msg)
+            | Self::Mqtt(msg)
+            | Self::Display(msg) => f.write_str(msg),
         }
     }
 }
@@ -621,6 +629,7 @@ impl Settings {
         s.store_max.max_c = 90.0;
         s.offsets.collector_k = 8.0;
         s.flow_return_switch_off = true;
+        s.display = display::Display::reference();
         s
     }
 
@@ -720,6 +729,7 @@ impl Settings {
             installation: installation::Installation::default(),
             mail: mail::Mail::default(),
             mqtt: mqtt::Mqtt::default(),
+            display: display::Display::default(),
         }
     }
 
@@ -734,6 +744,7 @@ impl Settings {
         self.installation.validate()?;
         self.mail.validate()?;
         self.mqtt.validate()?;
+        self.display.validate()?;
         self.store.validate()?;
         let d = &self.delta_t;
         let delta_t = DeltaTConfig {
@@ -927,6 +938,13 @@ mod tests {
         let back = Settings::from_json(&text).unwrap();
         assert_eq!(back, s);
         let again = Settings::from_cycle_config(&back.to_cycle_config().unwrap());
+        // The display section isn't part of the control's configuration
+        // (it changes nothing CoSTOS does), so it comes back as the
+        // default; everything else must survive.
+        let again = Settings {
+            display: s.display.clone(),
+            ..again
+        };
         assert_eq!(again, s);
     }
 

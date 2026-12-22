@@ -172,6 +172,7 @@ dependencies = [
  "costos-cycle",
  "costos-fuzz",
  "costos-safety",
+ "jiff",
  "serde",
  "serde_json",
 ]
@@ -250,6 +251,7 @@ dependencies = [
  "costos-fuzz",
  "getrandom 0.4.4",
  "http-body-util",
+ "jiff",
  "lettre",
  "maud",
  "serde",

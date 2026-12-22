@@ -111,9 +111,10 @@ pub struct MonitorConfig {
     pub night_collector_rise: Kelvin,
     /// Night circulation: store bottom cooling within the window.
     pub night_store_drop: Kelvin,
-    /// Night circulation: start of the night (local time).
+    /// Night circulation: start of the night (UTC, like every time in
+    /// CoSTOS).
     pub night_from: TimeOfDay,
-    /// Night circulation: end of the night (local time, next morning).
+    /// Night circulation: end of the night (UTC, next morning).
     pub night_to: TimeOfDay,
     /// Flow and return swapped: run time before the check looks (0 =
     /// check off).
@@ -144,11 +145,16 @@ impl MonitorConfig {
         night_window: Seconds::new(1800),
         night_collector_rise: Kelvin::from_const(3.0),
         night_store_drop: Kelvin::from_const(0.5),
-        night_from: match TimeOfDay::from_hm(23, 0) {
+        // 21:00-03:00 UTC: dark all year in central Europe. The end is
+        // what matters: the earliest sunrise in Munich, around midsummer,
+        // is about 03:12 UTC (05:12 CEST); a collector warming in the sun
+        // after that must not look like night circulation. (22:00-04:00
+        // CET in winter, 23:00-05:00 CEST in summer.)
+        night_from: match TimeOfDay::from_hm(21, 0) {
             Some(t) => t,
             None => TimeOfDay::MIDNIGHT,
         },
-        night_to: match TimeOfDay::from_hm(5, 0) {
+        night_to: match TimeOfDay::from_hm(3, 0) {
             Some(t) => t,
             None => TimeOfDay::MIDNIGHT,
         },
