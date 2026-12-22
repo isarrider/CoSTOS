@@ -2937,9 +2937,30 @@ and off for 89 to 100 % of a day, the rest is CoSTOS starting earlier and
 stopping later; and CoSTOS's *speed* climbs towards 100 % because its wish
 changes nothing (section 9, expected differences).
 
-To repeat: build the image (or `docker pull`), then
-`python3 tools/rehearsal/faults.py --image ghcr.io/isarrider/costos`; and
-`cargo build --release -p costosd -p costos-replay`, the package
+**In CI** (since 22 Dec 2026):
+
+| When | What | Where |
+|---|---|---|
+| every push to main | the image just built, on a **real ARM machine**, pulled without a login as the Pi does it: start, values, one fault and back, web page, health check, crash and restart, clean stop (`faults.py --quick`). Only then does it get the tag **`latest`**, the one the Pi pulls | `docker.yml`, jobs `arm64` and `latest` |
+| Sundays, and by hand | all of part 1 on an Intel and an ARM machine; all of part 2 | `rehearsal.yml` |
+
+Until then no image had the tag `latest`: it was reserved for releases, of
+which there are none yet, so the `docker run` of the README would have
+found nothing.
+
+The ARM machine has 4 KB memory pages, the Pi 5's standard kernel 16 KB. A
+program laid out for 4 KB starts everywhere but there, so `faults.py` reads
+the layout from the programs' headers and wants at least 16 KB in an arm64
+image. Not covered by any of this: the Pi's own kernel, GPIO and PWM
+(bring-up.md).
+
+A recorded day passes when the evaluation script of section 9 finds nothing
+to explain in its log, and when CoSTOS without the offset agrees with the BX
+for at least 99 % of it.
+
+By hand: build the image (or `docker pull`), then
+`sudo python3 tools/rehearsal/faults.py --image ghcr.io/isarrider/costos`;
+and `cargo build --release -p costosd -p costos-replay`, the package
 `faketime`, `python3 tools/rehearsal/days.py`.
 
 ## 9. Migration from the DeltaSol BX Plus
@@ -3041,6 +3062,39 @@ What `costosd` does in shadow mode (`crates/costosd/src/vbus.rs`,
 | **CoSTOS's speed climbs far above the BX's, often to 100 %** (on the recorded days +53 to +70 points on average) | Nobody listens: CoSTOS asks for more flow to bring ΔT down to 10 K, the pump keeps the BX's speed, ΔT stays, and the controller's integral part winds up. The +8 K on S1 makes it certain, as CoSTOS then sees 18–20 K where the BX holds 10–12 K. With S1's offset at 0 the difference is −2 to +4 points (8.11). So in shadow mode compare **on and off**, not the speed; the direction (CoSTOS would run faster) is real, the size isn't | 🟢 understood |
 | A 5 s difference at about 14:58 on some days, the pump running | The BX switches its relay off for 4–6 s at 12:00 on its own clock while the pump runs, on about 4 days in 10 (since 23 Sep 2026; 8.1, SW3); CoSTOS doesn't copy it | 🟢 understood |
 | The BX stops 4–9 min into a late-morning run while CoSTOS runs on | The BX's early stop with the loop still warm (8.1, SW3): no rule on S1, S2, S4, S5 reproduces it without stopping wrongly elsewhere; CoSTOS's own rule keeps the heat that S4 − S5 shows arriving | 🟢 understood, not copied |
+
+**Evaluating it** (`tools/shadow/evaluate.py`, 22 Dec 2026). The script
+reads the log and says whether phase 1's criterion is met. It needs only
+Python 3, on the Pi or elsewhere:
+
+```sh
+docker logs -t costos > costos-1.log 2>&1      # -t: with dates
+python3 tools/shadow/evaluate.py costos-1.log  # several logs: in order
+```
+
+**Save the log before every `docker rm`** (an update to a new image): it
+goes with the container. After a fix, judge only what came after it
+(`docker logs -t --since 2027-01-15 costos`): old alarms stay in the log.
+
+Every difference is sorted by its length and by what CoSTOS's control was
+doing when it started:
+
+| Rating | Kinds |
+|---|---|
+| 🟢 understood | seconds apart; the BX's 5 s relay pause; anti-seize run and purge; CoSTOS earlier (up to 3 h); CoSTOS longer (up to 4 h); its minimum off time |
+| 🟡 look at it | earlier or longer than that; a start in the dark (20–04 UTC); a missing sensor value; the store maximum; the BX on and CoSTOS off for 1–5 min; a sensor fault over 5 min; an unclean stop |
+| 🔴 explain it first | CoSTOS inhibited; an emergency stop; the BX on and CoSTOS off for over 5 min; any alarm of the function checks; a crash; a line the script doesn't know |
+
+"Weeks of data" is counted as at least **14 complete days** (23 h watched),
+among them **5 sunny** (BX pump on for 4 h or more) and **3 mixed** ones (20
+min to 4 h). In December that takes longer than two weeks. The verdict is 🔴
+as long as one 🔴 is left, 🟡 for anything to look at or too few days, and
+🟢 when phase 1 is done. Hot days are only counted: running at the store's
+limit is phase 2's job. The script says nothing about the speed (above) or
+the hardware. The limits are at the top of the file.
+
+Checked with the rehearsal's logs (8.11): every day on which CoSTOS had
+raised a false alarm gets 🔴, every day since the fixes none.
 
 **If the BX Plus fails before CoSTOS is ready:** with the Wilo PWM2 profile
 a missing PWM signal means *stop*, so the pump stands still and the

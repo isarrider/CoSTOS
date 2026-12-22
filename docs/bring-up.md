@@ -536,7 +536,8 @@ measures S2–S10 itself and decides alongside (section 4).
 | 5 | The first user | "Settings" → `/setup`; the setup code: `docker logs costos 2>&1 \| grep setup`. Lost password later: delete `/mnt/dietpi_userdata/docker-data/volumes/costos/_data/users.json`, `docker restart costos`, new code in the log | logged in: your name top right |
 | 5a | Assign the probes | **Settings → Sensors**: every probe found, with its value and the clone check; warm one at a time to tell them apart, give each its slot (S2 first), save, review, apply. CoSTOS restarts by itself (about half a minute) and reads them | S2–S10 with values on the overview |
 | 5b | Metrics and the rest | **Settings → Installation**: the VictoriaMetrics address (and its token, kept outside the settings), history days, the web address, the PWM frequency (500 Hz; higher is not better); review, apply, CoSTOS restarts | `costos_*` series arriving |
-| 6 | Let it run | days, sunny ones among them; `costos_shadow_agree_today_percent` and the differences (ARCHITECTURE 9) | agreement as expected |
+| 6 | Let it run | at least 14 days, sunny ones among them; `costos_shadow_agree_today_percent` and the differences (ARCHITECTURE 9). Before every `docker rm` save the log: `docker logs -t costos > costos-1.log 2>&1` | agreement as expected |
+| 7 | Evaluate it | `python3 tools/shadow/evaluate.py costos-1.log …` (needs only Python 3; ARCHITECTURE 9) | 🟢 "Phase 1 is done"; until then it says what is missing or to explain |
 
 ```
 docker run -d --name costos --restart unless-stopped --network host \
