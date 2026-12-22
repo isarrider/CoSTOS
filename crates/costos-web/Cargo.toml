@@ -36,6 +36,10 @@ zstd = { version = "0.14", default-features = false }
 # certificates compiled in (the image is FROM scratch, it has no CA
 # store); ring as the crypto provider, no OpenSSL.
 lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "builder", "hostname", "rustls", "ring", "webpki-roots"] }
+# MQTT over TLS (mqtt_client.rs): the same rustls, crypto provider and
+# root certificates lettre uses, named here to use them directly.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
 
 [dev-dependencies]
 costos-fuzz.workspace = true

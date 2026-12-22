@@ -1,4 +1,4 @@
-//! The MQTT section of the settings document (ARCHITECTURE 6.4): CoSTOS's
+//! The MQTT section of the settings document (ARCHITECTURE 6.8): CoSTOS's
 //! values on an MQTT broker, with Home Assistant discovery.
 //!
 //! **Off by default, and only when switched on.** A new installation
@@ -26,6 +26,9 @@ use crate::ConfigError;
 /// The file in the state directory that holds the broker password.
 pub const PASSWORD_FILE: &str = "mqtt-password";
 
+/// The most a pasted CA may hold, bytes (a certificate is 1–2 kB).
+const MAX_CA: usize = 32 * 1024;
+
 /// The MQTT section.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -35,9 +38,16 @@ pub struct Mqtt {
     /// The broker, a host name or address (`homeassistant.local`,
     /// `192.168.1.10`).
     pub host: String,
-    /// Its port (1883 without TLS, the usual one in a LAN; TLS is not
-    /// supported yet).
+    /// Its port (usually 1883 without TLS, 8883 with it).
     pub port: u16,
+    /// Encrypt the connection and check the broker's certificate. There is
+    /// deliberately no "accept any certificate": it would hand the
+    /// password to whoever answers.
+    pub tls: bool,
+    /// The CA certificate(s) the broker's certificate must be signed by,
+    /// PEM; empty: the public CAs. Not a secret, so it is in the document
+    /// (revisions, backup), unlike the password.
+    pub ca: String,
     /// User name for the broker; empty = no login.
     pub user: String,
     /// The client id CoSTOS connects with (letters, digits, `-`, `_`, at
@@ -64,6 +74,8 @@ impl Default for Mqtt {
             enabled: false,
             host: String::new(),
             port: 1883,
+            tls: false,
+            ca: String::new(),
             user: String::new(),
             client_id: "costos".into(),
             topic: "costos".into(),
@@ -121,6 +133,19 @@ impl Mqtt {
         if self.user.chars().any(char::is_control) || self.user.len() > 200 {
             return bad("mqtt.user: a user name without control characters");
         }
+        // Someone pastes the wrong file: a key must never get into a
+        // revision, a backup or a page.
+        if self.ca.contains("PRIVATE KEY") {
+            return bad("mqtt.ca: this contains a private key; paste only the CA's certificate");
+        }
+        if self.ca.len() > MAX_CA {
+            return bad("mqtt.ca: at most 32 kB of certificates");
+        }
+        if !self.ca.is_empty() && !self.ca.contains("-----BEGIN CERTIFICATE-----") {
+            return bad(
+                "mqtt.ca: a certificate in PEM form, starting with -----BEGIN CERTIFICATE-----",
+            );
+        }
         if !self.enabled {
             return Ok(());
         }
@@ -138,6 +163,23 @@ impl Mqtt {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    /// The CA field: a certificate or nothing; never a key, whatever else
+    /// is in it.
+    #[test]
+    fn the_ca_is_a_certificate_and_never_a_key() {
+        let with = |ca: &str| Mqtt {
+            ca: ca.into(),
+            ..Mqtt::default()
+        };
+        let cert = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
+        assert!(with("").validate().is_ok() && with(cert).validate().is_ok());
+        let key = format!("{cert}-----BEGIN EC PRIVATE KEY-----\nMHc\n");
+        let e = with(&key).validate().unwrap_err().to_string();
+        assert!(e.contains("private key") && !e.contains("MHc"), "{e}");
+        assert!(with("MIIB").validate().is_err());
+        assert!(with(&cert.repeat(700)).validate().is_err(), "too long");
+    }
 
     /// The default is off and valid, so it never stops a document from
     /// saving; switched on it needs the broker.

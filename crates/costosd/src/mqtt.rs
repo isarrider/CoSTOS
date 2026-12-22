@@ -1,5 +1,5 @@
 //! MQTT: CoSTOS's values on a broker, with Home Assistant discovery
-//! (ARCHITECTURE 6.4; the settings `costos_config::mqtt`, the messages
+//! (ARCHITECTURE 6.8; the settings `costos_config::mqtt`, the messages
 //! `costos_web::mqtt`).
 //!
 //! **Off until switched on.** The thread starts with the daemon, but it
@@ -9,9 +9,9 @@
 //! switched off, it says `offline` and disconnects.
 //!
 //! **Never in the control loop's way.** A thread of its own, reading the
-//! web interface's latest snapshot once a second; the connection lives in
-//! a second thread (rumqttc's event loop), so a slow or absent broker only
-//! ever delays MQTT. Nothing is queued while the broker is away: the state
+//! web interface's latest snapshot once a second; connecting
+//! happens in a second one, so a slow or absent broker only ever delays
+//! MQTT. The protocol and TLS are `costos_web::mqtt_client`. Nothing is queued while the broker is away: the state
 //! is a current value, and the next one replaces it.
 //!
 //! | When | What is published (all retained) |
@@ -37,12 +37,13 @@ use std::time::{Duration, Instant};
 use costos_config::mqtt::Mqtt as Cfg;
 use costos_web::Snapshot;
 use costos_web::mqtt as msg;
-use rumqttc::{
-    Client, ConnectReturnCode, ConnectionError, Event, LastWill, MqttOptions, Packet, QoS,
-};
+use costos_web::mqtt_client::Client;
 
 /// The version in the device's `sw_version` in Home Assistant.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// For each step of connecting (TCP, TLS, the broker's answer).
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Longest pause between two connection attempts.
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
@@ -61,11 +62,8 @@ pub struct Status {
     /// The last refusal or loss, in words, and since when it is down
     /// (cleared at the next connect).
     pub down: Option<(String, Instant)>,
-    /// Messages handed to the client since the start.
+    /// Messages sent since the start.
     pub published: u64,
-    /// Messages dropped since the start because the client's queue was
-    /// full (a slow or stuck broker).
-    pub dropped: u64,
 }
 
 /// The shared [`Status`].
@@ -77,22 +75,29 @@ fn update(st: &SharedStatus, f: impl FnOnce(&mut Status)) {
     f(&mut st.lock().unwrap_or_else(PoisonError::into_inner));
 }
 
-/// What the connection thread reports.
-#[derive(Debug)]
+/// One attempt to connect, in a thread of its own.
+struct Attempt {
+    result: Receiver<Result<Client, String>>,
+    /// Nobody wants it any more (stopped, or other settings).
+    cancelled: Arc<AtomicBool>,
+}
+
+/// Where the connection stands.
 enum Conn {
-    /// The broker accepted the login.
-    Up,
-    /// Refused or lost, in words.
-    Down(String),
+    /// Being made. A thread of its own: a name that doesn't resolve or a
+    /// broker that doesn't answer takes seconds, and a stop must not wait.
+    Connecting(Attempt),
+    /// Accepted by the broker.
+    Up(Client),
+    /// The next attempt.
+    Waiting(Instant),
 }
 
 /// One connection with one set of settings.
 struct Session {
-    client: Client,
-    events: Receiver<Conn>,
-    stop: Arc<AtomicBool>,
-    poll: Option<JoinHandle<()>>,
-    connected: bool,
+    conn: Conn,
+    password: Option<String>,
+    backoff: Duration,
     /// Logged that it is down (once per outage).
     told_down: bool,
     last_state: Option<Instant>,
@@ -113,83 +118,48 @@ fn configured(s: &Snapshot) -> Vec<bool> {
         .collect()
 }
 
-/// rumqttc's refusal in the words of the connection test.
-fn words(e: &ConnectionError) -> String {
-    match e {
-        ConnectionError::ConnectionRefused(code) => {
-            let n = match code {
-                ConnectReturnCode::Success => 0,
-                ConnectReturnCode::RefusedProtocolVersion => 1,
-                ConnectReturnCode::BadClientId => 2,
-                ConnectReturnCode::ServiceUnavailable => 3,
-                ConnectReturnCode::BadUserNamePassword => 4,
-                ConnectReturnCode::NotAuthorized => 5,
-            };
-            msg::connack_words(n).to_owned()
-        }
-        e => e.to_string(),
-    }
+/// Starts one attempt to connect.
+fn connect(cfg: &Cfg, password: Option<String>) -> Attempt {
+    let (tx, result) = mpsc::channel();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let (c, cfg) = (Arc::clone(&cancelled), cfg.clone());
+    let spawned = thread::Builder::new()
+        .name("costos-mqtt-conn".into())
+        .spawn(move || {
+            // The broker says "offline" for us if we vanish (a crash, a cut
+            // network); retained, so Home Assistant sees it after its
+            // restart.
+            let will = msg::status_topic(&cfg);
+            let r = Client::connect(
+                &cfg,
+                &cfg.client_id,
+                password.as_deref(),
+                Some((&will, "offline")),
+                CONNECT_TIMEOUT,
+            );
+            if c.load(Ordering::Relaxed) {
+                // Too late. A goodbye rather than a drop: the broker would
+                // send the will, "offline", over the next session's
+                // "online".
+                if let Ok(client) = r {
+                    client.close(None, Duration::ZERO);
+                }
+                return;
+            }
+            let _ = tx.send(r);
+        });
+    // No thread: the channel is closed, which counts as a failed attempt.
+    drop(spawned);
+    Attempt { result, cancelled }
 }
 
 impl Session {
-    /// Starts connecting (the result comes as a [`Conn`] event).
+    /// Starts connecting.
     fn open(cfg: &Cfg, password: Option<String>, status: SharedStatus) -> Self {
-        let mut o = MqttOptions::new(cfg.client_id.clone(), cfg.host.clone(), cfg.port);
-        o.set_keep_alive(Duration::from_secs(30));
-        o.set_clean_session(true);
-        // The broker says "offline" for us if we vanish (a crash, a cut
-        // network); retained, so Home Assistant sees it after its restart.
-        o.set_last_will(LastWill::new(
-            msg::status_topic(cfg),
-            "offline",
-            QoS::AtLeastOnce,
-            true,
-        ));
-        if !cfg.user.is_empty() {
-            o.set_credentials(cfg.user.clone(), password.unwrap_or_default());
-        }
-        let (client, mut connection) = Client::new(o, 256);
-        let (tx, events) = mpsc::channel();
-        let stop = Arc::new(AtomicBool::new(false));
-        let st = Arc::clone(&stop);
-        let poll = thread::Builder::new()
-            .name("costos-mqtt-conn".into())
-            .spawn(move || {
-                let mut backoff = Duration::from_secs(1);
-                while !st.load(Ordering::Relaxed) {
-                    // Short waits, so a stop is seen within half a second.
-                    let ev = match connection.recv_timeout(Duration::from_millis(500)) {
-                        Ok(ev) => ev,
-                        Err(rumqttc::RecvTimeoutError::Timeout) => continue,
-                        // Every client handle dropped: the session is over.
-                        Err(rumqttc::RecvTimeoutError::Disconnected) => break,
-                    };
-                    match ev {
-                        Ok(Event::Incoming(Packet::ConnAck(_))) => {
-                            backoff = Duration::from_secs(1);
-                            let _ = tx.send(Conn::Up);
-                        }
-                        Ok(_) => {}
-                        Err(e) => {
-                            let _ = tx.send(Conn::Down(words(&e)));
-                            // The event loop reconnects on its next poll:
-                            // wait first, in steps, so a stop still ends it.
-                            let start = Instant::now();
-                            while start.elapsed() < backoff && !st.load(Ordering::Relaxed) {
-                                thread::sleep(Duration::from_millis(100));
-                            }
-                            backoff = backoff.saturating_mul(2).min(MAX_BACKOFF);
-                        }
-                    }
-                }
-            })
-            .ok();
         Self {
-            client,
-            events,
-            stop,
-            poll,
-            connected: false,
+            conn: Conn::Connecting(connect(cfg, password.clone())),
+            password,
+            backoff: Duration::from_secs(1),
             told_down: false,
             last_state: None,
             last_trigger: None,
@@ -198,49 +168,83 @@ impl Session {
         }
     }
 
+    /// The broker accepted the login.
+    fn up(&mut self, cfg: &Cfg, client: Client) {
+        log_notice!(
+            "mqtt: connected to {}:{}{}",
+            cfg.host,
+            cfg.port,
+            if cfg.tls { ", encrypted" } else { "" }
+        );
+        self.conn = Conn::Up(client);
+        self.backoff = Duration::from_secs(1);
+        self.told_down = false;
+        self.discovered = None;
+        self.last_state = None;
+        update(&self.status, |s| {
+            s.connected_since = Some(Instant::now());
+            s.down = None;
+        });
+        self.publish(cfg, &msg::status_topic(cfg), "online");
+    }
+
+    /// Refused or lost: said once per outage, tried again later.
+    fn down(&mut self, cfg: &Cfg, why: String) {
+        if !self.told_down {
+            // The client's words start with the address already.
+            let at = format!("{}:{}", cfg.host, cfg.port);
+            let why = why
+                .strip_prefix(&at)
+                .map_or(why.as_str(), |w| w.trim_start_matches([':', ' ']));
+            log_warn!(
+                "mqtt: {at}: {why} (trying again, up to every {} s)",
+                MAX_BACKOFF.as_secs()
+            );
+        }
+        self.told_down = true;
+        self.conn = Conn::Waiting(
+            Instant::now()
+                .checked_add(self.backoff)
+                .unwrap_or_else(Instant::now),
+        );
+        self.backoff = self.backoff.saturating_mul(2).min(MAX_BACKOFF);
+        update(&self.status, |s| {
+            s.connected_since = None;
+            // Since the first failure of this outage.
+            let since = s.down.as_ref().map_or_else(Instant::now, |d| d.1);
+            s.down = Some((why, since));
+        });
+    }
+
     /// One look per second: the connection's news, then what is due.
     fn tick(&mut self, cfg: &Cfg, snap: Option<&Snapshot>) {
-        while let Ok(ev) = self.events.try_recv() {
-            match ev {
-                Conn::Up => {
-                    log_notice!("mqtt: connected to {}:{}", cfg.host, cfg.port);
-                    self.connected = true;
-                    self.told_down = false;
-                    self.discovered = None;
-                    self.last_state = None;
-                    update(&self.status, |s| {
-                        s.connected_since = Some(Instant::now());
-                        s.down = None;
-                    });
-                    self.publish(&msg::status_topic(cfg), "online".into());
+        match &mut self.conn {
+            Conn::Waiting(until) => {
+                if Instant::now() >= *until {
+                    self.conn = Conn::Connecting(connect(cfg, self.password.clone()));
                 }
-                Conn::Down(why) => {
-                    if self.connected || !self.told_down {
-                        log_warn!(
-                            "mqtt: {}:{}: {why} (trying again, up to every {} s)",
-                            cfg.host,
-                            cfg.port,
-                            MAX_BACKOFF.as_secs()
-                        );
-                    }
-                    self.connected = false;
-                    self.told_down = true;
-                    update(&self.status, |s| {
-                        s.connected_since = None;
-                        // Since the first failure of this outage.
-                        let since = s.down.as_ref().map_or_else(Instant::now, |d| d.1);
-                        s.down = Some((why, since));
-                    });
+            }
+            Conn::Connecting(a) => match a.result.try_recv() {
+                Ok(Ok(client)) => self.up(cfg, client),
+                Ok(Err(why)) => self.down(cfg, why),
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.down(cfg, "the connection attempt ended without a result".into());
+                }
+            },
+            Conn::Up(client) => {
+                if let Err(e) = client.poll() {
+                    self.down(cfg, format!("connection lost: {e}"));
                 }
             }
         }
-        let (true, Some(s)) = (self.connected, snap) else {
+        let (true, Some(s)) = (matches!(self.conn, Conn::Up(_)), snap) else {
             return;
         };
         let conf = configured(s);
         if cfg.discovery && self.discovered.as_ref() != Some(&conf) {
             for (topic, payload) in msg::discovery(cfg, s, VERSION) {
-                self.publish(&topic, payload);
+                self.publish(cfg, &topic, &payload);
             }
             self.discovered = Some(conf);
         }
@@ -249,44 +253,35 @@ impl Session {
             .last_state
             .is_none_or(|t| t.elapsed() >= Duration::from_secs(u64::from(cfg.every_s)));
         if due || self.last_trigger.as_ref() != Some(&trig) {
-            self.publish(&msg::state_topic(cfg), msg::state(s));
+            self.publish(cfg, &msg::state_topic(cfg), &msg::state(s));
             self.last_state = Some(Instant::now());
             self.last_trigger = Some(trig);
         }
     }
 
-    /// Queues one retained message (QoS 0: a lost one is replaced by the
-    /// next). A full queue (the broker is slow) drops it.
-    fn publish(&self, topic: &str, payload: String) {
-        let ok = self
-            .client
-            .try_publish(topic, QoS::AtMostOnce, true, payload)
-            .is_ok();
-        update(&self.status, |s| {
-            if ok {
-                s.published = s.published.saturating_add(1);
-            } else {
-                s.dropped = s.dropped.saturating_add(1);
-            }
-        });
+    /// Sends one retained message (QoS 0: a lost one is replaced by the
+    /// next). A failure is a lost connection.
+    fn publish(&mut self, cfg: &Cfg, topic: &str, payload: &str) {
+        let Conn::Up(client) = &mut self.conn else {
+            return;
+        };
+        match client.publish(topic, payload) {
+            Ok(()) => update(&self.status, |s| {
+                s.published = s.published.saturating_add(1)
+            }),
+            Err(e) => self.down(cfg, format!("connection lost: {e}")),
+        }
     }
 
-    /// `offline`, then disconnect; ends the connection thread.
-    fn close(mut self, cfg: &Cfg) {
-        if self.connected {
-            // QoS 1 so the broker has it before the disconnect.
-            let _ =
-                self.client
-                    .try_publish(msg::status_topic(cfg), QoS::AtLeastOnce, true, "offline");
-            // A moment for the event loop to send it.
-            thread::sleep(Duration::from_millis(500));
-        }
-        let _ = self.client.disconnect();
-        thread::sleep(Duration::from_millis(100));
-        self.stop.store(true, Ordering::Relaxed);
-        drop(self.client);
-        if let Some(t) = self.poll.take() {
-            let _ = t.join();
+    /// `offline`, then disconnect.
+    fn close(self, cfg: &Cfg) {
+        match self.conn {
+            Conn::Up(client) => client.close(
+                Some((&msg::status_topic(cfg), "offline")),
+                Duration::from_secs(1),
+            ),
+            Conn::Connecting(a) => a.cancelled.store(true, Ordering::Relaxed),
+            Conn::Waiting(_) => {}
         }
     }
 }
@@ -540,7 +535,7 @@ mod tests {
         );
         let st = m.status();
         assert!(st.enabled && st.connected_since.is_some() && st.down.is_none());
-        assert!(st.published > 3 && st.dropped == 0, "{st:?}");
+        assert!(st.published > 3, "{st:?}");
 
         m.stop();
         assert!(wait_for(&got, |g| g

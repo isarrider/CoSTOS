@@ -134,6 +134,8 @@
     "enabled": false,
     "host": "",
     "port": 1883,
+    "tls": false,
+    "ca": "",
     "user": "",
     "client_id": "costos",
     "topic": "costos",

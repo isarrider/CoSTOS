@@ -30,6 +30,9 @@ impl std::fmt::Display for Change {
     }
 }
 
+/// Texts longer than this (bytes) are shortened in a diff.
+const LONG: usize = 200;
+
 /// A leaf value as written in the document; `-` for a missing one.
 ///
 /// The document's decimals are `f32`; JSON widens them to `f64`, where
@@ -55,6 +58,12 @@ fn show(v: Option<&Value>) -> String {
                 }
             },
         ),
+        // A pasted certificate: that it changed and to how much of it is
+        // what a reader can use.
+        Some(Value::String(t)) if t.len() > LONG => {
+            let start: String = t.chars().take(28).collect();
+            format!("{start:?}… ({} characters)", t.chars().count())
+        }
         Some(v) => v.to_string(),
     }
 }
@@ -120,6 +129,19 @@ mod tests {
     #[test]
     fn equal_documents_have_no_changes() {
         assert!(diff(&Settings::reference(), &Settings::reference()).is_empty());
+    }
+
+    #[test]
+    fn long_texts_are_shortened() {
+        let old = Settings::reference();
+        let mut new = old.clone();
+        new.mqtt.ca = format!("-----BEGIN CERTIFICATE-----\n{}", "A".repeat(1000));
+        let d = diff(&old, &new);
+        assert_eq!(d[0].from, "\"\"");
+        assert_eq!(
+            d[0].to,
+            "\"-----BEGIN CERTIFICATE-----\\n\"… (1028 characters)"
+        );
     }
 
     #[test]

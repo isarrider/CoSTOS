@@ -17,7 +17,7 @@
 //! | Watchdog and HAT | the backend's health series in words: watchdog self-test, its timeout, tests, age of the last one, heartbeat, trip, S1 front end, 1-Wire faults per sensor, pump output readback; shadow mode: vbus2influx's data age |
 //! | Clock | the kernel's sync state, samples held for the clock |
 //! | Metrics | VictoriaMetrics: waiting, memory of the buffer, sent, dropped, failing since, last error |
-//! | MQTT | off, or connected/down, broker, messages published and dropped |
+//! | MQTT | off, or connected/down, broker, messages published |
 //! | Alarm mails | on/off, recipients |
 //! | Host | the Pi's CPU temperature and throttling, load, memory and threads of the process, open files, free space of the state directory, host uptime |
 
@@ -477,12 +477,8 @@ fn mqtt(s: Option<&crate::mqtt::Status>) -> Group {
             }
             g.row(
                 "Messages since the start",
-                format!("{} published, {} dropped", s.published, s.dropped),
-                if s.dropped == 0 {
-                    Rating::Ok
-                } else {
-                    Rating::Warn
-                },
+                format!("{} published", s.published),
+                Rating::Ok,
             );
         }
     }

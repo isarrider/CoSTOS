@@ -1,5 +1,5 @@
 //! MQTT for Settings → Integrations and the daemon's publisher
-//! (ARCHITECTURE 6.4): the form, a connection test, and the messages.
+//! (ARCHITECTURE 6.8): the form, a connection test, and the messages.
 //!
 //! **What is here, what is in `costosd`.** The daemon's thread
 //! (`costosd` `mqtt.rs`) keeps the connection and sends; everything it
@@ -24,10 +24,9 @@
 //! password, not authorized, no broker at that address), so this crate
 //! needs no MQTT library.
 
-use std::io::{Read as _, Write as _};
-use std::net::{TcpStream, ToSocketAddrs as _};
 use std::time::Duration;
 
+use crate::mqtt_client::Client;
 use costos_config::mqtt::Mqtt;
 use serde_json::{Map, Value, json};
 
@@ -50,6 +49,12 @@ pub struct MqttForm {
     /// Port.
     #[serde(default)]
     pub port: String,
+    /// Checkbox.
+    #[serde(default)]
+    pub tls: Option<String>,
+    /// The broker's CA, PEM.
+    #[serde(default)]
+    pub ca: String,
     /// Login.
     #[serde(default)]
     pub user: String,
@@ -82,6 +87,8 @@ pub fn form_of(m: &Mqtt) -> MqttForm {
         enabled: ticked(m.enabled),
         host: m.host.clone(),
         port: m.port.to_string(),
+        tls: ticked(m.tls),
+        ca: m.ca.clone(),
         user: m.user.clone(),
         client_id: m.client_id.clone(),
         topic: m.topic.clone(),
@@ -108,7 +115,17 @@ pub fn mqtt_from(f: &MqttForm) -> Result<Mqtt, String> {
         .trim()
         .parse::<u32>()
         .map_err(|_| format!("Every: \"{}\" is not a number of seconds", f.every_s.trim()))?;
+    // A browser sends a text area with CR LF; one form in the document.
+    let ca = f.ca.trim().replace("\r\n", "\n");
+    // Read here too, so a broken certificate is refused at once and not
+    // when the broker is next contacted (a key gets its own words from
+    // `Mqtt::validate`).
+    if !ca.is_empty() && !ca.contains("PRIVATE KEY") {
+        crate::mqtt_client::tls_config(&ca)?;
+    }
     Ok(Mqtt {
+        tls: f.tls.is_some(),
+        ca,
         enabled: f.enabled.is_some(),
         host: f.host.trim().to_owned(),
         port,
@@ -402,71 +419,6 @@ pub fn discovery(m: &Mqtt, s: &Snapshot, version: &str) -> Vec<(String, String)>
 
 // --- the connection test -------------------------------------------------
 
-/// MQTT's variable-length "remaining length".
-fn remaining_length(mut n: usize, out: &mut Vec<u8>) {
-    loop {
-        let mut b = u8::try_from(n % 128).unwrap_or(0);
-        n /= 128;
-        if n > 0 {
-            b |= 0x80;
-        }
-        out.push(b);
-        if n == 0 {
-            break;
-        }
-    }
-}
-
-/// A UTF-8 string field: 2-byte length, the bytes.
-fn field(s: &str, out: &mut Vec<u8>) {
-    let b = s.as_bytes();
-    let n = u16::try_from(b.len()).unwrap_or(u16::MAX);
-    out.extend_from_slice(&n.to_be_bytes());
-    out.extend_from_slice(b.get(..usize::from(n)).unwrap_or(b));
-}
-
-/// An MQTT 3.1.1 CONNECT packet (clean session, keep-alive 30 s).
-#[must_use]
-pub fn connect_packet(client_id: &str, user: &str, password: Option<&str>) -> Vec<u8> {
-    let mut body = Vec::new();
-    field("MQTT", &mut body);
-    body.push(4); // protocol level 3.1.1
-    let mut flags = 0x02_u8; // clean session
-    if !user.is_empty() {
-        flags |= 0x80;
-        if password.is_some() {
-            flags |= 0x40;
-        }
-    }
-    body.push(flags);
-    body.extend_from_slice(&30_u16.to_be_bytes());
-    field(client_id, &mut body);
-    if !user.is_empty() {
-        field(user, &mut body);
-        if let Some(p) = password {
-            field(p, &mut body);
-        }
-    }
-    let mut out = vec![0x10];
-    remaining_length(body.len(), &mut out);
-    out.extend_from_slice(&body);
-    out
-}
-
-/// What a CONNACK return code means, in words.
-#[must_use]
-pub fn connack_words(code: u8) -> &'static str {
-    match code {
-        0 => "accepted",
-        1 => "refused: the broker doesn't speak MQTT 3.1.1",
-        2 => "refused: the client id is not allowed (change it, or another device uses it)",
-        3 => "refused: the broker is unavailable",
-        4 => "refused: wrong user name or password",
-        5 => "refused: not authorized (the user may not connect)",
-        _ => "refused: an unknown reason",
-    }
-}
-
 /// Connects once with the section's values and `password` (`-test`
 /// appended to the client id, so a running CoSTOS isn't thrown off the
 /// broker), reads the answer and disconnects.
@@ -479,38 +431,15 @@ pub fn test_connection(
     password: Option<&str>,
     timeout: Duration,
 ) -> Result<String, String> {
-    if m.host.trim().is_empty() {
-        return Err("no broker set".into());
-    }
-    let addr = (m.host.as_str(), m.port)
-        .to_socket_addrs()
-        .map_err(|e| format!("{}: {e}", m.host))?
-        .next()
-        .ok_or_else(|| format!("{}: no address", m.host))?;
-    let mut s = TcpStream::connect_timeout(&addr, timeout)
-        .map_err(|e| format!("{}:{}: {e}", m.host, m.port))?;
-    s.set_read_timeout(Some(timeout))
-        .map_err(|e| e.to_string())?;
-    s.set_write_timeout(Some(timeout))
-        .map_err(|e| e.to_string())?;
     let id: String = format!("{}-test", m.client_id).chars().take(23).collect();
-    s.write_all(&connect_packet(&id, &m.user, password))
-        .map_err(|e| format!("sending: {e}"))?;
-    let mut ack = [0_u8; 4];
-    s.read_exact(&mut ack).map_err(|e| {
-        format!("no answer from the broker: {e} (is it an MQTT broker, without TLS?)")
-    })?;
-    if ack.first() != Some(&0x20) || ack.get(1) != Some(&2) {
-        return Err("the answer is not MQTT (is it an MQTT broker, without TLS?)".into());
-    }
-    let code = ack.get(3).copied().unwrap_or(0xff);
-    // DISCONNECT, politely; its failure changes nothing.
-    let _ = s.write_all(&[0xe0, 0]);
-    if code == 0 {
-        Ok(format!("{}:{} accepted the login", m.host, m.port))
+    let c = Client::connect(m, &id, password, None, timeout)?;
+    c.close(None, Duration::ZERO);
+    let how = if m.tls {
+        "accepted the login, encrypted, certificate checked"
     } else {
-        Err(format!("{}:{} {}", m.host, m.port, connack_words(code)))
-    }
+        "accepted the login"
+    };
+    Ok(format!("{}:{} {how}", m.host, m.port))
 }
 
 /// A tiny broker for the tests: answers each CONNECT with the given
@@ -747,16 +676,5 @@ mod tests {
         let e =
             test_connection(&Mqtt { port: free, ..m }, None, Duration::from_secs(2)).unwrap_err();
         assert!(e.contains("127.0.0.1"), "{e}");
-    }
-
-    /// The CONNECT packet's length encoding for a long password (over
-    /// 127 bytes needs two length bytes).
-    #[test]
-    fn long_connect() {
-        let p = connect_packet("costos", "u", Some(&"x".repeat(200)));
-        assert_eq!(p[0], 0x10);
-        assert!(p[1] & 0x80 != 0, "two length bytes");
-        let len = usize::from(p[1] & 0x7f) + 128 * usize::from(p[2]);
-        assert_eq!(len, p.len() - 3);
     }
 }

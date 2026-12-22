@@ -867,7 +867,7 @@ pub fn diagnostics(who: Who<'_>, d: Option<&crate::diagnostics::Diagnostics>) ->
     )
 }
 
-/// Settings → MQTT & Home Assistant (ARCHITECTURE 6.4): the broker, the
+/// Settings → MQTT & Home Assistant (ARCHITECTURE 6.8): the broker, the
 /// topics, discovery; the password (a file of its own); a connection
 /// test. Off until someone ticks "Publish" here and applies the draft.
 #[must_use]
@@ -900,14 +900,25 @@ pub fn mqtt(
                         "CoSTOS publishes its values to an MQTT broker, for Home Assistant or anything "
                         "else that reads MQTT: every temperature, the pump, ΔT, the heat output and "
                         "counters, the alarms. " strong { "Read only:" } " it takes no commands over MQTT. "
-                        "Off until “Publish” is ticked and the draft applied. Without TLS (a broker in "
-                        "your own network, e.g. Home Assistant's Mosquitto add-on on port 1883)."
+                        "Off until “Publish” is ticked and the draft applied."
                     }
                     (check("enabled", f.enabled.is_some(), "Publish to MQTT"))
                     label { "Broker"
                         input name="host" value=(f.host) placeholder="homeassistant.local" autocomplete="off"; }
                     label { "Port"
                         input name="port" type="number" min="1" max="65535" required value=(f.port); }
+                    (check("tls", f.tls.is_some(), "Encrypt (TLS) and check the broker's certificate"))
+                    p class="hint" {
+                        "Needed when the broker isn't in your own network; fine without it for Home Assistant's "
+                        "Mosquitto add-on beside CoSTOS (port 1883). With TLS the port is usually 8883, and the "
+                        "broker's name above must be the one in its certificate."
+                    }
+                    details class="guide" open[!f.ca.is_empty()] {
+                        summary { "The broker has a certificate from your own CA" }
+                        label { "The CA's certificate (PEM; empty: the public CAs, e.g. Let's Encrypt)"
+                            textarea name="ca" rows="6" spellcheck="false" placeholder="-----BEGIN CERTIFICATE-----" { (f.ca) } }
+                        p class="hint" { "Only the certificate (" code { "ca.crt" } "), never a key. Then only this CA counts, not the public ones." }
+                    }
                     label { "User name (empty: no login)"
                         input name="user" value=(f.user) autocomplete="off"; }
                     p class="hint" { "The password is set below, outside the settings." }

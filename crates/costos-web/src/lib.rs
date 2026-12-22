@@ -33,7 +33,7 @@
 //! | `GET/POST /settings/display` | Time display ([`timefmt`], ARCHITECTURE 6.3): the browser's zone or a fixed one for the web, the zone for mails; draft, review, apply. CoSTOS itself works in UTC |
 //! | `GET/POST /settings/manual` | Manual mode (ARCHITECTURE 7.1): the pump off, on or at a speed for 1 min … 12 h, through the request file [`doc::MANUAL_FILE`]; back to automatic. Only where CoSTOS drives the pump |
 //! | `GET /settings/diagnostics`, `GET /settings/diagnostics.txt` | The daemon's report on itself ([`diagnostics`], ARCHITECTURE 7.1): version, uptime, the watchdog and the HAT's counters, the clock, the metrics buffer, MQTT, the process; as a page or as plain text to paste |
-//! | `GET/POST /settings/mqtt`, `POST …/password`, `POST …/test` | MQTT and Home Assistant discovery ([`mqtt`], ARCHITECTURE 6.4), off until switched on: the broker, the topics; the password (a file of its own); a login test that publishes nothing |
+//! | `GET/POST /settings/mqtt`, `POST …/password`, `POST …/test` | MQTT and Home Assistant discovery ([`mqtt`], ARCHITECTURE 6.8), off until switched on: the broker, the topics; the password (a file of its own); a login test that publishes nothing |
 //! | `GET /settings/review`, `POST /settings/apply`, `POST /settings/discard` | The draft's changes against the revision in use, apply or discard |
 //! | `GET/POST /settings/alarms` | Active alarms; acknowledging leaves a request for `costosd` ([`doc::ACKNOWLEDGE_FILE`], W3) |
 //! | `GET/POST /settings/clock` | The device's time beside the browser's; confirming a clock set by hand (`clock-set`, W3) |
@@ -66,6 +66,7 @@ pub mod events;
 pub mod history;
 pub mod mail;
 pub mod mqtt;
+pub mod mqtt_client;
 pub mod page;
 pub mod snapshot;
 pub mod system;
@@ -1485,7 +1486,14 @@ async fn mqtt_post(
             eprintln!("web: {} saved a draft (mqtt)", s.user);
             Redirect::to("/settings/review").into_response()
         }
-        Some(Err(e)) => mqtt_view(doc, &s, Some(f), Some((false, e))).await,
+        Some(Err(e)) => {
+            // A key pasted by mistake isn't sent back in the page.
+            let mut f = f;
+            if f.ca.contains("PRIVATE KEY") {
+                f.ca.clear();
+            }
+            mqtt_view(doc, &s, Some(f), Some((false, e))).await
+        }
         None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
@@ -3793,6 +3801,21 @@ mod tests {
         .await;
         assert_eq!(r.0, StatusCode::OK, "refused, shown again");
         assert!(r.3.contains("mqtt.topic"), "{}", r.3);
+        // A private key pasted as the CA: refused, and not echoed.
+        let r = send(
+            app.clone(),
+            "POST",
+            "/settings/mqtt",
+            Some(&cookie),
+            Some(&format!(
+                "csrf={csrf}&host=h&port=8883&tls=on&client_id=costos&topic=costos\
+                 &discovery_prefix=homeassistant&every_s=10\
+                 &ca=-----BEGIN+PRIVATE+KEY-----%0D%0ASECRETSECRET"
+            )),
+        )
+        .await;
+        assert!(r.3.contains("contains a private key"), "{}", r.3);
+        assert!(!r.3.contains("SECRETSECRET"));
         assert!(st.doc.draft().is_none());
         let r = send(
             app.clone(),
