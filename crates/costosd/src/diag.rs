@@ -48,8 +48,8 @@ pub type MetricsView = (Option<crate::metrics::Health>, Vec<(&'static str, f64)>
 
 /// Everything [`collect`] reads, gathered by the control loop.
 pub struct Inputs<'a> {
-    /// Local time now, `YYYY-MM-DD HH:MM:SS`.
-    pub now: String,
+    /// The wall clock now, Unix milliseconds (UTC).
+    pub now_ms: i64,
     /// When the daemon started.
     pub started: Instant,
     /// Simulator, shadow, HAT … in words.
@@ -100,7 +100,7 @@ pub fn collect(i: &Inputs<'_>) -> Diagnostics {
         }
     }
     Diagnostics {
-        collected: i.now.clone(),
+        collected_ms: i.now_ms,
         groups,
     }
 }
@@ -752,7 +752,7 @@ mod tests {
     fn collect_simulator_like() {
         let mail = costos_config::mail::Mail::default();
         let d = collect(&Inputs {
-            now: "2026-12-21 14:00:00".into(),
+            now_ms: 1_797_861_600_000,
             started: Instant::now(),
             mode: "simulator".into(),
             settings: "revision 1",

@@ -33,8 +33,11 @@ struct Active {
     duty: Duty,
     /// When it ends by itself.
     until: Instant,
-    /// The same as local `HH:MM`, for the page and the events.
-    until_text: String,
+    /// The same as Unix milliseconds (UTC), for the page: the browser
+    /// shows it in the display zone.
+    until_ms: i64,
+    /// The length asked for, minutes (for the events).
+    minutes: u32,
     /// Who set it.
     by: String,
 }
@@ -57,14 +60,17 @@ fn words(d: Duty) -> String {
 impl Manual {
     /// Takes a request (`Ok`: checked by `take_manual`; `Err`: an
     /// unreadable file). `drives`: CoSTOS drives the pump in this mode.
-    /// `until_text` gives local `HH:MM` for a duration from now. Returns
-    /// the event to log, if any.
+    /// `now_ms`: the wall clock, Unix milliseconds (for the page's "until").
+    /// Returns the event to log, if any. The events name durations, not
+    /// clock times: an event's text is kept for good, and a clock time in
+    /// it would be in one fixed zone (the page shows "until" in the
+    /// reader's zone instead).
     pub fn take(
         &mut self,
         req: Result<ManualRequest, String>,
         now: Instant,
+        now_ms: i64,
         drives: bool,
-        until_text: impl Fn(Duration) -> String,
     ) -> Option<(Level, String)> {
         let r = match req {
             Ok(r) => r,
@@ -73,13 +79,18 @@ impl Manual {
         let Some(p) = r.percent else {
             // Back to automatic.
             return self.active.take().map(|a| {
+                let left = a
+                    .until
+                    .saturating_duration_since(now)
+                    .as_secs()
+                    .div_ceil(60);
                 (
                     Level::Info,
                     format!(
-                        "Manual mode ended by {} ({} before {}): automatic again",
+                        "Manual mode ended by {} ({}, {left} of {} min left): automatic again",
                         r.user,
                         words(a.duty),
-                        a.until_text
+                        a.minutes
                     ),
                 )
             });
@@ -108,15 +119,15 @@ impl Manual {
         let a = Active {
             duty,
             until: now.checked_add(length).unwrap_or(now),
-            until_text: until_text(length),
+            until_ms: now_ms.saturating_add(i64::from(r.minutes).saturating_mul(60_000)),
+            minutes: r.minutes,
             by: r.user,
         };
         let text = format!(
-            "Manual mode by {}: {} for {} min, until {}; the safety supervisor still applies",
+            "Manual mode by {}: {} for {} min; the safety supervisor still applies",
             a.by,
             words(a.duty),
-            r.minutes,
-            a.until_text
+            r.minutes
         );
         self.active = Some(a);
         Some((Level::Warning, text))
@@ -132,10 +143,10 @@ impl Manual {
         Some((
             Level::Info,
             format!(
-                "Manual mode ({}, set by {}) ended at {}: automatic again",
+                "Manual mode ({}, set by {}) ended after its {} min: automatic again",
                 words(a.duty),
                 a.by,
-                a.until_text
+                a.minutes
             ),
         ))
     }
@@ -152,7 +163,7 @@ impl Manual {
     pub fn view(&self, now: Instant) -> Option<costos_web::snapshot::Manual> {
         self.active.as_ref().map(|a| costos_web::snapshot::Manual {
             percent: a.duty.percent(),
-            until: a.until_text.clone(),
+            until_ms: a.until_ms,
             remaining_s: a.until.saturating_duration_since(now).as_secs(),
             by: a.by.clone(),
         })
@@ -185,9 +196,8 @@ mod tests {
         })
     }
 
-    fn hhmm(d: Duration) -> String {
-        format!("+{}m", d.as_secs() / 60)
-    }
+    /// The wall clock in the tests: 2026-12-22 00:00 UTC.
+    const T0_MS: i64 = 1_797_897_600_000;
 
     #[test]
     fn on_for_a_while_then_automatic_by_itself() {
@@ -198,22 +208,25 @@ mod tests {
             m.series(),
             [("manual_active", 0.0), ("manual_percent", -1.0)]
         );
-        let (lvl, text) = m.take(req(Some(40), 30), t0, true, hhmm).unwrap();
+        let (lvl, text) = m.take(req(Some(40), 30), t0, T0_MS, true).unwrap();
         assert_eq!(lvl, Level::Warning);
         assert!(
-            text.contains("alex: pump at 40 % for 30 min, until +30m"),
+            text.contains("alex: pump at 40 % for 30 min; the safety supervisor"),
             "{text}"
         );
         assert_eq!(m.duty(), Duty::new(40));
         let v = m.view(t0 + Duration::from_secs(60)).unwrap();
         assert_eq!(
-            (v.percent, v.remaining_s, v.until.as_str()),
-            (40, 29 * 60, "+30m")
+            (v.percent, v.remaining_s, v.until_ms),
+            (40, 29 * 60, T0_MS + 30 * 60_000)
         );
         assert_eq!(m.series()[1], ("manual_percent", 40.0));
         assert_eq!(m.tick(t0 + Duration::from_secs(29 * 60)), None);
         let (_, text) = m.tick(t0 + Duration::from_secs(30 * 60)).unwrap();
-        assert!(text.contains("ended at +30m: automatic again"), "{text}");
+        assert!(
+            text.contains("ended after its 30 min: automatic again"),
+            "{text}"
+        );
         assert_eq!(m.duty(), None);
         assert_eq!(m.tick(t0 + Duration::from_secs(31 * 60)), None, "once");
     }
@@ -223,15 +236,15 @@ mod tests {
         let t0 = Instant::now();
         let mut m = Manual::default();
         assert_eq!(
-            m.take(req(None, 0), t0, true, hhmm),
+            m.take(req(None, 0), t0, T0_MS, true),
             None,
             "already automatic"
         );
-        m.take(req(Some(0), 60), t0, true, hhmm);
+        m.take(req(Some(0), 60), t0, T0_MS, true);
         assert_eq!(m.duty(), Some(Duty::OFF));
-        let (_, text) = m.take(req(None, 0), t0, true, hhmm).unwrap();
+        let (_, text) = m.take(req(None, 0), t0, T0_MS, true).unwrap();
         assert!(
-            text.contains("ended by alex (pump held off before +60m)"),
+            text.contains("ended by alex (pump held off, 60 of 60 min left)"),
             "{text}"
         );
         assert_eq!(m.duty(), None);
@@ -241,15 +254,15 @@ mod tests {
     fn refused_in_shadow_mode_and_out_of_range() {
         let t0 = Instant::now();
         let mut m = Manual::default();
-        let (lvl, text) = m.take(req(Some(100), 10), t0, false, hhmm).unwrap();
+        let (lvl, text) = m.take(req(Some(100), 10), t0, T0_MS, false).unwrap();
         assert_eq!(lvl, Level::Warning);
         assert!(text.contains("shadow mode"));
         assert_eq!(m.duty(), None);
         for (p, min) in [(Some(101), 10), (Some(50), 0), (Some(50), 721)] {
-            assert!(m.take(req(p, min), t0, true, hhmm).is_some());
+            assert!(m.take(req(p, min), t0, T0_MS, true).is_some());
             assert_eq!(m.duty(), None, "{p:?} {min}");
         }
-        assert!(m.take(Err("bad json".into()), t0, true, hhmm).is_some());
+        assert!(m.take(Err("bad json".into()), t0, T0_MS, true).is_some());
         assert_eq!(m.duty(), None);
     }
 
@@ -257,8 +270,8 @@ mod tests {
     fn a_new_request_replaces_the_running_one() {
         let t0 = Instant::now();
         let mut m = Manual::default();
-        m.take(req(Some(100), 10), t0, true, hhmm);
-        m.take(req(Some(30), 120), t0, true, hhmm);
+        m.take(req(Some(100), 10), t0, T0_MS, true);
+        m.take(req(Some(30), 120), t0, T0_MS, true);
         assert_eq!(m.duty(), Duty::new(30));
         assert_eq!(
             m.tick(t0 + Duration::from_secs(11 * 60)),

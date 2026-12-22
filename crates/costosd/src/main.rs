@@ -151,8 +151,9 @@ shadow mode (the BX Plus controls, CoSTOS only decides):
                        (default 60)
   --seconds N          stop after N control seconds (default: run until
                        stopped)
-  Local time of day for the anti-seize window comes from the TZ
-  environment variable (e.g. TZ=Europe/Berlin), else the system zone.
+  CoSTOS works in UTC (the anti-seize start and the night window are
+  UTC times); how times are shown is a setting (Settings → Time
+  display). The TZ environment variable is not used.
 
 simulator (the reference installation on clear days, no hardware):
   --sim                the simulator instead of the HAT
@@ -309,6 +310,12 @@ fn show_opt(r: Option<Reading>) -> String {
 }
 
 /// `HH:MM` of a time of day in seconds.
+/// The display settings' zone (mails); checked when the revision was
+/// accepted, so an unknown name can't get here (if it did: UTC).
+fn display_zone(d: &costos_config::display::Display) -> jiff::tz::TimeZone {
+    d.time_zone().unwrap_or(jiff::tz::TimeZone::UTC)
+}
+
 fn hm(seconds: u32) -> String {
     format!("{:02}:{:02}", seconds / 3600, seconds % 3600 / 60)
 }
@@ -402,6 +409,9 @@ fn run(o: &Options) -> Result<Ended, String> {
     std::fs::create_dir_all(&o.state_dir).map_err(|e| format!("{}: {e}", o.state_dir.display()))?;
     let store = settings::open(&o.state_dir)?;
     let mut active = settings::load(&store, unix_now(), true)?;
+    // How times are shown on the pages (the web side's formatter): from
+    // the settings in use; a new revision updates it.
+    costos_web::timefmt::set(&active.settings.display);
     // A newer revision (applied on the web interface) is used from the
     // next control second on, without a restart.
     let mut live = settings::Live::new(store, &active);
@@ -451,28 +461,19 @@ fn run(o: &Options) -> Result<Ended, String> {
 
     // Real time (shadow, HAT) runs until stopped; the simulator its days.
     let real_time = o.vbus.is_some() || o.hat.is_some();
-    // TZ (e.g. Europe/Berlin) or the system zone; the anti-seize window and
-    // the night check need local time.
-    let zone = || {
-        jiff::tz::TimeZone::try_system().unwrap_or_else(|e| {
-            log_warn!("time zone: {e}; using UTC");
-            jiff::tz::TimeZone::UTC
-        })
-    };
+    // No time zone: CoSTOS works in UTC (time of day, "today", the
+    // anti-seize start and the night window); the display settings only
+    // say how times are shown (ARCHITECTURE 6.3, "Time"). TZ is ignored.
     let vbus = o.vbus.as_ref().map(|url| {
-        let zone = zone();
         eprintln!(
-            "shadow mode: {url}, sensors {:?}, stale after {} s, zone {}",
-            o.vbus_map,
-            o.vbus_stale,
-            zone.iana_name().unwrap_or("(unnamed)")
+            "shadow mode: {url}, sensors {:?}, stale after {} s (times in UTC)",
+            o.vbus_map, o.vbus_stale,
         );
         vbus::Vbus2Influx::new(
             url.clone(),
             o.vbus_map,
             o.vbus_extra,
             Duration::from_secs(o.vbus_stale),
-            zone,
         )
     });
     let mut backend: Box<dyn Backend> = match (o.hat, vbus) {
@@ -491,7 +492,6 @@ fn run(o: &Options) -> Result<Ended, String> {
                     watchdog_test: o.watchdog_test,
                 },
                 reference,
-                zone(),
             )?)
         }
         (None, Some(v)) => Box::new(v),
@@ -750,7 +750,7 @@ fn run(o: &Options) -> Result<Ended, String> {
             w.subscribe(),
             w.latest(),
             o.state_dir.clone(),
-            zone(),
+            display_zone(&active.settings.display),
         )
     });
     // MQTT (mqtt.rs, ARCHITECTURE 6.4): a thread of its own that reads the
@@ -767,8 +767,6 @@ fn run(o: &Options) -> Result<Ended, String> {
     let mut diag_last: Option<std::time::Instant> = None;
     // Manual mode (manual.rs): automatic at every start.
     let mut manual = manual::Manual::default();
-    // Its time stamp in local time (real time also in the simulator).
-    let diag_zone = jiff::tz::TimeZone::try_system().unwrap_or(jiff::tz::TimeZone::UTC);
     // An unclean stop (power cut, crash, kill -9, the stall guard): the
     // marker of the last run is still there. Created now, removed at the
     // end of a clean stop.
@@ -888,6 +886,14 @@ fn run(o: &Options) -> Result<Ended, String> {
             {
                 m.configure(new.settings.mail.clone());
             }
+            // How times are shown: on the pages from the next request on,
+            // in the mails from the next one.
+            if new.settings.display != active.settings.display {
+                costos_web::timefmt::set(&new.settings.display);
+                if let Some(m) = &mailer {
+                    m.set_zone(display_zone(&new.settings.display));
+                }
+            }
             if let Some(m) = &mqtt
                 && new.settings.mqtt != active.settings.mqtt
             {
@@ -923,15 +929,9 @@ fn run(o: &Options) -> Result<Ended, String> {
         // (not next to the BX: --shadow).
         {
             let mono = std::time::Instant::now();
-            let until = |d: Duration| {
-                let t = jiff::SignedDuration::try_from(d)
-                    .ok()
-                    .and_then(|d| jiff::Timestamp::now().checked_add(d).ok())
-                    .unwrap_or_else(jiff::Timestamp::now);
-                diag_zone.to_datetime(t).strftime("%H:%M").to_string()
-            };
+            let now_ms = jiff::Timestamp::now().as_millisecond();
             let taken = costos_web::doc::take_manual(&o.state_dir)
-                .and_then(|r| manual.take(r, mono, o.vbus.is_none(), until));
+                .and_then(|r| manual.take(r, mono, now_ms, o.vbus.is_none()));
             for (level, text) in taken.into_iter().chain(manual.tick(mono)) {
                 log_notice!("manual: {text}");
                 event(
@@ -1011,6 +1011,7 @@ fn run(o: &Options) -> Result<Ended, String> {
         // Hot-water draws from S9/S10 (extra slots 3 and 4), measured only.
         let valid = |r: Option<costos_core::Reading>| r.and_then(Result::ok).map(|c| c.get());
         if let Some(d) = draws.observe(
+            tick.date,
             tod,
             valid(extra_now.get(3).copied().flatten()),
             valid(extra_now.get(4).copied().flatten()),
@@ -1065,7 +1066,7 @@ fn run(o: &Options) -> Result<Ended, String> {
                 webview::snapshot(
                     &out,
                     webview::Context {
-                        time: format!("{}:{:02}", hm(tod), tod % 60),
+                        t_ms: i64::try_from(ts).unwrap_or(i64::MAX),
                         mode,
                         store_max: config.solar.store_max.max,
                         settings: &active.label,
@@ -1101,10 +1102,7 @@ fn run(o: &Options) -> Result<Ended, String> {
             if diag_last.is_none_or(|t| t.elapsed() >= diag::EVERY) {
                 diag_last = Some(std::time::Instant::now());
                 w.set_diagnostics(diag::collect(&diag::Inputs {
-                    now: diag_zone
-                        .to_datetime(jiff::Timestamp::now())
-                        .strftime("%Y-%m-%d %H:%M:%S")
-                        .to_string(),
+                    now_ms: jiff::Timestamp::now().as_millisecond(),
                     started,
                     mode: mode_words,
                     settings: &active.label,
@@ -1236,7 +1234,7 @@ fn run(o: &Options) -> Result<Ended, String> {
         if let Some(cmp) = comparison.as_mut() {
             let events = cmp.observe(
                 tick.now,
-                tick.time_of_day,
+                tick.date,
                 out.duty.percent(),
                 backend.reference(),
                 || reason(&out),

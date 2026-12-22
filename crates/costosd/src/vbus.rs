@@ -309,16 +309,10 @@ pub struct Vbus2Influx {
 }
 
 impl Vbus2Influx {
-    /// `url` e.g. `http://localhost:11110/`. The local time of day (for the
-    /// anti-seize window and the night check) comes from `zone`.
+    /// `url` e.g. `http://localhost:11110/`. The time of day (for the
+    /// anti-seize window and the night check) is UTC, as everywhere.
     #[must_use]
-    pub fn new(
-        url: String,
-        map: SensorMap,
-        extra: ExtraMap,
-        stale: Duration,
-        zone: jiff::tz::TimeZone,
-    ) -> Self {
+    pub fn new(url: String, map: SensorMap, extra: ExtraMap, stale: Duration) -> Self {
         // Short timeout: a hanging request must not stall the control second.
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_millis(800)))
@@ -328,7 +322,7 @@ impl Vbus2Influx {
             url,
             map,
             stale,
-            clock: RealTime::new(zone),
+            clock: RealTime::new(),
             agent,
             last: None,
             extra,
@@ -614,7 +608,6 @@ mod tests {
             DEFAULT_MAP,
             DEFAULT_EXTRA,
             Duration::from_secs(60),
-            jiff::tz::TimeZone::UTC,
         );
         let r = b.read();
         server.join().unwrap();

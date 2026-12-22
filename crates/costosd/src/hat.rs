@@ -385,12 +385,8 @@ pub struct Hat {
 impl Hat {
     /// Opens the lines, starts the readers and the heartbeat, runs the
     /// watchdog self-test.
-    pub fn start(
-        o: &HatOptions,
-        reference: Option<Vbus2Influx>,
-        zone: jiff::tz::TimeZone,
-    ) -> Result<Self, String> {
-        Self::start_with(o, reference, zone, costos_hal::sim::PwmFault::None)
+    pub fn start(o: &HatOptions, reference: Option<Vbus2Influx>) -> Result<Self, String> {
+        Self::start_with(o, reference, costos_hal::sim::PwmFault::None)
     }
 
     /// [`Hat::start`] with a fault in the simulated driver chain from the
@@ -399,7 +395,6 @@ impl Hat {
     fn start_with(
         o: &HatOptions,
         reference: Option<Vbus2Influx>,
-        zone: jiff::tz::TimeZone,
         sim_fault: costos_hal::sim::PwmFault,
     ) -> Result<Self, String> {
         let (lines, map, sim) = match o.kind {
@@ -485,7 +480,7 @@ impl Hat {
             hb.pause(true);
         }
         let mut hat = Self {
-            clock: RealTime::new(zone),
+            clock: RealTime::new(),
             s1,
             w1,
             hb,
@@ -1015,7 +1010,6 @@ mod tests {
                 watchdog_test: false,
             },
             None,
-            jiff::tz::TimeZone::UTC,
         )
         .unwrap();
         // Normal at 0 % for 6 s: the watchdog comes on (4.4 s), no trip.
@@ -1060,7 +1054,6 @@ mod tests {
                 watchdog_test: true,
             },
             None,
-            jiff::tz::TimeZone::UTC,
             costos_hal::sim::PwmFault::HighWhileWatchdogOn,
         )
         .unwrap();
@@ -1082,7 +1075,6 @@ mod tests {
                 watchdog_test: false,
             },
             None,
-            jiff::tz::TimeZone::UTC,
         )
         .unwrap();
         for _ in 0..60 {
@@ -1143,7 +1135,6 @@ mod tests {
                 watchdog_test: true,
             },
             None,
-            jiff::tz::TimeZone::UTC,
         )
         .unwrap();
         assert!(
@@ -1187,7 +1178,6 @@ mod tests {
                 watchdog_test: true,
             },
             None,
-            jiff::tz::TimeZone::UTC,
         )
         .unwrap();
         assert_eq!(hat.tests, 1, "the start's test");
@@ -1225,7 +1215,6 @@ mod tests {
                 watchdog_test: false,
             },
             None,
-            jiff::tz::TimeZone::UTC,
         )
         .unwrap();
         // `start` waited for the first readings: valid at once.
@@ -1279,7 +1268,6 @@ mod tests {
             crate::vbus::DEFAULT_MAP,
             crate::vbus::DEFAULT_EXTRA,
             Duration::from_secs(60),
-            jiff::tz::TimeZone::UTC,
         );
         let mut hat = Hat::start(
             &HatOptions {
@@ -1290,7 +1278,6 @@ mod tests {
                 watchdog_test: false,
             },
             Some(reference),
-            jiff::tz::TimeZone::UTC,
         )
         .unwrap();
         std::thread::sleep(Duration::from_millis(1200));

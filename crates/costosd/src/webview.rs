@@ -18,8 +18,8 @@ use crate::{clock, metrics};
 
 /// Everything besides the cycle output that the overview shows.
 pub struct Context<'a> {
-    /// `HH:MM:SS` of the control second.
-    pub time: String,
+    /// The control second, Unix milliseconds (UTC).
+    pub t_ms: i64,
     /// Simulator or shadow mode.
     pub mode: Mode,
     /// Configured store maximum, °C.
@@ -241,7 +241,7 @@ pub fn snapshot(out: &CycleOutput, ctx: Context<'_>) -> Snapshot {
         class: format!("{:?}", Class::of(out.duty.percent() > 0, bx)),
     });
     Snapshot {
-        time: ctx.time,
+        t_ms: ctx.t_ms,
         mode: ctx.mode,
         sensors: [
             sensor("S1", "collector", Some(r.collector)),
@@ -323,7 +323,7 @@ mod tests {
         let s = snapshot(
             &out,
             Context {
-                time: "00:00:00".into(),
+                t_ms: 0,
                 mode: Mode::Shadow {
                     url: "http://x/".into(),
                 },

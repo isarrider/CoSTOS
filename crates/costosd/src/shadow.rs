@@ -24,7 +24,7 @@
 //! start: seconds per class and, while both run, the mean speed difference
 //! (CoSTOS − BX).
 
-use costos_core::{Seconds, TimeOfDay};
+use costos_core::Seconds;
 
 use crate::backend::Reference;
 
@@ -212,11 +212,13 @@ pub enum Event {
 pub struct Comparison {
     /// Since the start.
     pub total: Totals,
-    /// Since local midnight.
+    /// Since midnight UTC (the day by `Tick::date`).
     pub day: Totals,
     /// The difference in progress: class and start.
     current: Option<(Class, Seconds)>,
-    last_tod: Option<TimeOfDay>,
+    /// The highest date seen (UTC days since 1970): the day only rolls
+    /// over when the date goes above it, never on a clock stepped back.
+    max_date: Option<u32>,
 }
 
 impl Comparison {
@@ -226,20 +228,17 @@ impl Comparison {
     pub fn observe(
         &mut self,
         now: Seconds,
-        time_of_day: TimeOfDay,
+        date: u32,
         costos_speed: u8,
         bx: Option<Reference>,
         reason: impl FnOnce() -> String,
     ) -> Vec<Event> {
         let mut events = Vec::new();
-        if self
-            .last_tod
-            .is_some_and(|last| time_of_day.get() < last.get())
-        {
+        if self.max_date.is_some_and(|m| date > m) {
             events.push(Event::Day(self.day));
             self.day = Totals::default();
         }
-        self.last_tod = Some(time_of_day);
+        self.max_date = Some(self.max_date.map_or(date, |m| m.max(date)));
 
         let class = Class::of(costos_speed > 0, bx);
         let diff = bx.map_or(0, |r| {
@@ -282,10 +281,6 @@ mod tests {
         })
     }
 
-    fn tod(s: u32) -> TimeOfDay {
-        TimeOfDay::new(s).unwrap()
-    }
-
     #[test]
     fn classes() {
         assert_eq!(Class::of(false, bx(false, 0)), Class::BothOff);
@@ -307,10 +302,7 @@ mod tests {
                 100..220 => (40, bx(false, 0)),
                 _ => (40, bx(true, 35)),
             };
-            let tt = u32::try_from(t).unwrap();
-            log.extend(c.observe(Seconds::new(t), tod(36_000 + tt), costos, b, || {
-                "ΔT on".into()
-            }));
+            log.extend(c.observe(Seconds::new(t), 100, costos, b, || "ΔT on".into()));
         }
         assert_eq!(
             log,
@@ -345,8 +337,8 @@ mod tests {
     #[test]
     fn direct_switch_between_differences() {
         let mut c = Comparison::default();
-        let a = c.observe(Seconds::new(0), tod(100), 50, bx(false, 0), || "a".into());
-        let b = c.observe(Seconds::new(1), tod(101), 0, bx(true, 30), || "b".into());
+        let a = c.observe(Seconds::new(0), 100, 50, bx(false, 0), || "a".into());
+        let b = c.observe(Seconds::new(1), 100, 0, bx(true, 30), || "b".into());
         assert_eq!(a.len(), 1);
         assert_eq!(
             b,
@@ -366,10 +358,28 @@ mod tests {
     #[test]
     fn day_rollover() {
         let mut c = Comparison::default();
-        let _ = c.observe(Seconds::new(0), tod(86_399), 0, bx(false, 0), String::new);
-        let e = c.observe(Seconds::new(1), tod(0), 0, bx(false, 0), String::new);
+        let _ = c.observe(Seconds::new(0), 100, 0, bx(false, 0), String::new);
+        let e = c.observe(Seconds::new(1), 101, 0, bx(false, 0), String::new);
         assert!(matches!(e.as_slice(), [Event::Day(t)] if t.get(Class::BothOff) == 1));
         assert_eq!(c.day.get(Class::BothOff), 1);
         assert_eq!(c.total.get(Class::BothOff), 2);
+    }
+
+    /// A clock stepped back, even over midnight into yesterday and forward
+    /// again, never starts a day twice: only a date above the highest seen
+    /// rolls over.
+    #[test]
+    fn clock_steps_back_never_roll_the_day() {
+        let mut c = Comparison::default();
+        let mut days = 0;
+        // Day 100, back to day 99 (a wrong clock corrected), day 100
+        // again, then day 101: one rollover, at 101.
+        for (t, date) in [(0, 100), (1, 100), (2, 99), (3, 99), (4, 100), (5, 101)] {
+            let e = c.observe(Seconds::new(t), date, 0, bx(false, 0), String::new);
+            days += e.iter().filter(|e| matches!(e, Event::Day(_))).count();
+        }
+        assert_eq!(days, 1);
+        assert_eq!(c.day.get(Class::BothOff), 1, "only day 101's second");
+        assert_eq!(c.total.get(Class::BothOff), 6);
     }
 }

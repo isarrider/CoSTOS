@@ -156,13 +156,15 @@ impl Batch {
     }
 }
 
-/// `HH:MM:SS` in local time for an event's Unix ms.
+/// An event's Unix ms in the display settings' zone, with its
+/// abbreviation (`2026-12-22 01:14:05 CET`): a mail has no browser to
+/// convert it, and the abbreviation says which zone it is.
 fn local_time(t_ms: i64, zone: &jiff::tz::TimeZone) -> String {
     jiff::Timestamp::from_millisecond(t_ms).map_or_else(
         |_| "????-??-?? ??:??:??".to_owned(),
         |ts| {
-            zone.to_datetime(ts)
-                .strftime("%Y-%m-%d %H:%M:%S")
+            ts.to_zoned_datetime(zone.clone())
+                .strftime("%Y-%m-%d %H:%M:%S %Z")
                 .to_string()
         },
     )
@@ -205,7 +207,7 @@ pub fn compose(
         ));
     }
     if let Some(s) = now {
-        body.push_str(&format!("\nNow ({}):\n\n", s.time));
+        body.push_str(&format!("\nNow ({}):\n\n", local_time(s.t_ms, zone)));
         for x in s
             .sensors
             .iter()
@@ -253,6 +255,8 @@ pub fn compose(
 
 enum Msg {
     Config(Mail),
+    /// The display settings' zone, for the times in the mails.
+    Zone(jiff::tz::TimeZone),
     Stop,
 }
 
@@ -279,6 +283,7 @@ impl Mailer {
             .name("costos-mail".into())
             .spawn(move || {
                 let mut cfg = cfg;
+                let mut zone = zone;
                 let mut batch = Batch::default();
                 loop {
                     let now = Instant::now();
@@ -296,6 +301,10 @@ impl Mailer {
                                 batch.clear();
                             }
                             cfg = c;
+                            continue;
+                        }
+                        Ok(Msg::Zone(z)) => {
+                            zone = z;
                             continue;
                         }
                         Ok(Msg::Stop) | Err(mpsc::TryRecvError::Disconnected) => return,
@@ -349,6 +358,11 @@ impl Mailer {
     /// A new revision's mail section, from the next second on.
     pub fn configure(&self, cfg: Mail) {
         let _ = self.tx.send(Msg::Config(cfg));
+    }
+
+    /// A new revision's display zone (the times in the mails).
+    pub fn set_zone(&self, zone: jiff::tz::TimeZone) {
+        let _ = self.tx.send(Msg::Zone(zone));
     }
 
     /// Ends the thread (what is pending isn't sent: a stop shouldn't wait
@@ -503,7 +517,7 @@ mod tests {
         let (subject, body) = compose(&events, Some(&snap), "http://costos.local:8080", &zone);
         assert_eq!(subject, "CoSTOS: Alarm: no circulation (+1 more)");
         assert!(
-            body.contains("2025-12-14 09:00:01  ALARM    Alarm: no circulation"),
+            body.contains("2025-12-14 09:00:01 CET  ALARM    Alarm: no circulation"),
             "{body}"
         );
         assert!(body.contains("S1   collector"));

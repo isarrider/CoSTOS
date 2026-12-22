@@ -87,7 +87,10 @@ pub struct DrawDetector {
     active: Option<Active>,
     /// Whether S9 or S10 has ever had a value (else no series at all).
     seen: bool,
-    last_tod: Option<u32>,
+    /// The highest date seen (UTC days since 1970, `Tick::date`): a new
+    /// day starts only when the date goes above it, so a clock stepped
+    /// back (NTP, a wrong start time corrected) never resets "today".
+    max_date: Option<u32>,
     draws_today: u32,
     seconds_today: u64,
 }
@@ -124,7 +127,7 @@ impl DrawDetector {
             s10: VecDeque::with_capacity(cfg.window_s.saturating_add(1)),
             active: None,
             seen: false,
-            last_tod: None,
+            max_date: None,
             draws_today: 0,
             seconds_today: 0,
         }
@@ -133,13 +136,22 @@ impl DrawDetector {
     /// One control second: local time of day and the valid S9/S10 values
     /// (`None` for not configured or faulty). Returns the draw that ended
     /// this second, if one did.
-    pub fn observe(&mut self, tod: u32, s9: Option<f32>, s10: Option<f32>) -> Option<Draw> {
-        // A new day: the time of day went backwards.
-        if self.last_tod.is_some_and(|l| tod < l) {
+    pub fn observe(
+        &mut self,
+        date: u32,
+        tod: u32,
+        s9: Option<f32>,
+        s10: Option<f32>,
+    ) -> Option<Draw> {
+        // A new day: the date went above the highest seen. Not "the time
+        // of day went backwards": a clock stepped back by a few seconds
+        // looked like midnight that way (and so did the October change in
+        // local time, before CoSTOS used UTC).
+        if self.max_date.is_some_and(|m| date > m) {
             self.draws_today = 0;
             self.seconds_today = 0;
         }
-        self.last_tod = Some(tod);
+        self.max_date = Some(self.max_date.map_or(date, |m| m.max(date)));
         self.seen |= s9.is_some() || s10.is_some();
         let n = self.cfg.window_s.saturating_add(1);
         push(&mut self.s9, s9, n);
@@ -260,7 +272,7 @@ mod tests {
             }
             let s9 = s9_on.then(|| ds(v9));
             let s10 = s10_on.then(|| ds(v10));
-            out.extend(det.observe(start - 60 + k, s9, s10));
+            out.extend(det.observe(0, start - 60 + k, s9, s10));
         }
         out
     }
@@ -303,7 +315,7 @@ mod tests {
             let wiggle = if k % 7 == 0 { 0.1 } else { -0.05 };
             let s10 = ds(30.0 + 5.0 * t / 3600.0 + wiggle);
             let s9 = ds(18.0 - 2.0 * t / 3600.0 - wiggle);
-            assert_eq!(det.observe(k, Some(s9), Some(s10)), None);
+            assert_eq!(det.observe(0, k, Some(s9), Some(s10)), None);
             assert!(!det.active(), "second {k}");
         }
         assert_eq!(det.today(), Some((0, 0.0)));
@@ -313,16 +325,38 @@ mod tests {
     #[test]
     fn series_and_new_day() {
         let mut det = DrawDetector::new(DrawConfig::default());
-        det.observe(100, None, None);
+        det.observe(0, 100, None, None);
         assert!(det.series().is_empty());
         let d = shower(&mut det, true, true);
         assert_eq!(d.len(), 1);
         let s = det.series();
         assert!(s.contains(&("hot_water_draws_today", 1.0)));
         assert!(s.contains(&("hot_water_draw", 0.0)));
-        // Midnight: the time of day goes back.
-        det.observe(5, Some(19.0), Some(26.0));
+        // The next date (midnight UTC): a new day.
+        det.observe(1, 5, Some(19.0), Some(26.0));
         assert_eq!(det.today(), Some((0, 0.0)));
+    }
+
+    /// A clock stepped back never starts a new day: not an hour back on
+    /// the same date (the time of day going backwards used to count as
+    /// midnight), not even back over midnight to yesterday and forward
+    /// again. Only a date above the highest seen does.
+    #[test]
+    fn clock_steps_back_keep_today() {
+        let mut det = DrawDetector::new(DrawConfig::default());
+        det.observe(10, 50_000, None, None);
+        assert_eq!(shower(&mut det, true, true).len(), 1);
+        assert_eq!(det.today().map(|t| t.0), Some(1));
+        // An hour back on the same date.
+        det.observe(10, 46_400, Some(19.0), Some(26.0));
+        assert_eq!(det.today().map(|t| t.0), Some(1), "same day");
+        // Back to yesterday, then today again.
+        det.observe(9, 86_000, Some(19.0), Some(26.0));
+        det.observe(10, 100, Some(19.0), Some(26.0));
+        assert_eq!(det.today().map(|t| t.0), Some(1), "still the same day");
+        // Tomorrow.
+        det.observe(11, 0, Some(19.0), Some(26.0));
+        assert_eq!(det.today(), Some((0, 0.0)), "a new day");
     }
 
     /// Both sensors failing mid-draw ends it rather than counting on.
@@ -330,11 +364,11 @@ mod tests {
     fn blind_ends_a_draw() {
         let mut det = DrawDetector::new(DrawConfig::default());
         for k in 0..20 {
-            det.observe(k, Some(19.0), Some(26.0));
+            det.observe(0, k, Some(19.0), Some(26.0));
         }
-        det.observe(20, Some(15.0), Some(30.0));
+        det.observe(0, 20, Some(15.0), Some(30.0));
         assert!(det.active());
-        let d = det.observe(21, None, None).unwrap();
+        let d = det.observe(0, 21, None, None).unwrap();
         assert_eq!(d.seconds, 1);
         assert!(!det.active());
     }
