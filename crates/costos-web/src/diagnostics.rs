@@ -98,8 +98,9 @@ impl Group {
 /// Everything the page shows.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Diagnostics {
-    /// When it was collected (local time, `YYYY-MM-DD HH:MM:SS`).
-    pub collected: String,
+    /// When it was collected, Unix milliseconds (UTC; shown in the display
+    /// zone).
+    pub collected_ms: i64,
     /// The groups, in the daemon's order.
     pub groups: Vec<Group>,
 }
@@ -123,7 +124,10 @@ impl Diagnostics {
     /// one `name: value` line per row under each heading.
     #[must_use]
     pub fn as_text(&self) -> String {
-        let mut s = format!("CoSTOS diagnostics, {}\n", self.collected);
+        let mut s = format!(
+            "CoSTOS diagnostics, {}\n",
+            crate::timefmt::text(self.collected_ms, crate::timefmt::Fmt::Dts)
+        );
         for g in &self.groups {
             s.push('\n');
             s.push_str(&g.title);
@@ -147,7 +151,8 @@ impl Diagnostics {
         b.row("Watchdog self-test", "passed", Rating::Ok);
         b.row("1-Wire faults S3", "12", Rating::Warn);
         Self {
-            collected: "2026-12-21 12:00:00".into(),
+            // 2026-12-21 12:00:00 UTC.
+            collected_ms: 1_797_854_400_000,
             groups: vec![a, b],
         }
     }
@@ -172,7 +177,7 @@ mod tests {
     #[test]
     fn text_has_every_row() {
         let t = Diagnostics::example().as_text();
-        assert!(t.starts_with("CoSTOS diagnostics, 2026-12-21 12:00:00\n"));
+        assert!(t.starts_with("CoSTOS diagnostics, 2026-12-21 "), "{t}");
         assert!(t.contains("\nCoSTOS\n  Version: 0.1.0\n"), "{t}");
         assert!(t.contains("  1-Wire faults S3: 🟡 12\n"), "{t}");
     }

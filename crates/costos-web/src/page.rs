@@ -66,7 +66,7 @@ pub fn live(s: &Snapshot) -> Markup {
             @for p in &s.problems { div class="banner error" role="alert" { (p) } }
             @if let Some(m) = &s.manual {
                 div class="banner safety" {
-                    "Manual mode: " (manual_words(m.percent)) " until " (m.until) " (set by " (m.by) "), then automatic again · "
+                    "Manual mode: " (manual_words(m.percent)) " until " (crate::timefmt::time(m.until_ms, crate::timefmt::Fmt::Hm)) " (set by " (m.by) "), then automatic again · "
                     a href="/settings/manual" { "change or end it" }
                 }
             }
@@ -157,7 +157,7 @@ pub fn live(s: &Snapshot) -> Markup {
         footer {
             span { "Settings " (s.settings) }
             @if let Some(m) = &s.metrics { span { (m) } }
-            span { "Updated " (s.time) }
+            span { "Updated " (crate::timefmt::time(s.t_ms, crate::timefmt::Fmt::Hms)) }
         }
     }
 }
@@ -191,7 +191,11 @@ if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t)
 fn head_common() -> Markup {
     html! {
         script { (maud::PreEscaped(THEME_HEAD)) }
+        // The zone times are shown in: "browser" or an IANA name
+        // (Settings → Time display; time.js converts every <time>).
+        meta name="costos-tz" content=(crate::timefmt::meta_value());
         link rel="stylesheet" href="/assets/style.css";
+        script src="/assets/time.js" defer {}
         script src="/assets/theme.js" defer {}
     }
 }
@@ -373,6 +377,7 @@ pub fn settings(who: Who<'_>, doc: &DocStatus, msg: Option<(bool, &str)>) -> Mar
                     li { a href="/settings/installation" { "Installation" } span class="hint" { " web address, history, metrics, PWM frequency" } }
                     li { a href="/settings/integrations" { "Integrations" } span class="hint" { " alarm mails" } }
                     li { a href="/settings/mqtt" { "MQTT & Home Assistant" } span class="hint" { " values on a broker, off until switched on" } }
+                    li { a href="/settings/display" { "Time display" } span class="hint" { " the browser's time zone or a fixed one; CoSTOS itself works in UTC" } }
                     li { a href="/settings/manual" { "Manual mode" } span class="hint" { " run or stop the pump by hand for a while; the safety limits still apply" } }
                     li { a href="/settings/diagnostics" { "Diagnostics" } span class="hint" { " version, uptime, watchdog, 1-Wire errors, metrics buffer, MQTT" } }
                     li { a href="/settings/tokens" { "API tokens" } span class="hint" { " for Home Assistant and scripts" } }
@@ -661,6 +666,58 @@ pub fn integrations(
     )
 }
 
+/// Settings → Time display (ARCHITECTURE 6.3, "Time"): how times are
+/// shown. CoSTOS works in UTC; this only changes what people read.
+#[must_use]
+pub fn display(who: Who<'_>, f: &crate::timefmt::DisplayForm, msg: Option<(bool, &str)>) -> Markup {
+    let now = jiff::Timestamp::now().as_millisecond();
+    let zones = crate::timefmt::zones();
+    frame(
+        "settings · time display",
+        Page::Settings,
+        Some(who),
+        &html! {
+            p class="crumbs" { a href="/settings" { "Settings" } " › Time display" }
+            (message(msg))
+            section class="card form" {
+                h2 { "Time display" }
+                p class="hint" {
+                    "CoSTOS works in UTC: the control's time of day, “today”, the anti-seize start and the night "
+                    "window, the events, the history, the revisions. UTC has no daylight-saving jumps, and the sun's "
+                    "daily path is the same in UTC all year. This page only says how times are " em { "shown" } "; "
+                    "it never changes what CoSTOS does. MQTT, the API and VictoriaMetrics always get UTC."
+                }
+                p {
+                    "Now: " (crate::timefmt::time(now, crate::timefmt::Fmt::Dts))
+                    " · UTC " (crate::timefmt::iso(now))
+                    br;
+                    span class="hint" { "Shown here in " span data-tz-name { (crate::timefmt::zone_name()) } "." }
+                }
+                form method="post" action="/settings/display" {
+                    (csrf_field(who))
+                    label class="check" {
+                        input type="checkbox" name="browser" checked[f.browser.is_some()];
+                        " On the web interface, use each browser's own time zone (recommended)"
+                    }
+                    label { "Time zone for mails, texts without a browser, and the web interface when the box above is off"
+                        select name="zone" id="zone" {
+                            @for z in &zones {
+                                option value=(z) selected[*z == f.zone] { (z) }
+                            }
+                        }
+                    }
+                    p class="hint" {
+                        "This browser's zone: " strong id="browser-zone" { "–" } " "
+                        button type="button" id="use-browser-zone" hidden { "Use it" }
+                    }
+                    button type="submit" { "Save as draft and review" }
+                }
+                script { (maud::PreEscaped("(function(){var z;try{z=Intl.DateTimeFormat().resolvedOptions().timeZone;}catch(e){}if(!z)return;var s=document.getElementById('browser-zone'),b=document.getElementById('use-browser-zone'),sel=document.getElementById('zone');s.textContent=z;if([].some.call(sel.options,function(o){return o.value===z;})){b.hidden=false;b.onclick=function(){sel.value=z;};}})();")) }
+            }
+        },
+    )
+}
+
 /// A manual duty in words.
 fn manual_words(percent: u8) -> String {
     match percent {
@@ -716,7 +773,7 @@ pub fn manual(who: Who<'_>, snap: Option<&Snapshot>, msg: Option<(bool, &str)>) 
                     Some(s) => {
                         @match &s.manual {
                             Some(m) => {
-                                p { strong { "Active: " (manual_words(m.percent)) } " until " (m.until)
+                                p { strong { "Active: " (manual_words(m.percent)) } " until " (crate::timefmt::time(m.until_ms, crate::timefmt::Fmt::Hm))
                                     " (" (left(m.remaining_s)) " left), set by " (m.by) "." }
                                 form method="post" action="/settings/manual" {
                                     (csrf_field(who))
@@ -786,7 +843,7 @@ pub fn diagnostics(who: Who<'_>, d: Option<&crate::diagnostics::Diagnostics>) ->
                 None => p class="hint" { "Not collected yet: the daemon reports every few seconds after its start. Reload in a moment." },
                 Some(d) => {
                     p class="hint" {
-                        "Collected " (d.collected) " (every 5 s; reload for newer). Overall: " (chip(d.worst()))
+                        "Collected " (crate::timefmt::time(d.collected_ms, crate::timefmt::Fmt::Hms)) " (every 5 s; reload for newer). Overall: " (chip(d.worst()))
                         " · " a href="/settings/diagnostics.txt" { "as text" }
                         " (to paste into an issue or a mail) · as JSON at "
                         code { "/api/diagnostics" } " with an API token."
@@ -1142,6 +1199,11 @@ fn system_field(
                         }
                         Kind::Time => {
                             input name=(name) type="time" required value=(text);
+                            // The UTC time in the reader's zone, today
+                            // (time.js converts it like every time).
+                            @if let Some(ms) = crate::timefmt::today_at_utc(text) {
+                                span class="hint" { " today " (crate::timefmt::time(ms, crate::timefmt::Fmt::Hm)) " where you are" }
+                            }
                         }
                         _ => {
                             input name=(name) required value=(text) autocomplete="off";
@@ -1307,12 +1369,18 @@ pub fn clock(who: Who<'_>, snap: Option<&Snapshot>, msg: Option<(bool, &str)>) -
             (message(msg))
             section class="card form" {
                 h2 { "Clock" }
+                // Both clocks in the same zone (time.js), so they can be
+                // compared directly; the difference is what matters.
                 p {
-                    "CoSTOS's time of day: " strong { (snap.map_or("–", |s| s.time.as_str())) }
+                    "CoSTOS's clock: " strong {
+                        @match snap { Some(s) => (crate::timefmt::time(s.t_ms, crate::timefmt::Fmt::Hms)), None => "–" }
+                    }
                     br;
                     "This browser's: " strong id="browser-time" { "–" }
+                    br;
+                    span class="hint" { "Both in " span data-tz-name { (crate::timefmt::zone_name()) } "; CoSTOS itself works in UTC." }
                 }
-                script { (maud::PreEscaped("(function(){var e=document.getElementById('browser-time');function t(){var d=new Date();e.textContent=d.toLocaleTimeString([], {hour12:false});}t();setInterval(t,1000);})();")) }
+                script { (maud::PreEscaped("(function(){var e=document.getElementById('browser-time');function t(){var c=window.CoSTOS;e.textContent=c&&c.timeText?c.timeText(Date.now(),'hms'):new Date().toISOString().slice(11,19)+' UTC';}document.addEventListener('DOMContentLoaded',function(){t();setInterval(t,1000);});})();")) }
                 @if snap.is_some_and(|s| s.clock_waiting) {
                     p class="note" {
                         "The device's clock isn't synchronized, so the metric samples are held (stamped from the boot) "
@@ -1337,8 +1405,8 @@ pub fn clock(who: Who<'_>, snap: Option<&Snapshot>, msg: Option<(bool, &str)>) -
 pub struct RevisionRow {
     /// Its number.
     pub n: u64,
-    /// When, UTC.
-    pub when: String,
+    /// When, Unix seconds (0: unknown, a damaged revision).
+    pub when: u64,
     /// Who.
     pub author: String,
     /// The note.
@@ -1383,7 +1451,7 @@ pub fn revisions(
                                         td colspan="3" { span class="chip bad" { "unreadable" } " " (e) }
                                         td {}
                                     } @else {
-                                        td { (r.when) }
+                                        td { @if r.when > 0 { (crate::timefmt::time(crate::timefmt::ms(r.when), crate::timefmt::Fmt::Dt)) } }
                                         td { (r.author) }
                                         td class="wrap" { (r.note) }
                                         td {
@@ -1420,7 +1488,7 @@ pub fn revision(who: Who<'_>, r: &RevisionRow, changes: &[(String, String, Strin
             p class="crumbs" { a href="/settings" { "Settings" } " › " a href="/settings/revisions" { "Revisions" } " › " (r.n) }
             section class="card form" {
                 h2 { "Revision " (r.n) @if r.active { " " span class="chip ok" { "in use" } } }
-                p class="hint" { (r.when) " UTC, by " (r.author) ": " (r.note) }
+                p class="hint" { (crate::timefmt::time(crate::timefmt::ms(r.when), crate::timefmt::Fmt::Dt)) ", by " (r.author) ": " (r.note) }
                 @if changes.is_empty() {
                     p { "No changes against the revision before it (or that one is no longer kept)." }
                 } @else {
@@ -1609,7 +1677,7 @@ pub fn tokens(
     new: Option<(&str, &str)>,
     msg: Option<(bool, &str)>,
 ) -> Markup {
-    let when = |t: u64| crate::doc::utc_text(t);
+    let when = |t: u64| crate::timefmt::time(crate::timefmt::ms(t), crate::timefmt::Fmt::Dt);
     frame(
         "settings · API tokens",
         Page::Settings,
@@ -1735,9 +1803,8 @@ pub fn backup(who: Who<'_>, restored: &[(bool, String)], msg: Option<(bool, &str
 }
 
 /// The events page (overview slice 2): the log newest first, a filter
-/// per kind, a link to older ones. Times are printed in UTC and turned
-/// into the browser's local time by `assets/events.js` (without
-/// JavaScript they stay UTC, which the column says).
+/// per kind, a link to older ones. Times are `<time>` elements
+/// (`timefmt`), shown in the zone the display settings ask for.
 #[must_use]
 pub fn events(
     list: &[crate::events::Event],
@@ -1764,7 +1831,6 @@ pub fn events(
                 meta name="viewport" content="width=device-width, initial-scale=1";
                 title { "CoSTOS – events" }
                 (head_common())
-                script src="/assets/events.js" defer {}
             }
             body {
                 header {
@@ -1783,15 +1849,13 @@ pub fn events(
                         } @else {
                             div class="twrap" {
                                 table class="events" {
-                                    thead { tr { th { "Time" span class="tz" { " (UTC)" } } th { "Kind" } th { "What" } } }
+                                    thead { tr { th { "Time" } th { "Kind" } th { "What" } } }
                                     tbody {
                                         @for e in list {
                                             @let level = match e.level { Level::Info => "info", Level::Warning => "warning", Level::Alarm => "alarm" };
                                             tr class=(level) {
                                                 td class="when" {
-                                                    time datetime=(e.t_ms) {
-                                                        (crate::doc::utc_text(u64::try_from(e.t_ms / 1000).unwrap_or(0)))
-                                                    }
+                                                    (crate::timefmt::time(e.t_ms, crate::timefmt::Fmt::Dts))
                                                 }
                                                 td { span class=(format!("chip {level}")) { (e.kind.name()) } }
                                                 td { (e.text) }

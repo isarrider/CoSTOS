@@ -29,6 +29,7 @@
 //! | `GET/POST /settings/sensors` | Which 1-Wire probe is which, offsets, the clone check (W2) |
 //! | `GET/POST /settings/system` | The control settings: ΔT, store maximum, speed, anti-seize, emergency limits, plausibility checks, heat quantity, store ([`system`], W5) |
 //! | `GET/POST /settings/integrations`, `POST …/password`, `POST …/test` | Alarm mails ([`mail`], ARCHITECTURE 6.7): the server, the recipients, what to mail; the password (a file of its own); a test mail |
+//! | `GET/POST /settings/display` | Time display ([`timefmt`], ARCHITECTURE 6.3): the browser's zone or a fixed one for the web, the zone for mails; draft, review, apply. CoSTOS itself works in UTC |
 //! | `GET/POST /settings/manual` | Manual mode (ARCHITECTURE 7.1): the pump off, on or at a speed for 1 min … 12 h, through the request file [`doc::MANUAL_FILE`]; back to automatic. Only where CoSTOS drives the pump |
 //! | `GET /settings/diagnostics`, `GET /settings/diagnostics.txt` | The daemon's report on itself ([`diagnostics`], ARCHITECTURE 7.1): version, uptime, the watchdog and the HAT's counters, the clock, the metrics buffer, MQTT, the process; as a page or as plain text to paste |
 //! | `GET/POST /settings/mqtt`, `POST …/password`, `POST …/test` | MQTT and Home Assistant discovery ([`mqtt`], ARCHITECTURE 6.4), off until switched on: the broker, the topics; the password (a file of its own); a login test that publishes nothing |
@@ -66,6 +67,7 @@ pub mod mqtt;
 pub mod page;
 pub mod snapshot;
 pub mod system;
+pub mod timefmt;
 pub mod tokens;
 pub mod vmhistory;
 
@@ -446,6 +448,7 @@ pub fn router(state: AppState) -> Router {
         .route("/settings/mqtt/password", post(mqtt_password_post))
         .route("/settings/mqtt/test", post(mqtt_test_post))
         .route("/settings/manual", get(manual_page).post(manual_post))
+        .route("/settings/display", get(display_page).post(display_post))
         .route("/settings/diagnostics", get(diagnostics_page))
         .route("/settings/diagnostics.txt", get(diagnostics_text))
         .route("/api/diagnostics", get(api_diagnostics))
@@ -1875,6 +1878,72 @@ async fn alarms_post(
     Html(page::alarms(who, snap.as_deref(), Some((msg.0, &msg.1))).into_string()).into_response()
 }
 
+async fn display_view(
+    doc: Arc<doc::Doc>,
+    s: &Session,
+    form: Option<timefmt::DisplayForm>,
+    msg: Option<(bool, String)>,
+) -> Response {
+    let f = match form {
+        Some(f) => Ok(f),
+        None => blocking(move || doc.editing().map(|(st, _)| timefmt::form_of(&st.display)))
+            .await
+            .unwrap_or_else(|| Err("busy".into())),
+    };
+    let who = page::Who {
+        user: &s.user,
+        csrf: &s.csrf,
+    };
+    match f {
+        Ok(f) => Html(
+            page::display(who, &f, msg.as_ref().map(|(ok, m)| (*ok, m.as_str()))).into_string(),
+        )
+        .into_response(),
+        Err(e) => (StatusCode::SERVICE_UNAVAILABLE, e).into_response(),
+    }
+}
+
+async fn display_page(
+    State(auth): State<Arc<Auth>>,
+    State(doc): State<Arc<doc::Doc>>,
+    headers: HeaderMap,
+) -> Response {
+    match current(&auth, &headers) {
+        Some((_, s)) => display_view(doc, &s, None, None).await,
+        None => to_login("/settings/display"),
+    }
+}
+
+/// The form into the draft (checked like every section when saved).
+async fn display_post(
+    State(auth): State<Arc<Auth>>,
+    State(doc): State<Arc<doc::Doc>>,
+    headers: HeaderMap,
+    Form(f): Form<timefmt::DisplayForm>,
+) -> Response {
+    let s = match check_post(&auth, &headers, &f.csrf) {
+        Ok((_, s)) => s,
+        Err(r) => return r,
+    };
+    let d = Arc::clone(&doc);
+    let user = s.user.clone();
+    let form = f.clone();
+    let r = blocking(move || {
+        let (mut st, base) = d.editing()?;
+        st.display = timefmt::display_from(&form)?;
+        d.save_draft(&st, base, &user)
+    })
+    .await;
+    match r {
+        Some(Ok(())) => {
+            eprintln!("web: {} saved a draft (display)", s.user);
+            Redirect::to("/settings/review").into_response()
+        }
+        Some(Err(e)) => display_view(doc, &s, Some(f), Some((false, e))).await,
+        None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
 /// Settings → Manual mode's form: `mode` is `auto`, `off`, `on` or
 /// `percent` (with `percent`), `minutes` the duration.
 #[derive(serde::Deserialize)]
@@ -2041,7 +2110,7 @@ async fn clock_post(
 fn revision_row(r: &costos_config::store::Revision, active: u64) -> page::RevisionRow {
     page::RevisionRow {
         n: r.revision,
-        when: doc::utc_text(r.saved_at),
+        when: r.saved_at,
         author: r.author.clone(),
         note: r.note.clone(),
         active: r.revision == active,
@@ -2060,7 +2129,7 @@ async fn revisions_view(doc: Arc<doc::Doc>, s: &Session, msg: Option<(bool, Stri
                 Ok(r) => revision_row(&r, active),
                 Err((n, e)) => page::RevisionRow {
                     n,
-                    when: String::new(),
+                    when: 0,
                     author: String::new(),
                     note: String::new(),
                     active: false,
@@ -2592,7 +2661,7 @@ const CSS: &[u8] = include_bytes!("../assets/style.css");
 const HISTORY_JS: &[u8] = include_bytes!("../assets/history.js");
 /// The light / dark / auto switch (W2).
 const THEME_JS: &[u8] = include_bytes!("../assets/theme.js");
-const EVENTS_JS: &[u8] = include_bytes!("../assets/events.js");
+const TIME_JS: &[u8] = include_bytes!("../assets/time.js");
 
 async fn asset(Path(file): Path<String>) -> Response {
     let (body, kind) = match file.as_str() {
@@ -2601,7 +2670,7 @@ async fn asset(Path(file): Path<String>) -> Response {
         "style.css" => (CSS, "text/css"),
         "history.js" => (HISTORY_JS, "text/javascript"),
         "theme.js" => (THEME_JS, "text/javascript"),
-        "events.js" => (EVENTS_JS, "text/javascript"),
+        "time.js" => (TIME_JS, "text/javascript"),
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     (
@@ -2746,6 +2815,59 @@ mod tests {
         }
     }
 
+    /// Time display: login; the form becomes a draft with the display
+    /// section; an unknown zone is refused; every page carries the
+    /// setting for time.js.
+    #[tokio::test]
+    async fn display_page_saves_a_draft() {
+        let (_tx, rx) = watch::channel::<Latest>(None);
+        let st = state(rx, 7);
+        let app = router(st.clone());
+        let r = send(app.clone(), "GET", "/settings/display", None, None).await;
+        assert_eq!(r.0, StatusCode::SEE_OTHER, "login first");
+        let (cookie, csrf) = logged_in(&st, &app).await;
+        let r = send(app.clone(), "GET", "/settings/display", Some(&cookie), None).await;
+        assert!(
+            r.3.contains(r#"<option value="Europe/Berlin""#),
+            "the zone list"
+        );
+        assert!(
+            r.3.contains(r#"<meta name="costos-tz""#),
+            "the setting for time.js"
+        );
+        assert!(r.3.contains("/assets/time.js"));
+        let body = format!("csrf={csrf}&zone=Atlantis%2FCapital");
+        let r = send(
+            app.clone(),
+            "POST",
+            "/settings/display",
+            Some(&cookie),
+            Some(&body),
+        )
+        .await;
+        assert!(r.3.contains("unknown time zone"), "{}", r.3);
+        let body = format!("csrf={csrf}&zone=America%2FNew_York");
+        let r = send(
+            app.clone(),
+            "POST",
+            "/settings/display",
+            Some(&cookie),
+            Some(&body),
+        )
+        .await;
+        assert_eq!(r.0, StatusCode::SEE_OTHER, "to the review");
+        let (draft, _) = st.doc.editing().unwrap();
+        assert_eq!(
+            draft.display,
+            costos_config::display::Display {
+                browser: false,
+                zone: "America/New_York".into()
+            }
+        );
+        let r = send(app.clone(), "GET", "/assets/time.js", None, None).await;
+        assert_eq!(r.0, StatusCode::OK);
+    }
+
     /// Manual mode: login, the form becomes a request file the daemon
     /// takes; bad values and shadow mode are refused; the overview shows
     /// the banner while the daemon reports it active.
@@ -2800,7 +2922,8 @@ mod tests {
         // Active: the page offers the way back, the overview a banner.
         snap.manual = Some(Manual {
             percent: 0,
-            until: "15:30".into(),
+            // 2026-07-10 13:30 UTC: 15:30 in Munich, summer time.
+            until_ms: 1_783_690_200_000,
             remaining_s: 1500,
             by: "alex".into(),
         });
@@ -2814,7 +2937,8 @@ mod tests {
         assert!(r.3.contains("Back to automatic now"));
         let r = send(app.clone(), "GET", "/", None, None).await;
         assert!(
-            r.3.contains("Manual mode: pump held off until 15:30"),
+            r.3.contains("Manual mode: pump held off until")
+                && r.3.contains(r#"datetime="2026-07-10T13:30:00Z""#),
             "{}",
             r.3
         );

@@ -297,7 +297,10 @@ pub fn render(snap: &Snapshot) -> Markup {
             // connections; badges above the pipes.
             (sensor(s9, (340.0, y_fw), (281.0, y_fw - 52.0)))
             (sensor(s10, (520.0, y_fw), (461.0, y_fw - 52.0)))
-            text class="clock" x="954" y="376" text-anchor="end" { (snap.time) }
+            @let (iso, f) = crate::timefmt::attrs(snap.t_ms, crate::timefmt::Fmt::Hms);
+            text class="clock" x="954" y="376" text-anchor="end" data-time=(iso) data-f=(f) {
+                (crate::timefmt::text(snap.t_ms, crate::timefmt::Fmt::Hms))
+            }
         }
     }
 }

@@ -188,8 +188,8 @@ pub fn summary(b: &Backup) -> Vec<String> {
             .map_or(0, Vec::len)
     };
     let mut out = vec![format!(
-        "made {} UTC by {}, settings revision {}",
-        crate::doc::utc_text(b.made_at),
+        "made {} by {}, settings revision {}",
+        crate::timefmt::text(crate::timefmt::ms(b.made_at), crate::timefmt::Fmt::Dt),
         b.made_by,
         b.revision
     )];

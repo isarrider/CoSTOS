@@ -205,7 +205,8 @@ pub fn state(s: &Snapshot) -> String {
             crate::snapshot::Mode::Hat { drive: false, .. } => "hat beside the BX",
         }),
     );
-    o.insert("time".into(), json!(s.time));
+    // ISO 8601 in UTC (2026-12-22T00:14:05Z): machines convert themselves.
+    o.insert("time".into(), json!(crate::timefmt::iso(s.t_ms)));
     Value::Object(o).to_string()
 }
 

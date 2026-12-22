@@ -11,4 +11,4 @@ works without internet access and without a JavaScript build
 | `style.css` | CoSTOS stylesheet | — | written here | — | as the repository |
 | `history.js` | History charts (`/history`) | — | written here | — | as the repository |
 | `theme.js` | The header's light / dark / auto switch | — | written here | — | as the repository |
-| `events.js` | The events page (`/events`): times in the browser's local time | — | written here | — | as the repository |
+| `time.js` | Every page: each `<time>` shown in the zone the display settings ask for (the browser's or a fixed one), also for the charts | — | written here | — | as the repository |

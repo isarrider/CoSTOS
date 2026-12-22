@@ -384,9 +384,9 @@ pub const SECTIONS: &[Section] = &[
             ),
             field(
                 "anti_seize.start",
-                "Earliest start",
+                "Earliest start (UTC)",
                 Kind::Time,
-                "Local time; midday, when the collector is warm, wastes no heat.",
+                "UTC, like every time in CoSTOS; around the sun's highest point (about 11:15 UTC in Munich, all year), when the collector is warm, it wastes no heat.",
             ),
             field(
                 "anti_seize.window_s",
@@ -543,15 +543,15 @@ pub const SECTIONS: &[Section] = &[
             ),
             field(
                 "monitor.night_from",
-                "Night from",
+                "Night from (UTC)",
                 Kind::Time,
-                "Local time.",
+                "UTC, like every time in CoSTOS.",
             ),
             field(
                 "monitor.night_to",
-                "Night until",
+                "Night until (UTC)",
                 Kind::Time,
-                "The next morning.",
+                "The next morning, before the earliest sunrise of the year (about 03:12 UTC in Munich at midsummer): a collector warming in the sun must not look like night circulation.",
             ),
             field(
                 "monitor.swapped_after_s",
@@ -1066,7 +1066,8 @@ mod tests {
                 || p.starts_with("installation.")
                 || p.starts_with("offsets.")
                 || p.starts_with("mail.")
-                || p.starts_with("mqtt.");
+                || p.starts_with("mqtt.")
+                || p.starts_with("display.");
             assert!(
                 elsewhere || on_page.contains(&p.as_str()),
                 "{p} has no field on the page"

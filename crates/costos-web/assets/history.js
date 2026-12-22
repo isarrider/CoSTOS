@@ -120,13 +120,25 @@
     return String(n).padStart(2, "0");
   }
   // withDate: false "14:05", true "03.12. 14:05", "date" "03.12." (axis
-  // labels over months, where the time of day is always 00:00).
+  // labels over months, where the time of day is always 00:00). In the
+  // zone the display settings ask for (time.js), like every time on the
+  // pages; without time.js, the browser's local time.
+  const C = window.CoSTOS || {};
   function fmtTime(ms, withDate) {
-    const d = new Date(ms);
-    const hm = two(d.getHours()) + ":" + two(d.getMinutes());
-    const dm = two(d.getDate()) + "." + two(d.getMonth() + 1) + ".";
+    let hm, dm;
+    if (C.timeText) {
+      hm = C.timeText(ms, "hm");
+      dm = C.timeText(ms, "dm");
+    } else {
+      const d = new Date(ms);
+      hm = two(d.getHours()) + ":" + two(d.getMinutes());
+      dm = two(d.getDate()) + "." + two(d.getMonth() + 1) + ".";
+    }
     if (withDate === "date") return dm;
     return withDate ? dm + " " + hm : hm;
+  }
+  function year(ms) {
+    return C.timeText ? C.timeText(ms, "d").slice(0, 4) : String(new Date(ms).getFullYear());
   }
   function fmtNum(v, digits) {
     return v === null || v === undefined || Number.isNaN(v) ? "–" : v.toFixed(digits);
@@ -145,17 +157,23 @@
     return out;
   }
 
-  // Time ticks at whole minutes/hours/days in local time.
+  // Time ticks at whole minutes/hours/days in the shown zone.
   function timeTicks(t0, t1, want) {
     const steps = [60, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400,
       172800, 604800, 1209600, 2419200, 4838400].map((s) => s * 1000);
     const raw = (t1 - t0) / Math.max(1, want);
     const step = steps.find((s) => s >= raw) || steps[steps.length - 1];
-    // Align to local midnight so "06:00" lands on 06:00.
-    const mid = new Date(t0);
-    mid.setHours(0, 0, 0, 0);
+    // Align to midnight in the shown zone so "06:00" lands on 06:00.
+    let start;
+    if (C.zoneMidnight) {
+      start = C.zoneMidnight(t0);
+    } else {
+      const mid = new Date(t0);
+      mid.setHours(0, 0, 0, 0);
+      start = mid.getTime();
+    }
     const out = [];
-    for (let t = mid.getTime(); t <= t1; t += step) if (t >= t0) out.push(t);
+    for (let t = start; t <= t1; t += step) if (t >= t0) out.push(t);
     return out;
   }
 
@@ -532,7 +550,7 @@
       // Over two months the dates get their year ("15.12.2025 – …").
       const longSpan = rangeS > 60 * 86400;
       const fmtEnd = (ms) => longSpan
-        ? fmtTime(ms, "date") + new Date(ms).getFullYear()
+        ? fmtTime(ms, "date") + year(ms)
         : fmtTime(ms, true);
       const span = data.t.length
         ? fmtEnd(data.t[0]) + " – " + fmtEnd(data.t[data.t.length - 1])

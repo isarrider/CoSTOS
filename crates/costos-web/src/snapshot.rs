@@ -159,8 +159,9 @@ pub const TEMPS: usize = 5 + EXTRA;
 /// One control second for the interface.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Snapshot {
-    /// Local time of day, `HH:MM:SS`.
-    pub time: String,
+    /// The control second, Unix milliseconds (UTC; the pages show it in
+    /// the zone the display settings ask for, `timefmt`).
+    pub t_ms: i64,
     /// Simulator or shadow mode.
     pub mode: Mode,
     /// S1 collector, S2 store bottom, S3 store top, S4 flow, S5 return.
@@ -218,8 +219,9 @@ pub const STORE_MAX_NOTICE: &str = "store maximum reached";
 pub struct Manual {
     /// The duty set, % (0 = held off).
     pub percent: u8,
-    /// When it ends by itself, local `HH:MM`.
-    pub until: String,
+    /// When it ends by itself, Unix milliseconds (UTC; shown in the
+    /// display zone).
+    pub until_ms: i64,
     /// Seconds left.
     pub remaining_s: u64,
     /// Who set it.
@@ -238,7 +240,8 @@ impl Snapshot {
             configured: true,
         };
         Self {
-            time: "12:00:00".into(),
+            // 2026-07-10 10:00:00 UTC (12:00 in Munich, summer time).
+            t_ms: 1_783_677_600_000,
             mode: Mode::Simulator { day: 0 },
             sensors: [
                 s("S1", "collector", Some(68.4)),
