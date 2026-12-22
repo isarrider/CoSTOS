@@ -8,7 +8,7 @@ name: Dependencies
 
 on:
   push:
-    branches: [main]
+    branches: [main, "try/**"]
   pull_request:
   schedule:
     # Mondays 05:23 UTC (off the hour, when scheduled runs bunch up).

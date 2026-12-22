@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "try/**"]
   pull_request:
 
 env:
@@ -18,7 +18,7 @@ jobs:
       # installs the active toolchain from that file).
       - run: rustup toolchain install && rustc --version
       - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo clippy --workspace --all-targets --keep-going -- -D warnings
       - run: cargo test --workspace
       # The comments are part of the review (ARCHITECTURE 6.1, comments
       # rule): broken links or malformed doc comments fail the build.
