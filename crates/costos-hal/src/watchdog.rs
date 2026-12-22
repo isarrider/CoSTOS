@@ -422,6 +422,33 @@ mod tests {
         assert!(!hb.beating() && !hat.watchdog_on());
     }
 
+    /// The heartbeat line as the test sees it: every level written.
+    struct Recorder(Arc<std::sync::Mutex<Vec<bool>>>);
+    impl crate::io::Output for Recorder {
+        fn set(&mut self, high: bool) -> std::io::Result<()> {
+            self.0.lock().unwrap().push(high);
+            Ok(())
+        }
+    }
+
+    /// Dropping the heartbeat stops its thread and leaves the line low:
+    /// nothing is written afterwards (the watchdog then drops the
+    /// outputs, as after a crash).
+    #[test]
+    fn drop_stops_the_heartbeat_low() {
+        let levels = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let hb = Heartbeat::start(Box::new(Recorder(Arc::clone(&levels))), FAST).unwrap();
+        for _ in 0..10 {
+            hb.cycle_ok();
+            thread::sleep(Duration::from_millis(5));
+        }
+        drop(hb);
+        let n = levels.lock().unwrap().len();
+        assert_eq!(levels.lock().unwrap().last(), Some(&false));
+        thread::sleep(Duration::from_millis(30));
+        assert_eq!(levels.lock().unwrap().len(), n, "nothing after the drop");
+    }
+
     /// The self-test measures the timeout and restores the heartbeat.
     #[test]
     fn self_test_measures_the_timeout() {

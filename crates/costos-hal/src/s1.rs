@@ -614,6 +614,150 @@ mod tests {
         assert_eq!(hat.selects(), [false; 4]);
     }
 
+    /// The rejected share is rejected / (used + rejected), 0 before any.
+    #[test]
+    fn rejected_share() {
+        assert!(S1Stats::default().rejected_share().abs() < 1e-12);
+        let s = S1Stats {
+            periods_used: 30,
+            periods_rejected: 10,
+            ..S1Stats::default()
+        };
+        assert!((s.rejected_share() - 0.25).abs() < 1e-12);
+    }
+
+    /// What [`FaultyDuty`] does, shared with the test.
+    #[derive(Default)]
+    struct Faults {
+        /// Captures fail while the sensor is selected.
+        sensor: AtomicBool,
+        /// Captures fail while a reference is selected.
+        references: AtomicBool,
+        /// Captures wait while set (a hung line).
+        hang: AtomicBool,
+        captures: std::sync::atomic::AtomicUsize,
+    }
+
+    /// The simulated comparator line with faults injected per select.
+    struct FaultyDuty {
+        inner: Box<dyn crate::io::EdgeInput>,
+        hat: SimHat,
+        faults: Arc<Faults>,
+    }
+
+    impl crate::io::EdgeInput for FaultyDuty {
+        fn capture(&mut self, window: Duration) -> std::io::Result<crate::io::Capture> {
+            self.faults.captures.fetch_add(1, Ordering::Relaxed);
+            while self.faults.hang.load(Ordering::Relaxed) {
+                thread::sleep(Duration::from_millis(2));
+            }
+            let sensor = self.hat.selects()[SENSOR];
+            let fail = if sensor {
+                self.faults.sensor.load(Ordering::Relaxed)
+            } else {
+                self.faults.references.load(Ordering::Relaxed)
+            };
+            if fail {
+                return Err(std::io::Error::other("injected"));
+            }
+            self.inner.capture(window)
+        }
+    }
+
+    /// S1 on the fast simulation with a faulty comparator line; short
+    /// stale and hold times so the test is quick.
+    fn faulty_s1() -> (S1, Arc<Faults>) {
+        // No jitter and no late interrupts: every window decodes, so any
+        // failure counted is an injected one.
+        let (hat, mut lines) = SimHat::new(SimParams {
+            realtime: false,
+            jitter_s: 0.0,
+            late_p: 0.0,
+            ..SimParams::default()
+        });
+        let faults = Arc::new(Faults::default());
+        let inner = std::mem::replace(
+            &mut lines.s1.duty,
+            Box::new(FaultyDuty {
+                inner: Box::new(NoLine),
+                hat: hat.clone(),
+                faults: Arc::clone(&faults),
+            }),
+        );
+        lines.s1.duty = Box::new(FaultyDuty {
+            inner,
+            hat,
+            faults: Arc::clone(&faults),
+        });
+        let cfg = S1Config {
+            stale_after: Duration::from_millis(200),
+            hold: Duration::from_millis(100),
+            ..fast_cfg()
+        };
+        (S1::start(lines.s1, cfg).unwrap(), faults)
+    }
+
+    /// A placeholder line (never captured from).
+    struct NoLine;
+    impl crate::io::EdgeInput for NoLine {
+        fn capture(&mut self, _window: Duration) -> std::io::Result<crate::io::Capture> {
+            Err(std::io::Error::other("unused"))
+        }
+    }
+
+    /// A failed capture of the sensor window is a read error (after the
+    /// hold) and counted; failed captures of the references are skipped
+    /// (their older measurements stay), not reported as a sensor fault.
+    #[test]
+    fn capture_errors_by_window() {
+        let (s1, faults) = faulty_s1();
+        assert!(wait_for(&s1, Result::is_ok).is_ok());
+        // Sensor windows fail before the first calibration, so compare
+        // the count before and after.
+        let failed_before = s1.stats().failed;
+        faults.references.store(true, Ordering::Relaxed);
+        let t0 = Instant::now();
+        while t0.elapsed() < Duration::from_millis(400) {
+            assert!(
+                s1.reading().is_ok(),
+                "reference errors aren't a sensor fault"
+            );
+            thread::sleep(Duration::from_millis(3));
+        }
+        assert_eq!(s1.stats().failed, failed_before);
+        faults.references.store(false, Ordering::Relaxed);
+        faults.sensor.store(true, Ordering::Relaxed);
+        assert_eq!(
+            wait_for(&s1, |r| *r == Err(SensorFault::ReadError)),
+            Err(SensorFault::ReadError)
+        );
+        assert!(s1.stats().failed > failed_before);
+    }
+
+    /// A hung line leaves no fresh reading: stale after `stale_after`.
+    #[test]
+    fn a_hung_line_goes_stale() {
+        let (s1, faults) = faulty_s1();
+        assert!(wait_for(&s1, Result::is_ok).is_ok());
+        faults.hang.store(true, Ordering::Relaxed);
+        thread::sleep(Duration::from_millis(350));
+        assert_eq!(s1.reading(), Err(SensorFault::Stale));
+        faults.hang.store(false, Ordering::Relaxed);
+    }
+
+    /// `stop` hands the lines back; dropping stops the thread too.
+    #[test]
+    fn stop_returns_the_lines_and_drop_stops() {
+        let (s1, _) = faulty_s1();
+        assert!(s1.stop().is_some());
+        let (s1, faults) = faulty_s1();
+        assert!(wait_for(&s1, Result::is_ok).is_ok());
+        drop(s1);
+        let before = faults.captures.load(Ordering::Relaxed);
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(faults.captures.load(Ordering::Relaxed), before);
+    }
+
     /// No reading at all for longer than `stale_after`: stale.
     #[test]
     fn stale_before_the_first_reading() {

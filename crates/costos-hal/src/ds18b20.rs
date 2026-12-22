@@ -365,4 +365,86 @@ mod tests {
         assert_eq!(c.verdict, Verdict::LikelyGenuine, "{c:?}");
         assert!(c.notes.iter().any(|n| n.contains("power-up")));
     }
+
+    /// Only the full power-up value (0550 with byte 6 at 0c) is exempt:
+    /// byte 0 = 50 at another temperature (0150, 21 °C) with byte 6 stuck
+    /// at 0c is the B1/B2/F clone again.
+    #[test]
+    fn power_up_needs_all_three_bytes() {
+        let p = sp([0x50, 0x01, 0x4b, 0x46, 0x7f, 0xff, 0x0c, 0x10]);
+        let c = check("28-0000072a9c2b", Some(&p));
+        assert_eq!(
+            (c.verdict, c.family),
+            (Verdict::Clone, Some("B1/B2/F")),
+            "{c:?}"
+        );
+    }
+
+    /// Byte 6 at exactly 0x10 with byte 0 ending in nibble 0 is what the
+    /// genuine part shows (0x10 − 0), not family G (which needs more).
+    #[test]
+    fn byte6_of_0x10_is_genuine() {
+        let s = sp([0x70, 0x01, 0x4b, 0x46, 0x7f, 0xff, 0x10, 0x10]);
+        let c = check("28-0000072a9c2b", Some(&s));
+        assert_eq!(c.verdict, Verdict::LikelyGenuine, "{c:?}");
+    }
+
+    /// Either ROM byte 5 or byte 6 non-zero fails the ROM test (the name
+    /// doesn't start 28-0000), and byte 1 aa names family B1.
+    #[test]
+    fn rom_test_each_byte_alone() {
+        // Name: byte 6 first, then byte 5: 00 ff → byte 5 = ff only.
+        assert_eq!(check("28-00ff072a9c2b", None).verdict, Verdict::Clone);
+        // ff 00 → byte 6 = ff only.
+        assert_eq!(check("28-ff00072a9c2b", None).verdict, Verdict::Clone);
+        let c = check("28-01020304a5aa", None);
+        assert_eq!((c.verdict, c.family), (Verdict::Clone, Some("B1")));
+        assert!(c.notes.iter().any(|n| n.contains("−0.15 K")));
+    }
+
+    /// A family code of the wrong length is no ROM ID, even when the rest
+    /// is right.
+    #[test]
+    fn rom_bytes_needs_two_digit_family() {
+        assert!(rom_bytes("2-0000072a9c2b").is_none());
+        assert!(rom_bytes("028-0000072a9c2b").is_none());
+        assert_eq!(check("2-0000072a9c2b", None).verdict, Verdict::NotDs18b20);
+    }
+
+    /// The configuration byte is only a note: 7f (12 bit) and 1f (9 bit)
+    /// are usual, 00 is not. The alarm bytes 55/aa are noted as the G/H
+    /// default.
+    #[test]
+    fn notes_for_config_and_alarm_bytes() {
+        let odd = sp([0x72, 0x01, 0x55, 0xaa, 0x00, 0xff, 0x0e, 0x10]);
+        let c = check("28-0000072a9c2b", Some(&odd));
+        assert_eq!(c.verdict, Verdict::LikelyGenuine, "{c:?}");
+        assert!(c.notes.iter().any(|n| n.contains("configuration byte 00")));
+        assert!(c.notes.iter().any(|n| n.contains("55/aa")));
+        for cfg in [0x7f, 0x1f] {
+            let ok = sp([0x72, 0x01, 0x4b, 0x46, cfg, 0xff, 0x0e, 0x10]);
+            let c = check("28-0000072a9c2b", Some(&ok));
+            assert!(
+                !c.notes.iter().any(|n| n.contains("configuration")),
+                "{cfg:02x}"
+            );
+        }
+    }
+
+    /// The verdict reads as shown in the bring-up report, and every family
+    /// has its own line of what the survey found.
+    #[test]
+    fn wording() {
+        assert_eq!(Verdict::LikelyGenuine.to_string(), "likely genuine");
+        assert_eq!(Verdict::Suspect.to_string(), "suspect");
+        assert_eq!(Verdict::Clone.to_string(), "clone");
+        assert_eq!(Verdict::NotDs18b20.to_string(), "not a DS18B20");
+        let families = ["A2", "A3", "B1", "B2", "B1/B2/F", "C", "D", "G"];
+        let mut seen = std::collections::HashSet::new();
+        for f in families {
+            let k = known_for(f);
+            assert_ne!(k, known_for("unknown"), "{f}");
+            assert!(seen.insert(k), "{f} shares its text");
+        }
+    }
 }

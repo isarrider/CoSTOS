@@ -187,6 +187,24 @@ mod tests {
         assert_eq!(hat.pwm(), (DEFAULT_FREQ_HZ, Duty::OFF));
     }
 
+    /// The readback window and tolerances as documented on
+    /// `readback_config`: 30 ms or 10 periods, ±5 % or ±150 µs, 5 periods
+    /// at least, four edges per period at most.
+    #[test]
+    fn readback_config_values() {
+        let (w, c) = readback_config(100);
+        assert_eq!(w, Duration::from_millis(100));
+        assert!((c.period_tolerance - 0.05).abs() < 1e-12);
+        assert!((c.max_rate - 400.0).abs() < 1e-9);
+        assert_eq!(c.min_periods, 5);
+        let (w, c) = readback_config(1000);
+        assert_eq!(w, Duration::from_millis(30));
+        assert!((c.period_tolerance - 0.15).abs() < 1e-12);
+        let (_, c) = readback_config(4000);
+        // ±150 µs of a 250 µs period.
+        assert!((c.period_tolerance - 0.6).abs() < 1e-12);
+    }
+
     /// The readback at the bottom, the default and the top of the range,
     /// with 20 µs interrupt jitter and an occasional late interrupt:
     /// every check passes (see `readback_config`).

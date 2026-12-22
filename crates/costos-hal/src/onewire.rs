@@ -651,4 +651,153 @@ mod tests {
         }
         assert!(r.bulk_problem().unwrap().contains("Permission denied"));
     }
+
+    /// What the [`ProbeBus`] was asked, shared with the test.
+    #[derive(Default)]
+    struct Calls {
+        devices: std::sync::atomic::AtomicUsize,
+        reads: std::sync::atomic::AtomicUsize,
+        /// While set, every read waits (a hung bus).
+        hang: AtomicBool,
+    }
+
+    /// A bus that counts its calls, answers the bulk trigger with a fixed
+    /// value and can be made to hang.
+    struct ProbeBus {
+        calls: Arc<Calls>,
+        bulk: bool,
+    }
+
+    impl OneWire for ProbeBus {
+        fn devices(&mut self) -> std::io::Result<Vec<String>> {
+            self.calls.devices.fetch_add(1, Ordering::Relaxed);
+            Ok(vec!["28-000000000002".into()])
+        }
+        fn start_conversion(&mut self) -> std::io::Result<bool> {
+            Ok(self.bulk)
+        }
+        fn read_millicelsius(&mut self, _rom: &str) -> Result<i32, OneWireError> {
+            self.calls.reads.fetch_add(1, Ordering::Relaxed);
+            while self.calls.hang.load(Ordering::Relaxed) {
+                thread::sleep(Duration::from_millis(5));
+            }
+            Ok(45_000)
+        }
+    }
+
+    fn probe_reader(bulk: bool, period_ms: u64) -> (OneWireReader, Arc<Calls>) {
+        let calls = Arc::new(Calls::default());
+        let bus = ProbeBus {
+            calls: Arc::clone(&calls),
+            bulk,
+        };
+        let cfg = OneWireConfig {
+            period: Duration::from_millis(period_ms),
+            conversion: Duration::from_millis(1),
+            stale_after: Duration::from_millis(150),
+            hold: Duration::from_millis(50),
+        };
+        let r = OneWireReader::start(Box::new(bus), map(&[(2, "28-000000000002")]), cfg).unwrap();
+        (r, calls)
+    }
+
+    fn wait_rounds(r: &OneWireReader, n: u64) {
+        let t0 = Instant::now();
+        while r.rounds().0 < n && t0.elapsed() < Duration::from_secs(5) {
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(r.rounds().0 >= n, "{:?}", r.rounds());
+    }
+
+    /// A kernel without `therm_bulk_read` (the trigger answers "no") is
+    /// reported as such, and `rounds` says so; with it, nothing is
+    /// reported.
+    #[test]
+    fn no_bulk_read_in_the_kernel() {
+        let (r, _) = probe_reader(false, 10);
+        wait_rounds(&r, 2);
+        assert_eq!(r.rounds().1, Some(false));
+        assert!(r.bulk_problem().unwrap().contains("no therm_bulk_read"));
+        let (r, _) = probe_reader(true, 10);
+        wait_rounds(&r, 2);
+        assert_eq!(r.rounds().1, Some(true));
+        assert_eq!(r.bulk_problem(), None);
+    }
+
+    /// Rounds keep to their period (here 50 ms: about 6 in 300 ms, not
+    /// hundreds back to back), and the bus is listed once per
+    /// [`SCAN_EVERY`], not every round.
+    #[test]
+    fn rounds_keep_their_period_and_scans_are_rare() {
+        let (r, calls) = probe_reader(true, 50);
+        thread::sleep(Duration::from_millis(300));
+        let n = r.rounds().0;
+        assert!((3..=8).contains(&n), "{n} rounds");
+        assert_eq!(calls.devices.load(Ordering::Relaxed), 1);
+    }
+
+    /// A hung bus turns the last value stale after `stale_after`
+    /// (stretched to twice the last round time, here short).
+    #[test]
+    fn a_hung_bus_goes_stale() {
+        let (r, calls) = probe_reader(true, 10);
+        wait_rounds(&r, 2);
+        assert_eq!(r.reading(2), Some(c(45.0)));
+        calls.hang.store(true, Ordering::Relaxed);
+        thread::sleep(Duration::from_millis(400));
+        assert_eq!(r.reading(2), Some(Err(SensorFault::Stale)));
+        calls.hang.store(false, Ordering::Relaxed);
+    }
+
+    /// A bus that doesn't offer the scratchpad says so (the clone check
+    /// then judges the ROM ID alone) instead of making one up.
+    #[test]
+    fn scratchpad_is_optional() {
+        let mut bus = ProbeBus {
+            calls: Arc::new(Calls::default()),
+            bulk: true,
+        };
+        assert!(matches!(
+            bus.scratchpad("28-000000000002"),
+            Err(OneWireError::Io(_))
+        ));
+    }
+
+    /// Dropping the reader stops its thread: the bus isn't read any more.
+    #[test]
+    fn drop_stops_the_thread() {
+        let (r, calls) = probe_reader(true, 5);
+        wait_rounds(&r, 2);
+        drop(r);
+        let before = calls.reads.load(Ordering::Relaxed);
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(calls.reads.load(Ordering::Relaxed), before);
+    }
+
+    /// A jump of exactly 10 K is still accepted; only more is a fault.
+    #[test]
+    fn jump_limit_is_inclusive() {
+        let mut t = Track::default();
+        assert!(judge(&mut t, Ok(30_000)).is_ok());
+        assert_eq!(judge(&mut t, Ok(40_000)), c(40.0));
+        assert_eq!(judge(&mut t, Ok(50_001)), Err(SensorFault::Jump));
+    }
+
+    /// ROM IDs: two hex digits, a dash, twelve hex digits; nothing else.
+    #[test]
+    fn rom_ids() {
+        assert!(is_rom_id("28-0000072a9c2b"));
+        assert!(is_rom_id("28-0000072A9C2B"));
+        for bad in [
+            "28-123",
+            "2-0000072a9c2b",
+            "028-0000072a9c2b",
+            "28-00000g2a9c2b",
+            "2x-0000072a9c2b",
+            "w1_bus_master1",
+            "280000072a9c2b",
+        ] {
+            assert!(!is_rom_id(bad), "{bad}");
+        }
+    }
 }

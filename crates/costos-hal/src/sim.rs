@@ -600,6 +600,48 @@ mod tests {
         assert_eq!(hat.conversions(), 1);
     }
 
+    /// The knobs the bring-up rehearsal turns: the relay line shows on
+    /// the hat, a shorted Q6 drives the PWM terminal without the
+    /// watchdog, the jitter knob reaches the comparator's edges, and edge
+    /// times run on from the start of the simulation.
+    #[test]
+    fn knobs() {
+        let (hat, mut lines) = SimHat::new(fast());
+        assert!(!hat.relay());
+        lines.relay.set(true).unwrap();
+        assert!(hat.relay());
+        lines.relay.set(false).unwrap();
+        assert!(!hat.relay());
+
+        lines.pwm.set(500, Duty::new(30).unwrap()).unwrap();
+        hat.set_pwm_fault(PwmFault::HighAlways);
+        let c = lines
+            .pwm_readback
+            .capture(Duration::from_millis(20))
+            .unwrap();
+        assert!(
+            c.edges.is_empty() && c.level_high,
+            "Q6 shorted: always high"
+        );
+
+        lines.s1.select[1].set(true).unwrap();
+        let w = Duration::from_millis(400);
+        let exact = decode(&lines.s1.duty.capture(w).unwrap().edges, &EdgeConfig::REV_D).unwrap();
+        assert_eq!(exact.rejected, 0);
+        hat.set_jitter(50e-6);
+        let noisy = lines.s1.duty.capture(w).unwrap();
+        let d = decode(&noisy.edges, &EdgeConfig::REV_D).unwrap();
+        assert!(
+            (d.high_fraction - exact.high_fraction).abs() > 1e-4 || d.rejected > 0,
+            "jitter reaches the edges: {exact:?} {d:?}"
+        );
+
+        let first = lines.s1.duty.capture(w).unwrap().edges[0].t_ns;
+        thread::sleep(Duration::from_millis(20));
+        let later = lines.s1.duty.capture(w).unwrap().edges[0].t_ns;
+        assert!(first > 0 && later >= first + 15_000_000, "{first} {later}");
+    }
+
     /// The simulated sensors' scratchpad is a genuine part's: the clone
     /// check judges them by their ROM IDs alone.
     #[test]

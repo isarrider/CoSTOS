@@ -472,6 +472,82 @@ mod tests {
         fs::remove_dir_all(&base).unwrap();
     }
 
+    /// Only well-formed ROM IDs of the temperature families are sensors:
+    /// a valid ID of another family (00) and a `28-` name that isn't an
+    /// ID are not. An unreadable value (here: a directory where the file
+    /// should be) is an I/O error, not a missing sensor.
+    #[test]
+    fn onewire_sysfs_filters_and_errors() {
+        let base = tmp("w1-filter");
+        for d in [
+            "28-0123456789ab",
+            "00-0123456789ab",
+            "28-zz",
+            "3b-0000000000aa",
+        ] {
+            fs::create_dir_all(base.join(d)).unwrap();
+        }
+        let mut w1 = SysfsOneWire::new(&base);
+        assert_eq!(
+            w1.devices().unwrap(),
+            vec!["28-0123456789ab", "3b-0000000000aa"]
+        );
+        fs::create_dir_all(base.join("28-0123456789ab/temperature")).unwrap();
+        fs::create_dir_all(base.join("28-0123456789ab/w1_slave")).unwrap();
+        assert!(matches!(
+            w1.read_millicelsius("28-0123456789ab"),
+            Err(OneWireError::Io(_))
+        ));
+        assert!(matches!(
+            w1.scratchpad("28-0123456789ab"),
+            Err(OneWireError::Io(_))
+        ));
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// An exported channel isn't exported again and opens at once; an
+    /// unexported one is exported and waited for until udev has made it
+    /// usable (its `enable` exists), within the 2 s allowed.
+    #[test]
+    fn pwm_export_and_wait() {
+        let chip = tmp("pwm-export");
+        let ch = chip.join("pwm2");
+        fs::create_dir_all(&ch).unwrap();
+        for f in ["enable", "period", "duty_cycle"] {
+            fs::write(ch.join(f), "0").unwrap();
+        }
+        let t0 = Instant::now();
+        drop(SysfsPwm::open(&chip, 2).unwrap());
+        assert!(
+            t0.elapsed() < Duration::from_millis(500),
+            "{:?}",
+            t0.elapsed()
+        );
+        assert!(!chip.join("export").exists(), "already exported");
+
+        fs::remove_dir_all(&ch).unwrap();
+        let ch2 = ch.clone();
+        // "udev": the channel's files appear 100 ms after the export.
+        let udev = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            fs::create_dir_all(&ch2).unwrap();
+            for f in ["period", "duty_cycle", "enable"] {
+                fs::write(ch2.join(f), "0").unwrap();
+            }
+        });
+        let t0 = Instant::now();
+        drop(SysfsPwm::open(&chip, 2).unwrap());
+        assert!(ch.join("enable").exists(), "waited for udev");
+        assert!(
+            t0.elapsed() < Duration::from_millis(1500),
+            "{:?}",
+            t0.elapsed()
+        );
+        assert_eq!(fs::read_to_string(chip.join("export")).unwrap(), "2");
+        udev.join().unwrap();
+        fs::remove_dir_all(&chip).unwrap();
+    }
+
     /// The PWM sysfs layout: export, period, duty, enable, in the order the
     /// kernel needs (duty never above the period).
     #[test]
