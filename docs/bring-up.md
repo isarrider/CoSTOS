@@ -300,7 +300,7 @@ No option: the HAT is the default (the Docker image runs exactly this).
 What happens at the start, in order: PWM to 0 %, relay off, the S1 and
 1-Wire readers start, the watchdog self-test (10–20 s, `--no-watchdog-test`
 skips it and the nightly one), then the control loop. Each night between
-02:00 and 05:00, with the pump at 0 % for 10 minutes, the same test runs
+00:00 and 03:00 UTC, with the pump at 0 % for 10 minutes, the same test runs
 again inside the loop (`watchdog: nightly test ok …` in the log; given up
 when the pump is needed). Each second that reaches the PWM write
 feeds the heartbeat; when the loop hangs for 1 s the heartbeat stops, the

@@ -13,7 +13,7 @@
 //! | Store maximum | The store maximum is reached | Full store in summer | Notice |
 //! | No circulation | **At a start:** within 10 min, neither has the collector cooled by 3 K below its start value, nor (with a flow sensor) has the flow got 2 K warmer than the store bottom or 3 K warmer than at the start. With both S4 and S5, "the flow" is the warmer of the two and "the return" the colder (see the swapped check below). **While running** (with flow and return sensors): in each further 10 min, there was no moment with the flow at least 2 K warmer than the return **and** the collector at most 10 K warmer than the flow | Dead or unpowered pump, stuck rotor, air lock, broken PWM line | Alarm; after 3 failed checks in a row the pump is inhibited until the alarm is acknowledged |
 //! | ΔT too high | Running, ΔT above 50 K for 20 min, and the store bottom warmed by less than 1 K meanwhile | Air in the loop, closed valve, scaled coil, pump far too slow | Alarm |
-//! | Night circulation | Pump off between 23:00 and 05:00, and within 30 min the collector warmed by 3 K while the store bottom cooled by 0.5 K | Faulty non-return valve (gravity circulation) | Alarm |
+//! | Night circulation | Pump off between 21:00 and 03:00 UTC, and within 30 min the collector warmed by 3 K while the store bottom cooled by 0.5 K | Faulty non-return valve (gravity circulation) | Alarm |
 //! | Flow and return swapped | The pump has run for 10 min, the collector is at least 5 K warmer than the store bottom, and the flow (S4) stays at least 1 K colder than the return (S5) for 5 min | S4 and S5 fitted or wired the wrong way round | Alarm, nothing inhibited |
 //!
 //! **Why "no circulation" matters now.** The simulation tests (8.3) showed

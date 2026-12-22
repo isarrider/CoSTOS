@@ -21,7 +21,7 @@
 //! software hangs.
 //!
 //! **[`Recheck`]**, the same test once a night while the daemon runs
-//! (`costosd` decides when: pump off for a while, 02:00–05:00): stepped
+//! (`costosd` decides when: pump off for a while, 00:00–03:00 UTC): stepped
 //! once per control second instead of blocking, so the control loop keeps
 //! running, and given up at once when the pump is needed.
 //!

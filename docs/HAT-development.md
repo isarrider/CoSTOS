@@ -1683,7 +1683,7 @@ reasoning, simulation and failure analysis are in
 - **Readback on GPIO 20** (pin 38, through Q14, low = watchdog on): at
   every start the self-test stops the heartbeat and measures the real
   timeout (alarm outside about 3–20 s), and **again every night**
-  (02:00–05:00, the pump at 0 % for 10 minutes, given up at once when the
+  (00:00–03:00 UTC, the pump at 0 % for 10 minutes, given up at once when the
   pump is needed; after 48 h without one at the next quiet 10 minutes).
   With the pump permanently powered this circuit is the only hardware
   stop path, so a broken part must not wait for the next restart to show.

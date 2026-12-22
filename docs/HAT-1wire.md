@@ -348,7 +348,7 @@ Schmitt triggers** (Gemini's design; D24's idea, the timing from D33):
   drain resistors in parallel, two comparators; the relay stage switches
   off first.
 - **Readback GPIO 20** (pin 38, low = on). CoSTOS tests the whole chain
-  at every start and **every night** (02:00–05:00, the pump at 0 % for
+  at every start and **every night** (00:00–03:00 UTC, the pump at 0 % for
   10 minutes; given up at once when the pump is needed): heartbeat
   stopped, the timeout measured, heartbeat on again. A failed test trips
   the outputs off for good and shows a red banner (bring-up 6.4).

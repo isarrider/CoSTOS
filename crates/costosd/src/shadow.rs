@@ -20,7 +20,8 @@
 //! (logged with its length). So the log holds one pair of lines per
 //! difference, not one per second.
 //!
-//! **Totals** per day (reported and reset at local midnight) and since the
+//! **Totals** per day (reported and reset at midnight UTC, 01:00 CET or
+//! 02:00 CEST: no solar run crosses it) and since the
 //! start: seconds per class and, while both run, the mean speed difference
 //! (CoSTOS − BX).
 
@@ -124,8 +125,8 @@ impl Totals {
 
     /// The day's totals as metrics series (`costos_` + name): agreement
     /// in %, number of differences, minutes per difference class, mean
-    /// speed difference while both run. Reset at local midnight, so in
-    /// Grafana the value at 23:59 is the day's verdict.
+    /// speed difference while both run. Reset at midnight UTC, so in
+    /// Grafana the last value before it is the day's verdict.
     #[must_use]
     pub fn series(&self) -> Vec<(&'static str, f64)> {
         #[allow(clippy::cast_precision_loss)]

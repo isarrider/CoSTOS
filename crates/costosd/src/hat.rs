@@ -51,7 +51,7 @@
 //! which can be months. With the pump permanently powered (D15) the
 //! watchdog is the only hardware path that stops it, so it is tested again
 //! once a night ([`retest_due`]): pump at 0 % for at least 10 minutes,
-//! between 02:00 and 05:00, the last test at least 20 h ago; or, should
+//! between 00:00 and 03:00 UTC, the last test at least 20 h ago; or, should
 //! the night never fit (clock wrong, pump running), after 48 h at the next
 //! 10 quiet minutes. Stepped once per control second, so the loop keeps
 //! running; when the control wants the pump during a test, the test is
@@ -185,9 +185,12 @@ const TRIP_NO_MATCH: u32 = 10;
 /// don't).
 const HIGH_AT_ZERO: f64 = 0.05;
 
-/// The nightly re-test's window, local time of day in seconds: 02:00–05:00.
-/// Nothing runs then (no sun), and it is far from the morning start.
-const RETEST_WINDOW: std::ops::Range<u32> = 2 * 3600..5 * 3600;
+/// The nightly re-test's window, UTC time of day in seconds: 00:00–03:00
+/// (01:00–04:00 CET, 02:00–05:00 CEST). Nothing runs then (no sun: the
+/// year's earliest sunrise in Munich is about 03:12 UTC), and it is far
+/// from the morning start. It was 02:00–05:00 *local* time; read as UTC,
+/// that would have reached to 07:00 on a summer morning, with the sun up.
+const RETEST_WINDOW: std::ops::Range<u32> = 0..3 * 3600;
 /// The pump must have been at 0 % this long before a re-test.
 const RETEST_PUMP_OFF: Duration = Duration::from_secs(10 * 60);
 /// At most one re-test a night: at least this long since the last test.
@@ -204,7 +207,7 @@ const RETEST_SETTLE: Duration = Duration::from_secs(8);
 /// - `since_test`: since the last test (the start's, or the start itself
 ///   if it was skipped);
 /// - `pump_off_for`: how long the pump has been at 0 % (`None`: running);
-/// - `tod`: local time of day, s.
+/// - `tod`: UTC time of day, s.
 fn retest_due(since_test: Duration, pump_off_for: Option<Duration>, tod: u32) -> bool {
     let quiet = pump_off_for.is_some_and(|d| d >= RETEST_PUMP_OFF);
     let night = RETEST_WINDOW.contains(&tod) && since_test >= RETEST_EVERY;
@@ -1105,19 +1108,19 @@ mod tests {
     fn retest_schedule() {
         let h = |n: u64| Duration::from_secs(n * 3600);
         let m = |n: u64| Duration::from_secs(n * 60);
-        let three = 3 * 3600;
+        let two = 2 * 3600;
         let noon = 12 * 3600;
-        // The normal case: 03:00, pump off for 10 min, last test 21 h ago.
-        assert!(retest_due(h(21), Some(m(10)), three));
+        // The normal case: 02:00, pump off for 10 min, last test 21 h ago.
+        assert!(retest_due(h(21), Some(m(10)), two));
         // Not yet: pump off for 9 minutes, or running.
-        assert!(!retest_due(h(21), Some(m(9)), three));
-        assert!(!retest_due(h(21), None, three));
+        assert!(!retest_due(h(21), Some(m(9)), two));
+        assert!(!retest_due(h(21), None, two));
         // Not twice a night.
-        assert!(!retest_due(h(1), Some(m(60)), three));
+        assert!(!retest_due(h(1), Some(m(60)), two));
         // Outside the window: wait for the night...
         assert!(!retest_due(h(30), Some(m(60)), noon));
-        assert!(!retest_due(h(30), Some(m(60)), 5 * 3600));
-        assert!(retest_due(h(30), Some(m(60)), 2 * 3600));
+        assert!(!retest_due(h(30), Some(m(60)), 3 * 3600));
+        assert!(retest_due(h(30), Some(m(60)), 0));
         // ...unless it is overdue (clock wrong, pump always running).
         assert!(retest_due(h(48), Some(m(10)), noon));
     }

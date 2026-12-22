@@ -753,7 +753,7 @@ fn run(o: &Options) -> Result<Ended, String> {
             display_zone(&active.settings.display),
         )
     });
-    // MQTT (mqtt.rs, ARCHITECTURE 6.4): a thread of its own that reads the
+    // MQTT (mqtt.rs, ARCHITECTURE 6.8): a thread of its own that reads the
     // newest snapshot once a second; it connects to nothing until the
     // settings' mqtt.enabled is ticked (off by default).
     let mqtt = web.as_ref().map(|w| {

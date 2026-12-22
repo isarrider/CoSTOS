@@ -133,7 +133,7 @@ impl DrawDetector {
         }
     }
 
-    /// One control second: local time of day and the valid S9/S10 values
+    /// One control second: UTC date and time of day, and the valid S9/S10 values
     /// (`None` for not configured or faulty). Returns the draw that ended
     /// this second, if one did.
     pub fn observe(
