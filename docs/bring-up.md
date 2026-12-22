@@ -535,8 +535,10 @@ across updates. There are no options for them (ARCHITECTURE 1): the
 `docker run` holds only the Docker options and, until the changeover,
 `--hat --shadow URL`. If CoSTOS can't open the web address in the
 settings (an IP the Pi no longer has, a port taken), it uses
-`0.0.0.0:8080` instead and says so in the log, so the page to correct it
-stays reachable.
+`0.0.0.0:8080` instead, and if that is taken too the first free port from
+8081 to 8089; `docker logs costos 2>&1 | grep web:` says which. So the
+page to correct it stays reachable. (Is something else on 8080? `sudo ss
+-tlnp | grep 8080`.)
 
 `--stop-timeout 20` gives the daemon time to save the counters, the
 alarms and the unsent metrics at a `docker stop` or a reboot (Docker's

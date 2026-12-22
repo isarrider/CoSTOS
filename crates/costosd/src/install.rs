@@ -24,6 +24,43 @@ use costos_web::snapshot::EXTRA;
 pub const FALLBACK_WEB: SocketAddr =
     SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED), 8080);
 
+/// The last port tried when 8080 is taken as well: 8081 … 8089.
+const FALLBACK_LAST_PORT: u16 = 8089;
+
+/// The addresses to try for the web interface, in order: the settings',
+/// 8080, then 8081 … 8089 on every interface. 8080 is a popular port on a
+/// Pi with other services; before 22 Dec 2026 CoSTOS then ran without any
+/// web interface, and the address could only be changed *in* it (found
+/// by the shadow-mode rehearsal, ARCHITECTURE 8.11).
+pub fn web_candidates(settings: SocketAddr) -> Vec<SocketAddr> {
+    let mut v = vec![settings];
+    v.extend(
+        (FALLBACK_WEB.port()..=FALLBACK_LAST_PORT)
+            .map(|p| SocketAddr::new(FALLBACK_WEB.ip(), p))
+            .filter(|a| *a != settings),
+    );
+    v
+}
+
+/// Opens the web interface at the first address that works; every
+/// failure is reported through `failed` (address, error, next address).
+/// `None` when none does: the control runs on without it.
+pub fn open_web<T>(
+    settings: SocketAddr,
+    mut start: impl FnMut(SocketAddr) -> std::io::Result<T>,
+    mut failed: impl FnMut(SocketAddr, &std::io::Error, Option<SocketAddr>),
+) -> Option<T> {
+    let all = web_candidates(settings);
+    let mut next = all.iter().skip(1).copied();
+    for a in &all {
+        match start(*a) {
+            Ok(w) => return Some(w),
+            Err(e) => failed(*a, &e, next.next()),
+        }
+    }
+    None
+}
+
 /// What `costosd` runs with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Effective {
@@ -142,6 +179,36 @@ mod tests {
 
     /// The document's values and the token file; an empty metrics URL
     /// means no metrics.
+    /// A taken port must not lock the owner out: the next one is tried,
+    /// each failure said with where it goes on; only when all are taken
+    /// there is none.
+    #[test]
+    fn the_web_address_falls_back_port_by_port() {
+        let a = |s: &str| s.parse::<SocketAddr>().unwrap();
+        assert_eq!(web_candidates(FALLBACK_WEB).len(), 10, "8080 once");
+        let own = a("192.168.1.5:80");
+        assert_eq!(
+            web_candidates(own).get(..3).unwrap(),
+            [own, a("0.0.0.0:8080"), a("0.0.0.0:8081")]
+        );
+        let taken = || std::io::Error::from(std::io::ErrorKind::AddrInUse);
+        let mut said = Vec::new();
+        let got = open_web(
+            FALLBACK_WEB,
+            |x| if x.port() < 8082 { Err(taken()) } else { Ok(x) },
+            |x, _, next| said.push((x.port(), next.map(|n| n.port()))),
+        );
+        assert_eq!(got, Some(a("0.0.0.0:8082")));
+        assert_eq!(said, [(8080, Some(8081)), (8081, Some(8082))]);
+        let mut last = None;
+        let none = open_web(
+            own,
+            |_| Err::<(), _>(taken()),
+            |_, _, next| last = Some(next),
+        );
+        assert_eq!((none, last), (None, Some(None)));
+    }
+
     #[test]
     fn from_the_document() {
         let dir = std::env::temp_dir().join(format!("costosd-install-{}", std::process::id()));

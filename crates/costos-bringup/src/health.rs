@@ -8,7 +8,9 @@
 //! printed, so `docker inspect` shows why.
 //!
 //! **Where it asks** ([`address`]): `--port N` on `127.0.0.1` if given;
-//! else the web address in the settings in use (`installation.web`, W2),
+//! else the address costosd noted when it opened the web interface (the
+//! file `web-address` in the state directory: with a port taken it isn't
+//! the settings' one); else the web address in the settings in use (`installation.web`, W2),
 //! read from the state directory (`--state-dir`, default `/data` as in
 //! the image): an address bound to every interface (`0.0.0.0:8080`) is
 //! asked on the loopback, a specific one (`192.168.1.5:8080`) there.
@@ -33,6 +35,8 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::path::Path;
 use std::time::Duration;
 
+use costos_config::installation::WEB_ADDRESS_FILE;
+
 /// The port of the web interface when the settings don't say.
 pub const DEFAULT_PORT: u16 = 8080;
 
@@ -49,6 +53,13 @@ pub fn address(port: Option<u16>, state_dir: &Path) -> Result<SocketAddr, String
     if let Some(p) = port {
         return Ok(SocketAddr::from(([127, 0, 0, 1], p)));
     }
+    // Where costosd really opened it, if it said so.
+    let noted = std::fs::read_to_string(state_dir.join(WEB_ADDRESS_FILE))
+        .ok()
+        .and_then(|s| s.trim().parse::<SocketAddr>().ok());
+    if let Some(a) = noted {
+        return Ok(reachable(a));
+    }
     let dir = state_dir.join("settings");
     // Opening the store would create the directory: only look at one
     // that is there.
@@ -64,13 +75,18 @@ pub fn address(port: Option<u16>, state_dir: &Path) -> Result<SocketAddr, String
     let a: SocketAddr = web
         .parse()
         .map_err(|e| format!("installation.web {web}: {e}"))?;
-    // Bound to every interface: the loopback of the same family answers.
+    Ok(reachable(a))
+}
+
+/// The address to ask for one the server is bound to: every interface →
+/// the loopback of the same family.
+fn reachable(a: SocketAddr) -> SocketAddr {
     let ip = match a.ip() {
         IpAddr::V4(v) if v.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
         IpAddr::V6(v) if v.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
         ip => ip,
     };
-    Ok(SocketAddr::new(ip, a.port()))
+    SocketAddr::new(ip, a.port())
 }
 
 /// For connecting, and for the whole answer.
@@ -144,6 +160,21 @@ mod tests {
 
     fn lo(p: u16) -> SocketAddr {
         SocketAddr::from(([127, 0, 0, 1], p))
+    }
+
+    /// The address costosd noted wins over the settings (8080 was taken);
+    /// an unreadable note is ignored.
+    #[test]
+    fn the_noted_address_first() {
+        let dir = std::env::temp_dir().join(format!("costos-health-note-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let note = dir.join(WEB_ADDRESS_FILE);
+        std::fs::write(&note, "0.0.0.0:8083").unwrap();
+        assert_eq!(address(None, &dir).unwrap(), lo(8083));
+        assert_eq!(address(Some(9), &dir).unwrap(), lo(9));
+        std::fs::write(&note, "half an addr").unwrap();
+        assert_eq!(address(None, &dir).unwrap(), FALLBACK);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// `--port` first, then the settings (every interface → loopback, a

@@ -473,7 +473,7 @@ pub fn installation(
                     h2 { "Web interface" }
                     label { "Address (HOST:PORT; 0.0.0.0:8080 = port 8080 on every interface)"
                         input name="web" value=(f.web) placeholder="0.0.0.0:8080" required autocomplete="off"; }
-                    p class="hint" { "Required: this page is the only way to change anything. If CoSTOS can't open the address (an IP this device no longer has, a port taken), it uses 0.0.0.0:8080 instead and says so in its log." }
+                    p class="hint" { "Required: this page is the only way to change anything. If CoSTOS can't open the address (an IP this device no longer has, a port taken), it uses 0.0.0.0:8080 instead, or the first free port up to 8089, and says so in its log." }
                     label { "History kept for the charts, days (1–31)"
                         input name="history_days" type="number" min="1" max="31" required value=(f.history_days); }
                     p class="hint" { "About 0.35 MB a day with the HAT. Kept in memory, saved at a clean stop." }

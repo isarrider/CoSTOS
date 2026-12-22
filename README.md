@@ -176,7 +176,8 @@ with `--read-only --cap-drop ALL --security-opt no-new-privileges`
 stop, restart, unclean stop, health check, a vanishing vbus2influx):
 [ARCHITECTURE 8.7](docs/ARCHITECTURE.md#87-container-test).
 
-Then open `http://<pi>:8080/` for the live overview, readable without a
+Then open `http://<pi>:8080/` (port taken: the log says which of 8081 to
+8089 it uses) for the live overview, readable without a
 login; `http://<pi>:8080/history` shows charts of the last hours from
 CoSTOS's own memory (7 days kept by default, packed to about 0.1–0.5 MB
 a day), and `/api/history?seconds=3600` gives the same data as JSON.

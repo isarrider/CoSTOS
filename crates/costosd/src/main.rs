@@ -171,7 +171,8 @@ recovery (files in the state directory, no options):
                        pump inhibit (as Settings -> Alarms)
   clock-set            create it to confirm a clock set by hand (as
                        Settings -> Clock)
-  A web address that can't be opened falls back to 0.0.0.0:8080.
+  A web address that can't be opened falls back to 0.0.0.0:8080, then to
+  the ports 8081 to 8089 (the log says which).
 ";
 
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String> {
@@ -645,25 +646,27 @@ fn run(o: &Options) -> Result<Ended, String> {
             // The web interface is the only way to change anything, so an
             // address that can't be opened (an IP this host no longer has,
             // a port taken) must not lock it out: 0.0.0.0:8080 instead,
-            // said loudly. The control runs on either way.
-            let w = match start(addr) {
-                Ok(w) => Some(w),
-                Err(e) if addr != install::FALLBACK_WEB => {
-                    log_err!(
-                        "web: {addr}: {e}; using {} instead (correct it on Settings -> Installation)",
-                        install::FALLBACK_WEB
-                    );
-                    start(install::FALLBACK_WEB)
-                        .map_err(|e| {
-                            log_err!("web: {}: {e}; no web interface", install::FALLBACK_WEB)
-                        })
-                        .ok()
+            // then 8081 ... 8089, said loudly. The control runs on either
+            // way.
+            let w = install::open_web(addr, start, |a, e, next| match next {
+                Some(n) => log_err!(
+                    "web: {a}: {e}; trying {n} instead (correct it on Settings -> Installation)"
+                ),
+                None => log_err!("web: {a}: {e}; no web interface"),
+            });
+            // Where it really is, for `costos-bringup health`.
+            let where_file = o
+                .state_dir
+                .join(costos_config::installation::WEB_ADDRESS_FILE);
+            let noted = match &w {
+                Some(w) => {
+                    costos_config::atomic::write(&where_file, w.addr().to_string().as_bytes())
                 }
-                Err(e) => {
-                    log_err!("web: {addr}: {e}; no web interface");
-                    None
-                }
+                None => costos_config::atomic::remove(&where_file),
             };
+            if let Err(e) = noted {
+                log_warn!("web: {}: {e}", where_file.display());
+            }
             match w {
                 Some(w) => {
                     if inst.history_days > 0 {

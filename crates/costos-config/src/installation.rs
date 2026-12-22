@@ -45,6 +45,11 @@ use serde::{Deserialize, Serialize};
 use crate::ConfigError;
 use crate::diff::{Change, diff};
 
+/// The file in the state directory where `costosd` notes the address its
+/// web interface really has (with the settings' port taken it is another
+/// one); `costos-bringup health` asks there.
+pub const WEB_ADDRESS_FILE: &str = "web-address";
+
 /// The PWM frequencies the pump output accepts, Hz (ARCHITECTURE 5.3).
 /// The same range as `costos_hal::pump::FREQ_RANGE_HZ`; a test in
 /// `costosd` checks the two agree (this crate doesn't depend on the HAL).
