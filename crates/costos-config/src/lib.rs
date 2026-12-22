@@ -59,7 +59,7 @@ use serde::{Deserialize, Serialize};
 
 /// Version of the document format. Raised when a field changes meaning;
 /// a document of another version is rejected rather than guessed at.
-pub const FORMAT: u32 = 7;
+pub const FORMAT: u32 = 8;
 
 /// The whole settings document.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -539,6 +539,7 @@ pub const fn cycle_message(e: CycleConfigError) -> &'static str {
             "safety.restart_hysteresis_k: must be above 0 K"
         }
         CycleConfigError::OffsetTooLarge => "an offset is larger than ±20 K",
+        CycleConfigError::GainOutOfRange => "a gain is outside 0.9 to 1.1",
     }
 }
 
@@ -609,6 +610,7 @@ impl Settings {
             monitor: MonitorConfig::DEFAULT,
             heat: HeatConfig::REFERENCE,
             offsets: Offsets::NONE,
+            gains: costos_cycle::Gains::NONE,
             flow_return_switch_off: false,
             collector_range: PlausibleRange::COLLECTOR,
             store_range: PlausibleRange::STORE,
@@ -887,6 +889,13 @@ impl Settings {
             flow: probe(4, "installation.onewire (S4 offset)")?,
             ret: probe(5, "installation.onewire (S5 offset)")?,
         };
+        // Checked by `installation.validate` as well (0.9 to 1.1).
+        let gains = costos_cycle::Gains {
+            store_bottom: i.slot_gain(2),
+            store_top: i.slot_gain(3),
+            flow: i.slot_gain(4),
+            ret: i.slot_gain(5),
+        };
         let config = CycleConfig {
             solar: SolarConfig {
                 delta_t,
@@ -898,6 +907,7 @@ impl Settings {
             monitor,
             heat,
             offsets,
+            gains,
             flow_return_switch_off: self.flow_return_switch_off,
             collector_range: PlausibleRange::COLLECTOR,
             store_range: PlausibleRange::STORE,

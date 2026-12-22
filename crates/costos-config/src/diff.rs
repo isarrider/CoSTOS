@@ -146,6 +146,7 @@ mod tests {
             crate::installation::Probe {
                 slot: Some(3),
                 offset_k: 0.3,
+                gain: 1.0,
             },
         );
         let d = diff(&old, &new);
@@ -153,13 +154,14 @@ mod tests {
         assert_eq!(
             shown,
             [
+                "installation.onewire.28-0000071a0003.gain: - → 1.0",
                 "installation.onewire.28-0000071a0003.offset_k: - → 0.3",
                 "installation.onewire.28-0000071a0003.slot: - → 3",
             ]
         );
         // And removed again.
         assert_eq!(
-            diff(&new, &old)[1].to_string(),
+            diff(&new, &old)[2].to_string(),
             "installation.onewire.28-0000071a0003.slot: 3 → -"
         );
     }

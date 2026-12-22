@@ -123,7 +123,15 @@ pub struct Probe {
     /// Calibration offset, K added to its readings (positive = the probe
     /// reads low). Stays with the probe, not with the slot.
     pub offset_k: f32,
+    /// Calibration gain, its readings are multiplied by before the offset:
+    /// the slope of a two-point calibration (Settings → Sensors →
+    /// Calibrate; ARCHITECTURE 10.2, SW11), 1 without one. Stays with the
+    /// probe too.
+    pub gain: f32,
 }
+
+/// The gains accepted ([`costos_cycle::Gains::RANGE`]).
+pub const GAIN_RANGE: std::ops::RangeInclusive<f32> = costos_cycle::Gains::RANGE;
 
 impl Default for Metrics {
     fn default() -> Self {
@@ -214,6 +222,13 @@ impl Installation {
                     "installation.onewire.{rom}.offset_k: at most ±{MAX_OFFSET_K} K"
                 )));
             }
+            if !GAIN_RANGE.contains(&p.gain) {
+                return Err(bad(format!(
+                    "installation.onewire.{rom}.gain: {} to {}",
+                    GAIN_RANGE.start(),
+                    GAIN_RANGE.end()
+                )));
+            }
             if let Some(slot) = p.slot {
                 if !SLOTS.contains(&slot) {
                     return Err(bad(format!(
@@ -249,6 +264,15 @@ impl Installation {
             .find(|p| p.slot == Some(slot))
             .map_or(0.0, |p| p.offset_k)
     }
+
+    /// The gain of the probe in `slot`; 1 when no probe is assigned there.
+    #[must_use]
+    pub fn slot_gain(&self, slot: u8) -> f32 {
+        self.onewire
+            .values()
+            .find(|p| p.slot == Some(slot))
+            .map_or(1.0, |p| p.gain)
+    }
 }
 
 /// `http://HOST:PORT` with a host and a port, nothing after but an
@@ -265,17 +289,19 @@ fn valid_metrics_url(url: &str) -> bool {
 }
 
 /// The changes between two documents that only take effect after a
-/// restart: every installation field except the probe offsets. Empty
+/// restart: every installation field except the probes' offsets and gains. Empty
 /// when the new revision can apply live. `costosd` restarts itself when
 /// this isn't empty (module docs, "What applies when").
 #[must_use]
 pub fn restart_changes(old: &crate::Settings, new: &crate::Settings) -> Vec<Change> {
     // Every installation field that differs, except the probes' offsets
-    // (`installation.onewire.<rom>.offset_k`), which apply live. A probe
+    // and gains (`installation.onewire.<rom>.offset_k`, `.gain`), which
+    // apply live. A probe
     // added or removed shows as its slot field too, so it still counts.
     diff(old, new)
         .into_iter()
-        .filter(|c| c.field.starts_with("installation.") && !c.field.ends_with(".offset_k"))
+        .filter(|c| c.field.starts_with("installation."))
+        .filter(|c| !c.field.ends_with(".offset_k") && !c.field.ends_with(".gain"))
         .collect()
 }
 
@@ -345,7 +371,11 @@ mod tests {
     }
 
     fn probe(slot: Option<u8>, offset_k: f32) -> Probe {
-        Probe { slot, offset_k }
+        Probe {
+            slot,
+            offset_k,
+            gain: 1.0,
+        }
     }
 
     /// The reference document with one probe added, validated.
@@ -493,6 +523,7 @@ mod tests {
         let c = {
             let mut c = b.clone();
             c.installation.onewire.get_mut(rom).unwrap().offset_k = 0.4;
+            c.installation.onewire.get_mut(rom).unwrap().gain = 1.01;
             c
         };
         assert!(restart_changes(&b, &c).is_empty(), "offsets are live");

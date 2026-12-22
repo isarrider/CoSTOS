@@ -241,6 +241,8 @@ main.narrow { max-width: 32rem; margin: 1rem auto; display: grid; gap: 1rem; }
 .msg { padding: 0.6rem 0.8rem; border-radius: 0.35rem; margin: 0; }
 .msg.err { background: var(--alarm); color: #fff; }
 .msg.ok { background: var(--accent); color: #fff; }
+.msg a { color: inherit; text-decoration: underline; }
+form > .card.form + .card.form { margin-top: 1rem; }
 ul.users { list-style: none; padding: 0; margin: 0.5rem 0; }
 ul.users li { display: flex; gap: 0.6rem; align-items: baseline; padding: 0.3rem 0; border-bottom: 1px solid #8883; }
 ul.users li form { margin-left: auto; }

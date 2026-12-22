@@ -111,7 +111,7 @@ pub fn resolve(i: &Installation, state_dir: &Path) -> Result<Effective, String> 
     })
 }
 
-/// S6 … S10 with their probes' offsets added (S2 … S5 get theirs in the
+/// S6 … S10 with their probes' gains and offsets applied (S2 … S5 get theirs in the
 /// control, `costos-cycle`, from the same probes). Read live from the
 /// settings in use, so a changed offset shows from the next second. A
 /// slot without a probe (the BX's sensors in shadow mode, the simulator)
@@ -124,8 +124,8 @@ pub fn extra_with_offsets(
     let mut out = extra;
     // Index 0 is S6, index 4 S10.
     for (slot, r) in (6u8..=10).zip(out.iter_mut()) {
-        let k = i.slot_offset_k(slot);
-        if k == 0.0 {
+        let (k, gain) = (i.slot_offset_k(slot), i.slot_gain(slot));
+        if k == 0.0 && (gain - 1.0).abs() <= f32::EPSILON {
             continue;
         }
         if let Some(Ok(c)) = *r {
@@ -134,7 +134,7 @@ pub fn extra_with_offsets(
             // sensor fault, as in the control's own correction.
             *r = Some(
                 Kelvin::new(k)
-                    .and_then(|k| c.plus(k))
+                    .and_then(|k| c.scaled(gain)?.plus(k))
                     .ok_or(SensorFault::OutOfRange),
             );
         }
@@ -168,6 +168,7 @@ mod tests {
             installation::Probe {
                 slot: Some(6),
                 offset_k: 0.5,
+                gain: 1.0,
             },
         );
         let c = |v| Some(Ok(Celsius::new(v).unwrap()));
@@ -175,10 +176,16 @@ mod tests {
         assert!((out[0].unwrap().unwrap().get() - 40.5).abs() < 1e-4);
         assert!((out[1].unwrap().unwrap().get() - 30.0).abs() < 1e-4);
         assert!(out[2].is_none());
+        // A two-point calibration: gain first, then the offset. A gain
+        // alone (offset 0) counts too.
+        i.onewire.get_mut("28-0123456789ab").unwrap().gain = 1.01;
+        let out = extra_with_offsets([c(40.0), None, None, None, None], &i);
+        assert!((out[0].unwrap().unwrap().get() - 40.9).abs() < 1e-4);
+        i.onewire.get_mut("28-0123456789ab").unwrap().offset_k = 0.0;
+        let out = extra_with_offsets([c(40.0), None, None, None, None], &i);
+        assert!((out[0].unwrap().unwrap().get() - 40.4).abs() < 1e-4);
     }
 
-    /// The document's values and the token file; an empty metrics URL
-    /// means no metrics.
     /// A taken port must not lock the owner out: the next one is tried,
     /// each failure said with where it goes on; only when all are taken
     /// there is none.
@@ -209,6 +216,8 @@ mod tests {
         assert_eq!((none, last), (None, Some(None)));
     }
 
+    /// The document's values and the token file; an empty metrics URL
+    /// means no metrics.
     #[test]
     fn from_the_document() {
         let dir = std::env::temp_dir().join(format!("costosd-install-{}", std::process::id()));
@@ -220,6 +229,7 @@ mod tests {
             installation::Probe {
                 slot: Some(2),
                 offset_k: 0.0,
+                gain: 1.0,
             },
         );
         installation::write_token(&dir, Some("abc")).unwrap();

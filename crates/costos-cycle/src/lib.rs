@@ -16,8 +16,9 @@
 //!         costos-core::monitor (alarms, inhibit)        costos-core::heat (counters)
 //! ```
 //!
-//! 1. **Offsets** (ARCHITECTURE 10.2, SW4): each sensor's reading is
-//!    corrected by its configured offset **before** anything looks at it, the
+//! 1. **Gains and offsets** (ARCHITECTURE 10.2, SW4 and SW11): each
+//!    sensor's reading is multiplied by its gain (a two-point calibration;
+//!    1 without one) and shifted by its configured offset **before** anything looks at it, the
 //!    supervisor included. In the reference installation S1 reads about
 //!    8 K low (8.4); with the offset, the collector emergency stop acts on
 //!    the corrected value.
@@ -93,6 +94,35 @@ impl Offsets {
     };
 }
 
+/// Gain each 1-Wire probe's reading is multiplied by before its offset
+/// (ARCHITECTURE 10.2, SW11): the slope of a two-point calibration, 1
+/// without one. S1 has none: the HAT measures the Pt1000 against its own
+/// reference resistors every few seconds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Gains {
+    /// S2.
+    pub store_bottom: f32,
+    /// S3.
+    pub store_top: f32,
+    /// S4.
+    pub flow: f32,
+    /// S5.
+    pub ret: f32,
+}
+
+impl Gains {
+    /// No correction anywhere.
+    pub const NONE: Self = Self {
+        store_bottom: 1.0,
+        store_top: 1.0,
+        flow: 1.0,
+        ret: 1.0,
+    };
+    /// The smallest and largest gain accepted: ±10 % is 10 K at 100 °C,
+    /// far more than any probe worth using is off; beyond it is a mistake.
+    pub const RANGE: core::ops::RangeInclusive<f32> = 0.9..=1.1;
+}
+
 /// Everything one cycle needs to know.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CycleConfig {
@@ -106,6 +136,8 @@ pub struct CycleConfig {
     pub heat: HeatConfig,
     /// Sensor corrections.
     pub offsets: Offsets,
+    /// Sensor scales (two-point calibration).
+    pub gains: Gains,
     /// Use flow and return for the flow/return switch-off (as the
     /// reference BX does).
     pub flow_return_switch_off: bool,
@@ -125,6 +157,8 @@ pub enum CycleConfigError {
     /// An offset is larger than 20 K: more than any sensor should be off,
     /// most likely a typing error.
     OffsetTooLarge,
+    /// A gain outside [`Gains::RANGE`] (or not a number).
+    GainOutOfRange,
 }
 
 impl CycleConfig {
@@ -132,6 +166,13 @@ impl CycleConfig {
     pub fn validate(&self) -> Result<(), CycleConfigError> {
         self.solar.validate().map_err(CycleConfigError::Solar)?;
         self.safety.validate().map_err(CycleConfigError::Safety)?;
+        let g = self.gains;
+        for k in [g.store_bottom, g.store_top, g.flow, g.ret] {
+            // NaN is in no range, so it is refused too.
+            if !Gains::RANGE.contains(&k) {
+                return Err(CycleConfigError::GainOutOfRange);
+            }
+        }
         let o = self.offsets;
         for k in [o.collector, o.store_bottom, o.store_top, o.flow, o.ret] {
             // NaN counts as too large: it can never be a correction.
@@ -336,12 +377,15 @@ pub struct CycleOutput {
     pub heat_power_w: Option<f32>,
 }
 
-/// A reading corrected by `offset` and checked against `range`.
-fn correct(reading: Reading, offset: Kelvin, range: PlausibleRange) -> Reading {
+/// A reading times `gain`, plus `offset`, checked against `range`.
+fn correct(reading: Reading, gain: f32, offset: Kelvin, range: PlausibleRange) -> Reading {
     let shifted = match reading {
         // A correction that would leave the representable range is a
         // fault of its own kind: out of range.
-        Ok(t) => t.plus(offset).ok_or(costos_core::SensorFault::OutOfRange),
+        Ok(t) => t
+            .scaled(gain)
+            .and_then(|t| t.plus(offset))
+            .ok_or(costos_core::SensorFault::OutOfRange),
         Err(f) => Err(f),
     };
     range.check(shifted)
@@ -356,14 +400,16 @@ pub fn step(
     time_of_day: TimeOfDay,
     raw: &Readings,
 ) -> (CycleState, CycleOutput) {
-    let o = config.offsets;
+    let (o, g) = (config.offsets, config.gains);
     let (cr, sr) = (config.collector_range, config.store_range);
     let r = Readings {
-        collector: correct(raw.collector, o.collector, cr),
-        store_bottom: correct(raw.store_bottom, o.store_bottom, sr),
-        store_top: raw.store_top.map(|x| correct(x, o.store_top, sr)),
-        flow: raw.flow.map(|x| correct(x, o.flow, cr)),
-        ret: raw.ret.map(|x| correct(x, o.ret, cr)),
+        collector: correct(raw.collector, 1.0, o.collector, cr),
+        store_bottom: correct(raw.store_bottom, g.store_bottom, o.store_bottom, sr),
+        store_top: raw
+            .store_top
+            .map(|x| correct(x, g.store_top, o.store_top, sr)),
+        flow: raw.flow.map(|x| correct(x, g.flow, o.flow, cr)),
+        ret: raw.ret.map(|x| correct(x, g.ret, o.ret, cr)),
     };
 
     let flow_return = match (config.flow_return_switch_off, r.flow, r.ret) {
@@ -488,6 +534,7 @@ mod tests {
             monitor: MonitorConfig::DEFAULT,
             heat: HeatConfig::REFERENCE,
             offsets: Offsets::NONE,
+            gains: Gains::NONE,
             flow_return_switch_off: true,
             collector_range: PlausibleRange::COLLECTOR,
             store_range: PlausibleRange::STORE,
@@ -531,6 +578,71 @@ mod tests {
         let mut bad = config();
         bad.offsets.collector = Kelvin::from_const(25.0);
         assert_eq!(bad.validate(), Err(CycleConfigError::OffsetTooLarge));
+    }
+
+    /// Gain first, then offset: a probe reading 0.4 in ice water and 98.0
+    /// at 98.6 °C has gain 98.6 / 97.6 and offset −0.4·gain, and must then
+    /// read both exactly. Each of the four probes uses its own gain; the
+    /// range is the limit, inclusive.
+    #[test]
+    fn gain_then_offset() {
+        let c = |v: f32| Ok(costos_core::Celsius::new(v).unwrap());
+        let gain = 98.6 / 97.6;
+        let off = Kelvin::new(-0.4 * gain).unwrap();
+        let near = |r: Reading, want: f32| (r.unwrap().get() - want).abs() < 1e-3;
+        assert!(near(correct(c(0.4), gain, off, PlausibleRange::STORE), 0.0));
+        assert!(near(
+            correct(c(98.0), gain, off, PlausibleRange::STORE),
+            98.6
+        ));
+
+        let mut cfg = config();
+        cfg.gains = Gains {
+            store_bottom: 1.01,
+            store_top: 1.02,
+            flow: 1.03,
+            ret: 1.04,
+        };
+        cfg.validate().unwrap();
+        let raw = Readings {
+            collector: c(50.0),
+            store_bottom: c(50.0),
+            store_top: Some(c(50.0)),
+            flow: Some(c(50.0)),
+            ret: Some(c(50.0)),
+        };
+        let (_, o) = step(
+            &cfg,
+            CycleState::start(Counters::default()),
+            Seconds::new(0),
+            TimeOfDay::MIDNIGHT,
+            &raw,
+        );
+        assert!(near(o.readings.collector, 50.0), "S1 has no gain");
+        assert!(near(o.readings.store_bottom, 50.5));
+        assert!(near(o.readings.store_top.unwrap(), 51.0));
+        assert!(near(o.readings.flow.unwrap(), 51.5));
+        assert!(near(o.readings.ret.unwrap(), 52.0));
+
+        for (g, ok) in [
+            (0.9, true),
+            (1.1, true),
+            (0.89, false),
+            (1.11, false),
+            (f32::NAN, false),
+        ] {
+            for i in 0..4 {
+                let mut c = config();
+                let slot = match i {
+                    0 => &mut c.gains.store_bottom,
+                    1 => &mut c.gains.store_top,
+                    2 => &mut c.gains.flow,
+                    _ => &mut c.gains.ret,
+                };
+                *slot = g;
+                assert_eq!(c.validate().is_ok(), ok, "{g} at {i}");
+            }
+        }
     }
 
     /// The offset is applied before the supervisor: a collector reading

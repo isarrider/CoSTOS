@@ -26,7 +26,8 @@
 //! |---|---|
 //! | `GET /settings` | The settings home: the revision in use, a waiting draft, the sections |
 //! | `GET/POST /settings/installation`, `POST …/token` | Web address, history, metrics, PWM frequency ([`doc`], W2); the metrics token (a file of its own) |
-//! | `GET/POST /settings/sensors` | Which 1-Wire probe is which, offsets, the clone check (W2) |
+//! | `GET/POST /settings/sensors` | Which 1-Wire probe is which, gains and offsets, the clone check (W2) |
+//! | `GET/POST /settings/sensors/calibrate` | The probes' guided two-point calibration (SW11, [`calibrate`]) |
 //! | `GET/POST /settings/system` | The control settings: ΔT, store maximum, speed, anti-seize, emergency limits, plausibility checks, heat quantity, store ([`system`], W5) |
 //! | `GET/POST /settings/integrations`, `POST …/password`, `POST …/test` | Alarm mails ([`mail`], ARCHITECTURE 6.7): the server, the recipients, what to mail; the password (a file of its own); a test mail |
 //! | `GET/POST /settings/display` | Time display ([`timefmt`], ARCHITECTURE 6.3): the browser's zone or a fixed one for the web, the zone for mails; draft, review, apply. CoSTOS itself works in UTC |
@@ -57,6 +58,7 @@
 
 pub mod auth;
 pub mod backup;
+pub mod calibrate;
 pub mod diagnostics;
 pub mod diagram;
 pub mod doc;
@@ -121,6 +123,17 @@ pub struct AppState {
     pub vm: Arc<vmhistory::Cache>,
     /// The Diagnostics page's latest data ([`diagnostics`]).
     pub diag: SharedDiag,
+    /// The probes' last minute and the calibration points ([`calibrate`]).
+    pub cal: SharedCal,
+}
+
+/// The running calibration, fed with every control second.
+pub type SharedCal = Arc<Mutex<calibrate::Calibration>>;
+
+impl FromRef<AppState> for SharedCal {
+    fn from_ref(s: &AppState) -> Self {
+        Arc::clone(&s.cal)
+    }
 }
 
 /// The latest diagnostics from `costosd` (`None` before the first
@@ -202,6 +215,7 @@ pub struct Web {
     beat: Beat,
     addr: SocketAddr,
     diag: SharedDiag,
+    cal: SharedCal,
 }
 
 impl Web {
@@ -246,7 +260,9 @@ impl Web {
             }
         };
         let diag: SharedDiag = Arc::new(RwLock::new(None));
+        let cal = SharedCal::default();
         let state = AppState {
+            cal: Arc::clone(&cal),
             diag: Arc::clone(&diag),
             latest: rx,
             history: Arc::clone(&history),
@@ -287,6 +303,7 @@ impl Web {
                 });
             })?;
         Ok(Self {
+            cal,
             tx,
             history,
             events,
@@ -331,6 +348,10 @@ impl Web {
             .write()
             .unwrap_or_else(PoisonError::into_inner)
             .push(sample);
+        self.cal
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .observe(&snapshot.probes);
         self.tx.send_replace(Some(Arc::new(snapshot)));
         *self.beat.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
     }
@@ -437,6 +458,10 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/settings/installation/token", post(token_post))
         .route("/settings/sensors", get(sensors_page).post(sensors_post))
+        .route(
+            "/settings/sensors/calibrate",
+            get(calibrate_page).post(calibrate_post),
+        )
         .route("/settings/system", get(system_page).post(system_post))
         .route(
             "/settings/integrations",
@@ -978,6 +1003,167 @@ async fn sensors_post(
         Some(Err(e)) => sensors_view(doc, &latest, &s, Some(f), Some((false, e))).await,
         None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
+}
+
+/// The calibration page for a session: every probe seen on a bus, by
+/// slot, with its last minute and its points.
+async fn calibrate_view(
+    doc: Arc<doc::Doc>,
+    latest: &watch::Receiver<Latest>,
+    cal: &SharedCal,
+    s: &Session,
+    reference: &str,
+    ticked: Option<&[String]>,
+    msg: Option<(bool, String)>,
+) -> Response {
+    let (seen, _) = live_probes(latest);
+    let drives = latest
+        .borrow()
+        .as_ref()
+        .is_some_and(|x| matches!(x.mode, snapshot::Mode::Hat { drive: true, .. }));
+    // The slots as in the settings being edited, not as the daemon reads
+    // them: a probe assigned a minute ago shows with its new slot.
+    let slots = blocking(move || doc.editing().map(|(st, _)| st.installation)).await;
+    let inst = match slots {
+        Some(Ok(i)) => i,
+        Some(Err(e)) => return (StatusCode::SERVICE_UNAVAILABLE, e).into_response(),
+        None => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    let mut rows: Vec<page::CalRow> = {
+        let c = cal.lock().unwrap_or_else(PoisonError::into_inner);
+        seen.iter()
+            .filter(|p| p.present)
+            .map(|p| page::CalRow {
+                rom: p.rom.clone(),
+                slot: inst.onewire.get(&p.rom).and_then(|x| x.slot),
+                now: c.average(&p.rom),
+                points: c.points(&p.rom),
+                ticked: ticked.is_none_or(|t| t.contains(&p.rom)),
+            })
+            .collect()
+    };
+    rows.sort_by_key(|r| (r.slot.is_none(), r.slot, r.rom.clone()));
+    let who = page::Who {
+        user: &s.user,
+        csrf: &s.csrf,
+    };
+    Html(
+        page::calibrate(
+            who,
+            &rows,
+            reference,
+            drives,
+            msg.as_ref().map(|(ok, m)| (*ok, m.as_str())),
+        )
+        .into_string(),
+    )
+    .into_response()
+}
+
+async fn calibrate_page(
+    State(auth): State<Arc<Auth>>,
+    State(doc): State<Arc<doc::Doc>>,
+    State(latest): State<watch::Receiver<Latest>>,
+    State(cal): State<SharedCal>,
+    headers: HeaderMap,
+) -> Response {
+    match current(&auth, &headers) {
+        Some((_, s)) => calibrate_view(doc, &latest, &cal, &s, "", None, None).await,
+        None => to_login("/settings/sensors/calibrate"),
+    }
+}
+
+/// `do`: `low` / `high` take a point for the ticked probes, `clear`
+/// forgets them, `save` puts the result into the draft.
+async fn calibrate_post(
+    State(auth): State<Arc<Auth>>,
+    State(doc): State<Arc<doc::Doc>>,
+    State(latest): State<watch::Receiver<Latest>>,
+    State(cal): State<SharedCal>,
+    headers: HeaderMap,
+    Form(f): Form<Vec<(String, String)>>,
+) -> Response {
+    let get = |k: &str| {
+        f.iter()
+            .find(|(n, _)| n == k)
+            .map_or("", |(_, v)| v.as_str())
+    };
+    let s = match check_post(&auth, &headers, get("csrf")) {
+        Ok((_, s)) => s,
+        Err(r) => return r,
+    };
+    let lock = || cal.lock().unwrap_or_else(PoisonError::into_inner);
+    let reference = get("reference").to_owned();
+    let roms: Vec<String> = f
+        .iter()
+        .filter(|(n, _)| n == "rom")
+        .map(|(_, v)| v.clone())
+        .collect();
+    let done: Result<String, String> = match get("do") {
+        w @ ("low" | "high") => {
+            let which = if w == "low" {
+                calibrate::Which::Low
+            } else {
+                calibrate::Which::High
+            };
+            // An empty field must not count as 0 °C.
+            reference
+                .trim()
+                .replace(',', ".")
+                .parse::<f32>()
+                .map_err(|_| "enter the temperature of the bath".to_owned())
+                .and_then(|t| lock().take(which, &roms, t))
+                .map(|()| {
+                    let n = roms.len();
+                    let s = if n == 1 { "" } else { "s" };
+                    format!("The {w} point is taken for {n} probe{s}.")
+                })
+        }
+        "clear" => {
+            lock().clear();
+            Ok("Started over: no points.".into())
+        }
+        "save" => {
+            let results = lock().results();
+            match results {
+                Err(e) => Err(e),
+                Ok(r) if r.is_empty() => Err("no point is taken yet".into()),
+                Ok(r) => {
+                    let (d, user) = (Arc::clone(&doc), s.user.clone());
+                    let saved = blocking(move || {
+                        let (mut st, base) = d.editing()?;
+                        for (rom, c) in r {
+                            let p = st.installation.onewire.entry(rom).or_insert(
+                                costos_config::installation::Probe {
+                                    slot: None,
+                                    offset_k: 0.0,
+                                    gain: 1.0,
+                                },
+                            );
+                            (p.gain, p.offset_k) = (c.gain, c.offset_k);
+                        }
+                        d.save_draft_noted(&st, base, &user, "probes calibrated")
+                    })
+                    .await;
+                    match saved {
+                        Some(Ok(())) => {
+                            eprintln!("web: {} saved a draft (calibration)", s.user);
+                            lock().clear();
+                            return Redirect::to("/settings/review").into_response();
+                        }
+                        Some(Err(e)) => Err(e),
+                        None => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                    }
+                }
+            }
+        }
+        _ => Err("nothing to do".into()),
+    };
+    let (keep, msg) = match done {
+        Ok(m) => (String::new(), (true, m)),
+        Err(m) => (reference, (false, m)),
+    };
+    calibrate_view(doc, &latest, &cal, &s, &keep, Some(&roms), Some(msg)).await
 }
 
 /// The system page for a session. `posted`: the form as sent, when
@@ -2812,6 +2998,7 @@ mod tests {
             tokens: Arc::new(tokens::Tokens::in_memory()),
             vm: Arc::new(vmhistory::Cache::default()),
             diag: Arc::new(RwLock::new(None)),
+            cal: SharedCal::default(),
         }
     }
 
@@ -3820,6 +4007,82 @@ mod tests {
         let r = send(app.clone(), "GET", "/settings/review", Some(&cookie), None).await;
         assert!(r.3.contains("28-0000071a00ff.slot") && r.3.contains(">restart<"));
         assert!(r.3.contains("0.2"), "the offset as written");
+    }
+
+    /// SW11 over HTTP: both points and the result as a draft; a refused
+    /// point says why and keeps what was typed; an empty temperature isn't
+    /// 0 °C; without a login nothing.
+    #[tokio::test]
+    async fn calibrate_two_probes() {
+        let (tx, rx) = watch::channel::<Latest>(None);
+        let st = state(rx, 2);
+        let app = router(st.clone());
+        let url = "/settings/sensors/calibrate";
+        let r = send(app.clone(), "GET", url, None, None).await;
+        assert!(r.1.starts_with("/login"), "{}", r.1);
+        let (cookie, csrf) = logged_in(&st, &app).await;
+        let (a, b) = ("28-0000071a00aa", "28-0000071a00bb");
+        let bath = |ta: f32, tb: f32, n: usize| {
+            let mut snap = Snapshot::example();
+            snap.mode = snapshot::Mode::Hat {
+                drive: true,
+                sim: true,
+            };
+            snap.probes = [(a, ta), (b, tb)]
+                .map(|(rom, c)| snapshot::Probe {
+                    rom: rom.into(),
+                    slot: None,
+                    celsius: Some(c),
+                    fault: None,
+                    verdict: None,
+                    family: None,
+                    notes: vec![],
+                    present: true,
+                })
+                .into();
+            for _ in 0..n {
+                st.cal.lock().unwrap().observe(&snap.probes);
+            }
+            tx.send_replace(Some(Arc::new(snap)));
+        };
+        let post = |body: String| {
+            let (app, cookie, csrf) = (app.clone(), cookie.clone(), csrf.clone());
+            async move {
+                let body = format!("csrf={csrf}&{body}");
+                send(app, "POST", url, Some(&cookie), Some(&body)).await
+            }
+        };
+        bath(0.5, -0.25, 10);
+        let r = send(app.clone(), "GET", url, Some(&cookie), None).await;
+        assert!(r.3.contains("10 s") && r.3.contains("CoSTOS drives the pump"));
+        let r = post(format!("rom={a}&rom={b}&reference=0,0&do=low")).await;
+        assert!(
+            r.3.contains("so far") && r.3.contains(r#"value="0,0""#),
+            "{}",
+            r.3
+        );
+        bath(0.5, -0.25, 60);
+        let r = post(format!("rom={a}&rom={b}&reference=&do=low")).await;
+        assert!(r.3.contains("enter the temperature"));
+        let r = post("do=save".into()).await;
+        assert!(r.3.contains("no point is taken"));
+        let r = post(format!("rom={a}&rom={b}&reference=0,0&do=low")).await;
+        assert!(r.3.contains("low point is taken for 2 probes"), "{}", r.3);
+        assert!(r.3.contains("low: 0.50 in 0.0 °C") && r.3.contains("× 1, -0.50 K"));
+        bath(98.5, 97.25, 60);
+        let r = post(format!("rom={a}&rom={b}&reference=98.0&do=high")).await;
+        assert!(r.3.contains("× 1, -0.50 K"), "{}", r.3);
+        let r = post("do=save".into()).await;
+        assert_eq!(r.1, "/settings/review");
+        let d = st.doc.draft().unwrap();
+        let p = &d.settings.installation.onewire;
+        assert_eq!((p[a].gain, p[a].offset_k), (1.0, -0.5));
+        // (98 − 0) / (97.25 + 0.25) = 1.0051
+        assert_eq!((p[b].gain, p[b].offset_k), (1.0051, 0.25));
+        assert!(!st.cal.lock().unwrap().any(), "the points are used up");
+        // The sensors page shows and keeps the gain.
+        let r = send(app.clone(), "GET", "/settings/sensors", Some(&cookie), None).await;
+        assert!(r.3.contains(r#"value="1.0051""#), "{}", r.3);
     }
 
     /// W3 over HTTP: acknowledging leaves the request for costosd (only

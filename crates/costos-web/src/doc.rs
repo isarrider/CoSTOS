@@ -503,6 +503,7 @@ pub fn probe_rows(i: &Installation, live: &[crate::snapshot::Probe]) -> Vec<Prob
             rom: rom.clone(),
             slot: p.slot,
             offset: offset_text(p.offset_k),
+            gain: gain_text(p.gain),
             live: live.iter().find(|l| &l.rom == rom).cloned(),
             known: true,
         })
@@ -513,6 +514,7 @@ pub fn probe_rows(i: &Installation, live: &[crate::snapshot::Probe]) -> Vec<Prob
                 rom: l.rom.clone(),
                 slot: None,
                 offset: "0".into(),
+                gain: "1".into(),
                 live: Some(l.clone()),
                 known: false,
             });
@@ -528,6 +530,12 @@ fn offset_text(k: f32) -> String {
     let t = format!("{k:.2}");
     let t = t.trim_end_matches('0').trim_end_matches('.');
     if t == "-0" { "0".into() } else { t.to_owned() }
+}
+
+/// A gain as the form shows it: `1`, `1.0123` (at most 4 decimals).
+pub(crate) fn gain_text(g: f32) -> String {
+    let t = format!("{g:.4}");
+    t.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
 /// A decimal from a form field (`0.3`, `-8`, also `0,3`), or a message.
@@ -573,13 +581,26 @@ pub fn probes_from(
             get(&format!("offset_{rom}")).unwrap_or(""),
             &format!("{rom} offset"),
         )?;
+        // Empty or not in the form (a page from before an update): no
+        // gain, that is 1.
+        let gain = match get(&format!("gain_{rom}")).map(str::trim) {
+            None | Some("") => 1.0,
+            Some(v) => decimal(v, &format!("{rom} gain"))?,
+        };
         // A probe only found on a bus joins the document once it has a
-        // slot or an offset; otherwise it stays just "found".
-        if !i.onewire.contains_key(&rom) && slot.is_none() && offset_k == 0.0 {
+        // slot or a correction; otherwise it stays just "found".
+        let corrected = offset_k != 0.0 || (gain - 1.0).abs() > f32::EPSILON;
+        if !i.onewire.contains_key(&rom) && slot.is_none() && !corrected {
             continue;
         }
-        i.onewire
-            .insert(rom, installation::Probe { slot, offset_k });
+        i.onewire.insert(
+            rom,
+            installation::Probe {
+                slot,
+                offset_k,
+                gain,
+            },
+        );
     }
     let new_rom = get("new_rom").unwrap_or("").trim().to_ascii_lowercase();
     if !new_rom.is_empty() {
@@ -595,6 +616,7 @@ pub fn probes_from(
         i.onewire.entry(new_rom).or_insert(installation::Probe {
             slot,
             offset_k: 0.0,
+            gain: 1.0,
         });
     }
     let s1 = decimal(get("s1_offset").unwrap_or("0"), "S1 offset")?;
@@ -734,6 +756,7 @@ mod tests {
             installation::Probe {
                 slot: Some(3),
                 offset_k: 0.4,
+                gain: 1.0,
             },
         );
         // The old one is gone from the bus, the new one is found.
@@ -757,7 +780,8 @@ mod tests {
             j.onewire[new],
             installation::Probe {
                 slot: Some(3),
-                offset_k: 0.0
+                offset_k: 0.0,
+                gain: 1.0,
             }
         );
         assert!((s1 - 8.0).abs() < 1e-6);

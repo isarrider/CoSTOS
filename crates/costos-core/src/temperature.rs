@@ -104,6 +104,15 @@ impl Celsius {
     pub fn plus(self, difference: Kelvin) -> Option<Self> {
         Self::new(self.0 + difference.0)
     }
+
+    /// The reading times a calibration gain (a two-point calibration's
+    /// slope, close to 1), or `None` if that isn't a representable
+    /// temperature. About 0 °C: the gain of a sensor whose scale is
+    /// slightly long or short.
+    #[must_use]
+    pub fn scaled(self, gain: f32) -> Option<Self> {
+        Self::new(self.0 * gain)
+    }
 }
 
 /// A signed temperature difference in K.

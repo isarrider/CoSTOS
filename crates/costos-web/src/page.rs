@@ -995,6 +995,8 @@ pub struct ProbeRow {
     pub slot: Option<u8>,
     /// The offset as written in the form, K.
     pub offset: String,
+    /// The gain as written in the form.
+    pub gain: String,
     /// What the buses show, if the probe is seen (HAT only).
     pub live: Option<crate::snapshot::Probe>,
     /// In the settings already (else only found on a bus).
@@ -1088,14 +1090,13 @@ pub fn sensors(
                     } @else {
                         div class="twrap" {
                             table class="probes" {
-                                thead { tr { th { "Slot" } th { "ROM ID" } th { "Now" } th { "Check" } th { "Offset, K" } th { "Forget" } } }
+                                thead { tr { th { "Slot and probe" } th { "Now" } th { "Gain" } th { "Offset, K" } th { "Forget" } } }
                                 tbody {
                                     @for r in rows {
                                         tr class=[(!r.known).then_some("new")] {
-                                            td { (select(r)) }
-                                            td { code { (r.rom) } }
-                                            td { (probe_value(r.live.as_ref())) }
-                                            td { (verdict_chip(r.live.as_ref())) }
+                                            td { (select(r)) br; code { (r.rom) } }
+                                            td { (probe_value(r.live.as_ref())) br; (verdict_chip(r.live.as_ref())) }
+                                            td { input name=(format!("gain_{}", r.rom)) value=(r.gain) inputmode="decimal" size="6" aria-label=(format!("gain of {}", r.rom)); }
                                             td { input name=(format!("offset_{}", r.rom)) value=(r.offset) inputmode="decimal" size="5" aria-label=(format!("offset of {}", r.rom)); }
                                             td {
                                                 @if r.known && !r.live.as_ref().is_some_and(|l| l.present) {
@@ -1108,10 +1109,13 @@ pub fn sensors(
                             }
                         }
                     }
+                    @if hat && !rows.is_empty() {
+                        p { a href="/settings/sensors/calibrate" { "Calibrate the probes" } " in ice water and hot water: CoSTOS works out gain and offset." }
+                    }
                     p class="hint" {
-                        "The offset is added to the probe's readings (positive = it reads low), at most ±20 K. "
-                        "It stays with the probe, not the slot: a new probe in an old slot starts at 0. "
-                        "Offsets apply from the next second; a changed slot is read when CoSTOS starts, so applying it restarts CoSTOS by itself. "
+                        "A reading is multiplied by the gain (1 = none, 0.9 to 1.1), then the offset is added (positive = the probe reads low, at most ±20 K). "
+                        "Both stay with the probe, not the slot: a new probe in an old slot starts at 1 and 0. "
+                        "They apply from the next second; a changed slot is read when CoSTOS starts, so applying it restarts CoSTOS by itself. "
                         "Without a probe in S2 (store bottom) the pump stays off."
                     }
                     details class="guide" {
@@ -1147,9 +1151,133 @@ pub fn sensors(
                     span class="chip warn" { "suspect" } " it passes, but in a way a known clone imitates, or couldn't be checked; "
                     span class="chip bad" { "clone" } " a test fails (hover for the family and why). "
                     "Harmless reads can't prove a probe genuine; buying from an authorised distributor does. "
-                    "A clone can still serve with an offset from an ice-water check."
+                    "A clone can still serve once it is calibrated."
                 }
             }
+        },
+    )
+}
+
+/// One probe on the calibration page.
+#[derive(Clone, Debug)]
+pub struct CalRow {
+    /// ROM ID.
+    pub rom: String,
+    /// Its slot in the settings.
+    pub slot: Option<u8>,
+    /// Its last minute, raw.
+    pub now: Option<crate::calibrate::Average>,
+    /// The points taken.
+    pub points: crate::calibrate::Points,
+    /// Ticked as being in the bath (all at first, then as sent).
+    pub ticked: bool,
+}
+
+/// Keeps the values on the calibration page current: every 2 s the page
+/// is fetched again and only the cells marked `data-live` are replaced, so
+/// ticks and typed numbers stay. Without JavaScript: reload the page.
+const CAL_JS: &str = "(function(){function t(){fetch(location.pathname,{credentials:'same-origin'}).then(function(r){return r.ok?r.text():null;}).then(function(h){if(!h)return;var d=new DOMParser().parseFromString(h,'text/html');document.querySelectorAll('[data-live]').forEach(function(e){var n=d.querySelector('[data-live=\"'+e.getAttribute('data-live')+'\"]');if(n)e.innerHTML=n.innerHTML;});}).catch(function(){});}setInterval(t,2000);})();";
+
+/// The guided calibration of the 1-Wire probes ([`crate::calibrate`]):
+/// all probes in one bath, the reference temperature typed in, a point
+/// taken; then the other bath; then the result as a draft. `reference` is
+/// what was typed when a point was refused. `drives`: CoSTOS drives the
+/// pump, so a probe out of its sleeve would mislead the control.
+#[must_use]
+pub fn calibrate(
+    who: Who<'_>,
+    rows: &[CalRow],
+    reference: &str,
+    drives: bool,
+    msg: Option<(bool, &str)>,
+) -> Html {
+    let point = |p: crate::calibrate::Point| format!("{:.2} in {:.1} °C", p.read, p.reference);
+    let any = rows
+        .iter()
+        .any(|r| r.points.low.is_some() || r.points.high.is_some());
+    frame(
+        "settings · calibrate",
+        Page::Settings,
+        Some(who),
+        &html! {
+            p class="crumbs" { a href="/settings" { "Settings" } " › " a href="/settings/sensors" { "Sensors" } " › Calibrate" }
+            (message(msg))
+            @if drives {
+                p class="msg err" role="alert" {
+                    "CoSTOS drives the pump. With a probe out of its sleeve the control sees wrong temperatures: set "
+                    a href="/settings/manual" { "Manual mode" }
+                    " to “off” first, on a day without sun."
+                }
+            }
+            section class="card form" {
+                h2 { "How it works" }
+                ol {
+                    li { strong { "Ice water: " } "crushed ice and a little water in a thermos flask, stirred: 0.0 °C. All probes in together, for 5 minutes." }
+                    li { "Tick them below, enter the temperature, " strong { "take the low point" } "." }
+                    li { strong { "Hot water: " } "the hotter the better, but all in one pot, stirred, with a good reference thermometer beside them. Boiling water works without one: 100.0 °C at sea level, 98.3 °C at 500 m, 96.7 °C at 1 000 m (± 0.3 K with the weather). PVC cables are good to about 100 °C, silicone to more: only the metal tip goes in." }
+                    li { "Enter that temperature, " strong { "take the high point" } ", then save the result." }
+                }
+                p class="hint" { "Only one bath? Then CoSTOS corrects the offset alone. S4 and S5 matter most: the heat quantity depends on their difference." }
+            }
+            form method="post" action="/settings/sensors/calibrate" {
+                (csrf_field(who))
+                section class="card form wide" {
+                    h2 { "The probes, uncorrected" }
+                    @if rows.is_empty() {
+                        p { "No probe is seen on a bus." }
+                    } @else {
+                        div class="twrap" {
+                            table class="probes" {
+                                thead { tr { th { "In it" } th { "Probe" } th { "Last minute" } th { "Points and result" } } }
+                                tbody {
+                                    @for r in rows {
+                                        tr {
+                                            td { input type="checkbox" name="rom" value=(r.rom) checked[r.ticked] aria-label=(format!("{} is in the bath", r.rom)); }
+                                            td { @if let Some(s) = r.slot { strong { "S" (s) } br; } code { (r.rom) } }
+                                            td data-live=(r.rom) {
+                                                @if let Some(a) = r.now {
+                                                    (format!("{:.2} °C", a.mean)) br;
+                                                    @if a.steady() { span class="chip ok" { "steady" } }
+                                                    @else if a.count < crate::calibrate::MIN_READINGS { span class="chip off" { (a.count) " s" } }
+                                                    @else { span class="chip warn" { "± " (format!("{:.2}", a.spread / 2.0)) " K" } }
+                                                } @else { "–" }
+                                            }
+                                            td {
+                                                @if r.points.low.is_none() && r.points.high.is_none() { "–" }
+                                                @if let Some(p) = r.points.low { "low: " (point(p)) br; }
+                                                @if let Some(p) = r.points.high { "high: " (point(p)) br; }
+                                                @match r.points.correction() {
+                                                    None => {}
+                                                    Some(Ok(c)) => { strong { "× " (crate::doc::gain_text(c.gain)) ", " (format!("{:+.2} K", c.offset_k)) } }
+                                                    Some(Err(e)) => { span class="chip bad" { (e) } }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        label { "Temperature of the bath, °C"
+                            input name="reference" value=(reference) inputmode="decimal" size="6" autocomplete="off" placeholder="0.0"; }
+                        p {
+                            button type="submit" name="do" value="low" { "Take the low point" } " "
+                            button type="submit" name="do" value="high" { "Take the high point" }
+                        }
+                    }
+                    p class="hint" { "A point is the mean of the last minute, taken only when every ticked probe is steady. The points are kept until CoSTOS restarts." }
+                }
+                @if any {
+                    section class="card form" {
+                        h2 { "Use the result" }
+                        p { "Gain and offset of every probe with a point go into the draft; what they had before is replaced." }
+                        p {
+                            button type="submit" name="do" value="save" { "Save as draft and review" } " "
+                            button type="submit" name="do" value="clear" { "Start over" }
+                        }
+                    }
+                }
+            }
+            script { (maud::Html::from_already_escaped_const(CAL_JS)) }
         },
     )
 }

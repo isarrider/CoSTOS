@@ -132,6 +132,7 @@ impl Scenario {
     #[must_use]
     pub fn cycle_config(&self) -> CycleConfig {
         CycleConfig {
+            gains: costos_cycle::Gains::NONE,
             solar: self.control,
             safety: self.safety,
             monitor: self.monitor,
