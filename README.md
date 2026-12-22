@@ -146,12 +146,14 @@ So far:
 | `tools/fab` | HAT check and JLCPCB order files with KiCad 7: DRC, ground rules, BOM against the board, Gerbers/drill/BOM/placement; CI job "HAT check" on every upload ([HAT-development 4.2](docs/HAT-development.md)) | 🟢 |
 | `tools/flow` | Recheck of the flow table from the store's energy balance, with the hot-water draws found in the store's own temperatures ([ARCHITECTURE 8.4](docs/ARCHITECTURE.md)) | 🟢 |
 | `tools/grafana` | A Grafana dashboard for the `costos_*` series in VictoriaMetrics (temperatures, pump against the BX, ΔT with its setpoints, control and safety timeline, heat and store content, daily totals, shadow mode, watchdog and 1-Wire health); `make_dashboard.py` builds it, `check_dashboard.py` runs every query against a VictoriaMetrics ([ARCHITECTURE 6.5](docs/ARCHITECTURE.md#65-victoriametrics-push-and-buffering)) | 🟢 |
+| `tools/deps` | The monthly dependency report: Rust, direct and indirect crates, GitHub Actions and the Docker base image against their newest versions, as an issue on the 1st of each month (workflow *Dependency report*, [ARCHITECTURE 8.9](docs/ARCHITECTURE.md#89-dependency-check-cargo-deny)); no pull requests | 🟢 |
 
 ```sh
 cargo test --workspace                                   # unit, property, replay and simulation tests
 cargo clippy --workspace --all-targets -- -D warnings    # lints as in CI
 cargo mutants -p costos-safety                           # mutation testing (ARCHITECTURE 8.8)
 cargo deny check                                         # advisories, licences, sources (8.9)
+python3 tools/deps/report.py                            # what is out of date (8.9, monthly in CI)
 cargo run --release -p costosd -- --state-dir /tmp/costos --sim --days 3 --status-every 3600
                                                          # three simulated days through the daemon
 cargo run --release -p costosd -- --state-dir /tmp/costos --shadow http://localhost:11110/

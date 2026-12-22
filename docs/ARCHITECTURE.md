@@ -2699,7 +2699,8 @@ bring-up 3), which a kernel `gpio-sim` in CI could also do one day.
 **Why.** CoSTOS ships about 180 crates it didn't write. A security
 advisory for one of them, a yanked version or a licence that doesn't fit
 MIT should stop a push, and a new advisory should be noticed without
-anyone looking.
+anyone looking. What is only out of date is reported once a month
+(below).
 
 **How** (21 Dec 2026, cargo-deny 0.22). `deny.toml` at the top of the
 repository, checked by the workflow *Dependencies*
@@ -2724,6 +2725,31 @@ Monday morning; a failed scheduled run is mailed by GitHub. Locally:
 | RUSTSEC-2026-0385, ctutils < 0.4.4 (under argon2): non-constant-time comparisons | slightly: a timing side channel on password checks, on the local network | updated to 0.4.4, which needs Rust 1.87: `rust-version` raised from 1.85 (CI and the image build with stable anyway) | 🟢 |
 | Yanked: serde / serde_core / serde_derive 1.0.229, pin-project-lite 0.2.18 | no known effect | updated to 1.0.230 and 0.2.19 | 🟢 |
 | Wildcard path dependencies between the workspace's crates | no: they are never published | `publish = false` for the workspace, which says so | 🟢 |
+
+**The monthly report** (22 Dec 2026). cargo deny says what is *wrong*;
+it doesn't say what is merely *old*. The workflow *Dependency report*
+(`.github/workflows/deps-report.yml`) runs `tools/deps/report.py` on the
+1st of every month and on request: the report goes into the job summary
+and into an issue "Dependency report YYYY-MM" (label
+`dependency-report`, last month's closed so one is open). It opens **no
+pull requests**: an update is a commit of its own with the full checks,
+and a major version needs its changelog read, which a bot can't do.
+
+| Part | Compared | 🟢 | 🟡 | 🔴 |
+|---|---|---|---|---|
+| Rust | `rust-toolchain.toml` with the newest stable release | the newest | one or two minors behind (or a patch) | three or more minors behind |
+| Direct dependencies | each crate's requirement, `Cargo.lock`, `cargo update --dry-run --verbose`, crates.io | locked = newest | `cargo update -p` takes a newer one | the newest is outside the requirement: a `Cargo.toml` change |
+| Indirect dependencies | `cargo update --dry-run --verbose` | — | counted, listed folded (would update / held back by a requirement or the minimum Rust) | — |
+| GitHub Actions | `uses:` tags with each action's latest release | same major | — | newer major |
+| Docker base image | the build stage's Debian with Debian's current stable | stable | an older release | — |
+
+A source that can't be reached gives "couldn't check" (❔) instead of
+failing the report. The first run here (22 Dec 2026, from the
+workspace, so without the GitHub and Debian answers): 12 direct
+dependencies 🟢; 5 🟡 (jiff 1.1.1, libc, proptest 1.12, tokio 1.55,
+ureq 3.6); 3 🔴 (maud 0.28, sha2 0.11, zstd 0.14); 35 indirect updates,
+2 held back. To repeat: `python3 tools/deps/report.py` from the
+repository root.
 
 ### 8.10 Crash consistency (`tools/crash/`)
 
