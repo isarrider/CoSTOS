@@ -1,6 +1,6 @@
 # CoSTOS HAT: development
 
-Status: **rev B ready to order** (Gemini's KiCad project, 11 Dec 2026, checked in 4.2). This page is for
+Status: **rev B: do not order yet**, two faults found in the last check before the order (22 Dec 2026, 4.2). This page is for
 everyone who wants to know *why* the HAT is built the way it is, check
 the design, test a prototype or change it. What the HAT **is** (the
 design as it will be built, terminals, wiring, costs) is in the release
@@ -703,8 +703,45 @@ interactive BOM (below; bring-up, "Finding a part"), not by the nearest
 text. To fix at the next change
 of either board: references next to their own parts.
 
-**Order:** 2 × the onewire edition from `CoSTOS_HAT_RevB` on branch
-`CoSTOS_Hats_2026_12_21` (D31): the order files from `python3
+**The 21 Dec board is not ordered: the last check before the order (22 Dec
+2026) found two faults that every check before had missed**, on both
+boards. DRC, netlist and BOM checks compare Gemini's drawing with itself;
+both faults are about the world outside it.
+
+| Point | Found | Consequence | Rating |
+|---|---|---|---|
+| **TL431 pins** (D9, D31, D32; on the all-Pt1000 board D9) | The board has 1 = GND, 2 = REF, 3 = supply. The JLCPCB Basic part of this type, CJ431 (C3113), is 1 = REF, 2 = cathode, 3 = **anode** in SOT-23 (its datasheet drawing); TI's is 1 = cathode, 2 = REF, 3 = anode; two makers use 1 = REF, 2 = anode, 3 = cathode. No maker found fits the board. Gemini's simulation deck says "1=REF 2=ANODE 3=CATHODE" for this part, which is the TO-92 order, and the board doesn't follow that either | With the anode on the supply and another pin on ground, the clamps for +3.3 V (the Pi's own rail) and for both 5 V bus supplies don't clamp; at worst they conduct permanently and load or short the rail | 🔴 blocks the order |
+| **J1, the Pi socket, on the top side** | The pads are right for a HAT with the parts up and the socket underneath (pin 1 inner row, left), but the footprint is on the top and the placement file said "Top" | JLCPCB would have soldered the socket on the wrong side: the boards would not go onto a Pi | 🔴 blocks the order; fixed in `fab.py` |
+| TL431 = C181103 | Was JLCPCB Basic, listed as Extended by now: about $3 loading fee. Its pin order couldn't be read (the datasheet has it only as a picture) | Use C3113: Basic, ±0.5 %, 242 000 in stock | 🟡 |
+| J6's rotation in the placement file | The footprint is drawn upright (pads one below the other) but counts as 0°; the usual library part has its pads side by side | Will probably show turned by 90° in JLCPCB's preview: wire openings to the left edge, pin 1 (PT1+) at the top | 🟡 look at it |
+
+**Why J1 is soldered by hand:** JLCPCB's Economic assembly fits one side
+only, through-hole parts included. Both sides mean Standard assembly:
+$51 setup and $16 stencil instead of $8 and $1.50, and a fee for every
+part number (about $1.50 × 37). For 2 × 40 pins that isn't worth it. So
+`fab.py` always leaves J1 off; it is soldered from the top, with the
+socket put in from below (bring-up 3.0).
+
+Checked again and right (22 Dec 2026, both boards): every net of the
+netlist against the board's pads (434 nodes, none different); the pin
+order of the comparators, all MOSFETs, transistors, diodes and LEDs against
+a public library of JLCPCB's Basic parts that was compared with JLCPCB's
+own data (github.com/nickmarrone/jlcpcb-basic); the header's position and
+the four holes against the Pi's; pad sizes; Gerber set complete, 2 layers,
+65 × 56 mm. C17656 (390 kΩ) is "Preferred": no fee.
+
+Stock at LCSC on 22 Dec 2026: C110774 196 000, C2977589 25 700, C474893
+(J2) 4 100, C3113 242 000. C5184954 (J6) and the resistors, capacitors
+and transistors weren't checked one by one: JLCPCB's BOM page shows it at
+the order.
+
+Both faults are now in the HAT check (below), which is **red** for this
+upload. Asked of Gemini, for both boards: the TL431 pins with C3113, J1
+marked for the bottom, the decoupling capacitors next to U1/U3/U4 (13 Dec)
+and the reference texts next to their parts (21 Dec).
+
+**Superseded, don't order from it:** 2 × the onewire edition from
+`CoSTOS_HAT_RevB` on branch `CoSTOS_Hats_2026_12_21` (D31): the order files from `python3
 tools/fab/fab.py` on the branch (not Gemini's CSVs, which still contain
 REL1); lead-free HASL or ENIG and lead-free assembly (D32); **"Order
 Number: Specify Position"** (the marker on the back), and check the
@@ -727,6 +764,8 @@ for JLCPCB come out of the same run:
 |---|---|---|---|
 | Zone refill + DRC | KiCad's own DRC on a refilled copy (as KiCad does before DRC); KiCad 7 also checks solder-mask bridges and thermal spokes, which KiCad 6 (Gemini's) does not | any violation (except "footprint library not installed", which only means the CI has no libraries) or an unconnected pad | 🟢 |
 | Ground rules | U1 pin 4 and the sources of every Q1 sensor switch, Q2, Q3 and Q24 on AGND | one of them elsewhere | 🟢 |
+| Pinouts (22 Dec 2026) | The TL431 types: C3113 only, with pin 3 (anode) on ground and pins 1 and 2 not | another part or another order | 🟢 |
+| J1 (22 Dec 2026) | Never in the order files: it sits on the bottom and is soldered by hand | — | 🟢 |
 | BOM ↔ board | Every fitted part in the JLCPCB BOM with an LCSC number; nothing in the BOM that the board lacks. Never fitted: fiducials, holes, test points, JP1, NT1, the D29 TVS footprints | a part would be left off | 🟢 |
 | Order files | Gerbers + drill as one zip, the BOM, the placement file (Designator, Mid X, Mid Y, Layer, Rotation) for the BOM's parts | export fails | 🟢 |
 | Notes | Empty silkscreen (no part labels or polarity marks) | — (note only) | 🟡 |

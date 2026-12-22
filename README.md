@@ -11,8 +11,8 @@ configured completely through a web interface.
 > **Status (December 2026): the software is built and tested, the
 > hardware is not.** Control, safety, simulation, the daemon, the web
 > interface and shadow mode (CoSTOS computing beside the existing RESOL
-> controller, switching nothing) are done. The HAT (rev B) is ready to
-> order and not yet bench-tested. **Don't let CoSTOS drive a real pump
+> controller, switching nothing) are done. The HAT (rev B) needs one
+> more correction before it is ordered and is not yet bench-tested. **Don't let CoSTOS drive a real pump
 > yet.** When it may, this README will say so.
 >
 > **New features are paused since 22 December 2026; the next step is
@@ -90,7 +90,7 @@ Built (✅) and planned (🔲):
   Raspberry Pi 3 B / B+ with its micro-USB supply (should work, untested;
   [details](docs/HAT-1wire.md#raspberry-pi-3))
 - The [CoSTOS HAT](docs/HAT.md), 1-Wire edition rev B (one Pt1000 for
-  the collector, DS18B20s for the rest; ready to order). The PT edition
+  the collector, DS18B20s for the rest; not ordered yet). The PT edition
   (8 Pt1000) is documented but not pursued, and the software reads only
   the 1-Wire edition. Shadow mode needs no HAT at all.
 - **A high-efficiency pump with a PWM input in the solar profile** (Wilo

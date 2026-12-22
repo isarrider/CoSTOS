@@ -1,12 +1,13 @@
 # CoSTOS HAT: 1-Wire edition
 
-Status: **rev B, ready to order** (Gemini's KiCad project, upload of
-21 Dec 2026, `CoSTOS_HAT_RevB` on branch `CoSTOS_Hats_2026_12_21`, the
-13 Dec board with silkscreen additions only; checked in
+Status: **rev B, do not order the 21 Dec upload** (Gemini's KiCad
+project, `CoSTOS_HAT_RevB` on branch `CoSTOS_Hats_2026_12_21`): the last
+check found the three TL431s wired in the wrong pin order and the Pi
+socket on the wrong side; a corrected upload is needed (22 Dec 2026,
 [HAT-development 4.2](HAT-development.md#42-review-of-geminis-discrete-front-end-branch-costos_hats-d28-d29)).
 Not built or tested yet: the [bring-up guide](bring-up.md) tests every
 block before the pump is connected. This page describes the 1-Wire
-edition **as it will be built**: one Pt1000 input (the collector) and two
+edition **as it will be built** once that is corrected: one Pt1000 input (the collector) and two
 1-Wire buses for DS18B20 sensors, one pump output, a relay output (not
 fitted on the reference order) and a hardware watchdog. The software for
 it is `costos-hal` and the bring-up tool. Which HAT to choose:
@@ -655,6 +656,8 @@ The PT edition gets the same layout with its own terminal table (S1–S8 as
 - **Parts rule (D20):** every part a JLCPCB basic part except one reel:
   the six 0.1 % reference resistors of the S1 front end (one €2.80
   loading fee per order).
+- **J1, the Pi socket, is soldered by hand**, on the bottom: JLCPCB's
+  Economic assembly fits one side only (HAT-development 4.2, 22 Dec).
 - **Before ordering:** the HAT check green, JLCPCB's placement preview
   looked at once (rotations), lead-free options chosen.
 
@@ -688,7 +691,7 @@ a real quote exists):
 
 - **Fixed part per order ≈ €45.60:** setup and stencil, one loading fee
   of about €2.80 (the 0.1 % reference reel, the only non-basic part), the
-  through-hole soldering setup (J1, J2, J6) and shipping.
+  through-hole soldering setup (J2, J6) and shipping.
 - **Variable part per board:**
 
   | | Rev B, REL1 not fitted |
@@ -808,7 +811,7 @@ reasoning behind each block is in section 4.
 
 | Part | Value | What it is for |
 |---|---|---|
-| J1 | 2 × 20 female header, 8.5 mm (C2977589) | The connection to the Pi: 5 V (pins 2/4), 3.3 V (1/17), GND, AGND (9/14) and the 14 GPIOs of section 5 |
+| J1 | 2 × 20 female header, 8.5 mm (e.g. C2977589), **on the bottom, soldered by hand** | The connection to the Pi: 5 V (pins 2/4), 3.3 V (1/17), GND, AGND (9/14) and the 14 GPIOs of section 5 |
 | H1–H4 | M2.5 × 11 mm nylon standoffs | Hold the HAT 11 mm above the Pi at the four HAT holes; nylon, so they don't connect anything |
 | C2A, C2B | 22 µF each | Bulk capacitance on +5V_HAT: cover the charge pump's current pulses so the Pi's 5 V isn't disturbed |
 | C601 | 100 nF | High-frequency decoupling of +5V_HAT near the header |

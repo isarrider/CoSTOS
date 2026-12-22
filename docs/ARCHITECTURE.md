@@ -4,7 +4,7 @@ Status (22 Dec 2026): **the software is built, the hardware is not yet.**
 The control and safety crates, the simulation, the daemon with its
 VictoriaMetrics push, the web interface with every settings page, shadow
 mode against the BX and the HAT backend exist and are tested (section 10).
-Waiting: the RevB board (ready to order), its bench test, the DS18B20s,
+Waiting: the RevB board (a corrected upload is needed before the order, 10.2 H3), its bench test, the DS18B20s,
 and weeks of shadow mode on the real system before the switch-over (9).
 MQTT with Home Assistant discovery is built (6.8, off until switched on).
 Manual mode is built (7.1, 21 Dec).
@@ -3131,8 +3131,8 @@ raised a false alarm gets 🔴, every day since the fixes none.
 **If the BX Plus fails before CoSTOS is ready:** with the Wilo PWM2 profile
 a missing PWM signal means *stop*, so the pump stands still and the
 heat-pipe collector goes into stagnation. That costs solar yield but
-doesn't damage anything short term. The way back is the RevB HAT (ready
-to order, 10.2 H3) with the DS18B20s (H5): the software for it is done; the bench
+doesn't damage anything short term. The way back is the RevB HAT (not
+ordered yet, 10.2 H3) with the DS18B20s (H5): the software for it is done; the bench
 test (bring-up.md) comes before it drives the pump. The quicker route
 once planned, a Pi with MAX31865 breakout boards and an optocoupler
 module, is **no longer supported by the software**: `costos-hal` reads
@@ -3268,8 +3268,8 @@ of this list only the hardware items (H) go on.
 |---|---|---|---|---|---|
 | H1 | ~~Pt1000 front end from basic parts~~ | **Superseded (D28–D31)**: the reference installation keeps only S1 as a Pt1000 (D31), and the RevB board measures it with Gemini's ramp-and-comparator front end (one series transistor per path, D28; TVS footprints unpopulated, D29; three 0.1 % references 1.0 / 1.5 / 2.0 kΩ, D30, D27), decoded by `costos-pt1000` (SW13) and read by `costos-hal` (M4). The 8-channel divider design (74HC4051 + ADS1115) is not built; the all-Pt1000 PT edition is not pursued for now, so the LTC2983 mentions (4.2, 6.1, 10.1, 11) stay as that edition's history | — | — | 🟢 |
 | H2 | ~~The 1-Wire edition's single Pt1000 input~~ | **Done by RevB**: the ramp front end replaces the MAX31865 (HAT-1wire 4.3) | — | — | 🟢 |
-| H3 | Real prices of the RevB board | From the JLCPCB quote when the board is ordered (`CoSTOS_Hats_2026_12_21`, checked with `tools/fab/fab.py`), into HAT-development 4 | the order | small | 🟡 |
-| H4 | ~~Re-review of the HAT pull request #2~~ | **Obsolete**: PR #2 was closed without merging; the board came as upload branches instead, the newest (`CoSTOS_Hats_2026_12_21`) checked and ready to order (HAT-development 4.2). After the order: merge it into `hardware/hat/`, then delete the older upload branches | — | — | 🟢 |
+| H3 | Real prices of the RevB board | **First a corrected upload from Gemini**: the TL431 pins and the side of J1 (HAT-development 4.2, 22 Dec 2026). Then from the JLCPCB quote when the board is ordered (HAT check green), into HAT-development 4 | Gemini's upload, the order | small | 🔴 |
+| H4 | ~~Re-review of the HAT pull request #2~~ | **Obsolete**: PR #2 was closed without merging; the board came as upload branches instead, the newest (`CoSTOS_Hats_2026_12_21`) needs a correction (H3, HAT-development 4.2). After the order: merge it into `hardware/hat/`, then delete the older upload branches | — | — | 🟢 |
 | H5 | Sensors S2–S10 as DS18B20 for the switch to CoSTOS (HAT D31; installation.md) | **Onewire edition only** (all_pt1000 dropped for the reference installation, D31). S1 stays Pt1000 on the roof cable. Buy: genuine DS18B20 (Analog Devices) at least for S2–S5, **silicone-cable probes for S4/S5** (S4 reached 102 °C; PVC is good to about 100 °C), clamp-on or sleeve probes for the rest; ≈ €35–50. Fit them next to the BX's Pt1000s (store sleeves, pipes) during shadow mode, 3-wire, on two buses: 1W-A S2–S5 (control), 1W-B S6–S10 (measurement only), each through a junction box near the store (HAT-development 4.3); calibrate each once (ice water, near boiling); `costos-bringup onewire` lists the ROM IDs, which are assigned on Settings → Sensors (bring-up 3.5), and flags recognisable clones (`costos_hal::ds18b20`; most marketplace probes are clones). Spares: 2–3 genuine probes (one with silicone cable) and one Pt1000 for S1 | the HAT | small, ≈ €35–50 + an afternoon | 🟡 |
 | SW1 | ~~Speed control (PI)~~ | **Done**: `costos-core::speed`, PI (default) or BX-like steps, setpoint 10 K, minimum 30 %, start profiles; replay runs it and reports speeds | — | — | 🟢 |
 | SW2 | ~~Store maximum~~ | **Done**: `costos-core::store_max`, 60 °C / 2 K by default. The reference installation's BX value is still to be read off (section 11) | — | — | 🟢 |

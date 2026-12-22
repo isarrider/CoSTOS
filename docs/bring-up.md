@@ -105,6 +105,14 @@ Run them as root, or as a user in the `gpio` group with write access to
 
 ### 3.0 Power, rails and test pads (multimeter, first)
 
+**First, solder the Pi socket (J1).** It comes without: put the 2 × 20
+female header (2.54 mm, 8.5 mm body) in **from the bottom**, the side
+without parts, and solder the 40 pins on the top. Solder one pin at each
+end first and check that it sits flat and square: the boards must fit onto
+each other. Then, before the HAT goes onto the Pi, measure the resistance
+from header pin 1 (3.3 V) and from pin 2 (5 V) to pin 6 (GND), both ways
+round: not near 0 Ω. That finds a short before the Pi does.
+
 Before any test, with the HAT on the Pi, CoSTOS stopped, nothing on the
 terminals. Black probe on **TP5 (AGND)** or any GND; the values are rev
 B's (Gemini's simulation, also printed on the board's back):
