@@ -582,3 +582,207 @@ mod tests {
         fs::remove_dir_all(&class).unwrap();
     }
 }
+
+/// The GPIO lines against the **kernel's own simulated GPIO chip**
+/// (`gpio-sim`, Linux 5.17 and later): real character device, real
+/// interrupts and timestamps, only the wires are simulated. This is the
+/// part of the file no other test can reach (ARCHITECTURE 8.8).
+///
+/// Needs root and the kernel module, so the test is `#[ignore]`d; CI runs
+/// it in the job "GPIO on the kernel's simulator":
+///
+/// ```sh
+/// sudo modprobe gpio-sim
+/// sudo -E env "PATH=$PATH" cargo test -p costos-hal gpio_sim -- --ignored
+/// ```
+#[cfg(test)]
+mod gpio_sim_tests {
+    use super::*;
+
+    /// A simulated chip with the Pi's 28 header lines, `GPIO0` … `GPIO27`.
+    /// It lives in configfs and disappears on drop.
+    struct SimChip {
+        config: PathBuf,
+        lines: PathBuf,
+    }
+
+    impl SimChip {
+        fn new() -> Self {
+            let config = PathBuf::from(format!(
+                "/sys/kernel/config/gpio-sim/costos-{}",
+                std::process::id()
+            ));
+            let bank = config.join("bank0");
+            fs::create_dir_all(&bank).expect("gpio-sim loaded, configfs mounted, root?");
+            fs::write(bank.join("num_lines"), "28").unwrap();
+            for n in 0..28 {
+                let line = bank.join(format!("line{n}"));
+                fs::create_dir(&line).unwrap();
+                fs::write(line.join("name"), format!("GPIO{n}")).unwrap();
+            }
+            fs::write(config.join("live"), "1").unwrap();
+            let read = |p: PathBuf| fs::read_to_string(p).unwrap().trim().to_owned();
+            let lines = Path::new("/sys/devices/platform")
+                .join(read(config.join("dev_name")))
+                .join(read(bank.join("chip_name")));
+            // udev makes /dev/gpiochipN a moment later.
+            let dev = Path::new("/dev").join(read(bank.join("chip_name")));
+            let t0 = Instant::now();
+            while !dev.exists() && t0.elapsed() < Duration::from_secs(5) {
+                thread::sleep(Duration::from_millis(20));
+            }
+            Self { config, lines }
+        }
+
+        /// What an output line drives.
+        fn level(&self, gpio: u32) -> bool {
+            let f = self.lines.join(format!("sim_gpio{gpio}/value"));
+            fs::read_to_string(f).unwrap().trim() == "1"
+        }
+
+        /// The outside world pulls an input line up or down.
+        fn pull(&self, gpio: u32, up: bool) {
+            pull(&self.lines, gpio, up);
+        }
+    }
+
+    fn pull(lines: &Path, gpio: u32, up: bool) {
+        let v = if up { "pull-up" } else { "pull-down" };
+        fs::write(lines.join(format!("sim_gpio{gpio}/pull")), v).unwrap();
+    }
+
+    impl Drop for SimChip {
+        fn drop(&mut self) {
+            let _ = fs::write(self.config.join("live"), "0");
+            for n in 0..28 {
+                let _ = fs::remove_dir(self.config.join(format!("bank0/line{n}")));
+            }
+            let _ = fs::remove_dir(self.config.join("bank0"));
+            let _ = fs::remove_dir(&self.config);
+        }
+    }
+
+    /// One test for everything: the lines are found by name, so two chips
+    /// with the same names at a time would be ambiguous.
+    #[test]
+    #[ignore = "needs root and the gpio-sim kernel module (CI runs it)"]
+    fn gpio_sim_every_line_of_the_hat() {
+        let chip = SimChip::new();
+
+        // Outputs: low from the moment they are opened (every HAT output
+        // is off when low), then as set.
+        let mut out = GpioOut::open(pins::REL1).unwrap();
+        assert!(!chip.level(pins::REL1));
+        out.set(true).unwrap();
+        assert!(chip.level(pins::REL1));
+        out.set(false).unwrap();
+        assert!(!chip.level(pins::REL1));
+        // A line is held by one program only: a second open says which.
+        let e = GpioOut::open(pins::REL1).err().unwrap().to_string();
+        assert!(e.contains(&format!("GPIO {}", pins::REL1)), "{e}");
+        drop(out);
+
+        // A line the machine doesn't have.
+        let e = find(99).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::NotFound);
+
+        // Inputs follow the outside.
+        let mut input = GpioIn::open(pins::WD_RB).unwrap();
+        for up in [true, false, true] {
+            chip.pull(pins::WD_RB, up);
+            assert_eq!(input.get().unwrap(), up);
+        }
+        drop(input);
+
+        // Edges: both directions, in order, with the kernel's time.
+        let mut edges = GpioEdges::open(pins::DUTY_IN).unwrap();
+        // Queued before the window: they belong to the sensor selected
+        // before and must not be counted.
+        chip.pull(pins::DUTY_IN, true);
+        chip.pull(pins::DUTY_IN, false);
+        thread::sleep(Duration::from_millis(20));
+        let lines = chip.lines.clone();
+        let wave = thread::spawn(move || {
+            // 30 periods of 10 ms, 3 ms high.
+            thread::sleep(Duration::from_millis(50));
+            for _ in 0..30 {
+                pull(&lines, pins::DUTY_IN, true);
+                thread::sleep(Duration::from_millis(3));
+                pull(&lines, pins::DUTY_IN, false);
+                thread::sleep(Duration::from_millis(7));
+            }
+        });
+        let c = edges.capture(Duration::from_millis(900)).unwrap();
+        wave.join().unwrap();
+        assert_eq!(c.edges.len(), 60, "{c:?}");
+        assert!(!c.level_high);
+        for (k, e) in c.edges.iter().enumerate() {
+            assert_eq!(e.rising, k % 2 == 0, "edge {k}");
+        }
+        for w in c.edges.windows(2) {
+            let (a, b) = (w.first().unwrap(), w.last().unwrap());
+            // The sleeps are lower bounds; a busy runner stretches them.
+            let want: u64 = if a.rising { 3_000_000 } else { 7_000_000 };
+            let dt = b.t_ns.saturating_sub(a.t_ns);
+            assert!(dt > want / 10 * 9, "{dt} ns after {a:?}");
+        }
+        // No edges: the level tells stuck high from stuck low.
+        for up in [true, false] {
+            chip.pull(pins::DUTY_IN, up);
+            thread::sleep(Duration::from_millis(5));
+            let c = edges.capture(Duration::from_millis(20)).unwrap();
+            assert_eq!((c.edges.len(), c.level_high), (0, up));
+        }
+        drop(edges);
+
+        // Inverted by the kernel: a low pin is a high signal, and its
+        // falling edge a rising one.
+        chip.pull(pins::RB1, true);
+        let mut inv = GpioEdges::open_inverted(pins::RB1).unwrap();
+        let lines = chip.lines.clone();
+        let t = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(50));
+            pull(&lines, pins::RB1, false);
+        });
+        let c = inv.capture(Duration::from_millis(300)).unwrap();
+        t.join().unwrap();
+        assert_eq!(c.edges.len(), 1);
+        assert!(c.edges.iter().all(|e| e.rising) && c.level_high);
+        drop(inv);
+
+        // The whole HAT at once, each output on its own pin.
+        let pwm = std::env::temp_dir().join(format!("costos-gpiosim-{}", std::process::id()));
+        fs::create_dir_all(pwm.join("pwm0")).unwrap();
+        for f in ["enable", "period", "duty_cycle"] {
+            fs::write(pwm.join("pwm0").join(f), "0").unwrap();
+        }
+        let mut hat = open(&LinuxConfig {
+            pwm_chip: pwm.clone(),
+            pwm_channel: 0,
+            w1_devices: pwm.clone(),
+        })
+        .unwrap();
+        let outputs = [
+            pins::PT_SEL,
+            pins::REF_LO_SEL,
+            pins::REF_MID_SEL,
+            pins::REF_HI_SEL,
+            pins::WD_HB,
+            pins::REL1,
+        ];
+        let on = |chip: &SimChip| -> Vec<u32> {
+            outputs.iter().copied().filter(|g| chip.level(*g)).collect()
+        };
+        assert!(on(&chip).is_empty(), "everything low after opening");
+        let mut each: Vec<&mut Box<dyn Output>> = hat.s1.select.iter_mut().collect();
+        each.push(&mut hat.heartbeat);
+        each.push(&mut hat.relay);
+        for (line, gpio) in each.into_iter().zip(outputs) {
+            line.set(true).unwrap();
+            assert_eq!(on(&chip), [gpio]);
+            line.set(false).unwrap();
+        }
+        drop(hat);
+        fs::remove_dir_all(pwm).unwrap();
+    }
+}
