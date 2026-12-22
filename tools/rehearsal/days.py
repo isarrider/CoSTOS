@@ -14,6 +14,13 @@ fast, so a day takes 24 h / SPEED. The stand-in uses the same clock.
 Each day runs twice: with S1's offset set to 0 (the like-for-like
 comparison, which must agree with `costos-replay`'s result for the day)
 and with the reference settings (+8 K on S1), what the owner will see.
+
+A day passes when nothing in its log needs an explanation, judged by the
+same script the owner uses on the real log (tools/shadow/evaluate.py: no
+🔴, so no false alarm, no inhibit and no unexplained difference), and when
+CoSTOS without the offset agrees with the BX for at least AGREE % of it.
+So the weekly run (.github/workflows/rehearsal.yml) also notices when the
+log's wording and the evaluation script drift apart.
 """
 
 import argparse
@@ -30,7 +37,12 @@ import time
 from bisect import bisect_right
 
 sys.path.insert(0, os.path.dirname(__file__))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "../shadow"))
+import evaluate  # noqa: E402
 from fakevbus import FakeVbus, load  # noqa: E402
+
+# Without S1's offset the seven days agree for 99.5 to 100.0 % (8.11).
+AGREE = 99.0
 
 
 def settings(state, change):
@@ -109,8 +121,21 @@ def one(a, path, offset, port, q):
     r.p.wait()
     whole = re.findall(r"shadow, whole run: (.*)", text)
     good = early is None and "\nend: " in text and bool(whole)
+    # Judged as the owner's log will be. A shortened run (--minutes) has
+    # nothing to say about the day's agreement.
+    log = evaluate.Log()
+    log.feed(text.splitlines())
+    _, worst, *_ = evaluate.judge(log)
+    why = f"{worst[evaluate.BAD]} thing(s) to explain" if worst[evaluate.BAD] else ""
+    if not log.starts:
+        why = "no shadow mode found in the log"
+    if whole and not offset and not a.minutes:
+        agree = float(re.search(r"agree ([\d.]+) %", whole[-1])[1])
+        if agree < AGREE:
+            why += f" agrees for less than {AGREE} %"
+    good = good and not why
     q.put((r.name, good, f"{r.name:22} {'ok' if good else 'FAILED'}  "
-           f"{r.fake.requests} requests\n    {whole[-1] if whole else 'NO TOTALS'}"))
+           f"{r.fake.requests} requests {why}\n    {whole[-1] if whole else 'NO TOTALS'}"))
 
 
 def main():

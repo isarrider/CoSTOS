@@ -5,8 +5,11 @@ wrong in every way a real one (or the network, or the VBus) can.
 
     python3 tools/rehearsal/faults.py --image ghcr.io/isarrider/costos
 
-Needs Docker, and ports 8080 and 11110 free. Real time, about 20 min (after each fault the pump waits out its
-minimum off time, 1 min).
+Needs Docker, root (it kills the container's process from outside) and
+ports 8080 and 11110 free. Real time, about 20 min (after each fault the
+pump waits out its minimum off time, 1 min); `--quick` takes one fault
+instead of 17 and leaves out the taken port, 1 to 3 min: the check of
+every new image on a real ARM machine (.github/workflows/docker.yml).
 
 The stand-in sends one midday value of a recording on which the pump runs,
 so every fault must show twice: the sensor's fault on /api/status, and the
@@ -20,6 +23,7 @@ import json
 import os
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -69,6 +73,22 @@ def status(port=8080):
         return None
 
 
+def page_alignment(name, path):
+    """The smallest alignment of the program's loadable segments, bytes.
+
+    The Raspberry Pi 5's standard kernel has 16 KB memory pages, every
+    other machine here 4 KB: a binary aligned to 4 KB runs everywhere
+    except there. No test on another machine can show that by running it,
+    so the ELF header is read instead (64-bit, little-endian).
+    """
+    tar = subprocess.run(["docker", "cp", f"{name}:{path}", "-"], capture_output=True, check=True).stdout
+    elf = tar[tar.index(b"\x7fELF"):]
+    offset, = struct.unpack_from("<Q", elf, 32)
+    size, count = struct.unpack_from("<HH", elf, 54)
+    headers = [struct.unpack_from("<IIQQQQQQ", elf, offset + i * size) for i in range(count)]
+    return min(h[7] for h in headers if h[0] == 1)  # PT_LOAD
+
+
 class Watch(threading.Thread):
     """Polls /api/status all the time: the longest gap between two control
     seconds while the daemon should be running."""
@@ -109,7 +129,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--image", default="costos:rehearsal")
     ap.add_argument("--recording", default="tests/replay/2026-08-03.csv")
+    ap.add_argument("--quick", action="store_true", help="one fault instead of all, no taken port")
     a = ap.parse_args()
+    cases = [c for c in CASES if c[0] == "error500"] if a.quick else CASES
     # A steady midday second with the pump on and a clear ΔT.
     row = max((r for r in load(a.recording) if r[2] > 0), key=lambda r: r[1][0] - r[1][1])
     fake = FakeVbus(11110, time.time, lambda t: row[1:])
@@ -139,7 +161,7 @@ def main():
     watch.on = True
 
     # 2. Each fault, and back.
-    for mode, seconds, want1, want2, what in CASES:
+    for mode, seconds, want1, want2, what in cases:
         if mode == "down":
             fake.stop()
         fake.mode = mode
@@ -162,7 +184,19 @@ def main():
                + ("" if t is not None and steady else f"  SEEN {seen}"))
     report("control second", watch.gap <= 2.5, f"longest gap {watch.gap:.1f} s through all of it")
 
-    # 3. The container: health, a crash, a stop.
+    # 3. The container: its programs, the web page, health, a crash, a stop.
+    arch = sh("docker", "image", "inspect", "-f", "{{.Architecture}}", a.image)
+    pages = {p: page_alignment(NAME, p) for p in ("/costosd", "/costos-bringup")}
+    # Only ARM machines have pages above 4 KB.
+    report("architecture", arch != "arm64" or min(pages.values()) >= 16384,
+           f"{arch} on {os.uname().machine}, segments aligned to "
+           + ", ".join(f"{v // 1024} KB ({k})" for k, v in pages.items()))
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:8080/", timeout=5) as r:
+            page = r.read().decode()
+    except Exception as e:
+        page = str(e)
+    report("web page", "<svg" in page and "CoSTOS" in page, f"the overview with its diagram, {len(page) // 1024} KB")
     h = sh("docker", "inspect", "-f", "{{.State.Health.Status}}", NAME)
     report("health", h == "healthy", f"docker says {h}")
     mem = sh("docker", "stats", "--no-stream", "--format", "{{.MemUsage}} {{.CPUPerc}}", NAME)
@@ -187,18 +221,19 @@ def main():
     status_counters = held and held["counters"]
     report("restart", bool(status_counters), f"counters after the restart: {status_counters}")
     # 4. Another service has port 8080 (a popular one on a Pi).
-    sh("docker", "stop", NAME)
-    with socket.socket() as other:
-        other.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        other.bind(("0.0.0.0", 8080))
-        other.listen()
-        sh("docker", "start", NAME)
-        time.sleep(3)
-        s = status(8081)
-        # The health check runs every 30 s and must ask the right port.
-        time.sleep(32)
-        h = sh("docker", "inspect", "-f", "{{.State.Health.Status}}", NAME)
-        report("8080 taken", bool(s) and h == "healthy", f"web on 8081: {bool(s)}; docker says {h}")
+    if not a.quick:
+        sh("docker", "stop", NAME)
+        with socket.socket() as other:
+            other.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            other.bind(("0.0.0.0", 8080))
+            other.listen()
+            sh("docker", "start", NAME)
+            time.sleep(3)
+            s = status(8081)
+            # The health check runs every 30 s and must ask the right port.
+            time.sleep(32)
+            h = sh("docker", "inspect", "-f", "{{.State.Health.Status}}", NAME)
+            report("8080 taken", bool(s) and h == "healthy", f"web on 8081: {bool(s)}; docker says {h}")
     log = subprocess.run(["docker", "logs", NAME], capture_output=True, text=True)
     text = log.stdout + log.stderr
     os.makedirs("tools/rehearsal/out", exist_ok=True)

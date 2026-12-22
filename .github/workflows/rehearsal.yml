@@ -1,0 +1,63 @@
+name: Shadow-mode rehearsal
+
+# ARCHITECTURE 8.11, every week and by hand (Actions → Shadow-mode
+# rehearsal → Run workflow): too slow for every push (20 and 40 min), but
+# a change that breaks shadow mode should not wait for the Pi to show it.
+#
+# - faults: the published image `latest`, the one a Pi pulls, with every
+#   fault vbus2influx can have; on an Intel and on an ARM machine.
+# - days: the recorded BX days through the real daemon, its clock sped up,
+#   judged by tools/shadow/evaluate.py.
+#
+# GitHub mails the owner when a scheduled run fails, and switches the
+# schedule off after 60 days without a commit (the Actions page then has a
+# button to enable it again).
+
+on:
+  schedule:
+    # Sundays 03:23 UTC (off the hour, when scheduled runs bunch up).
+    - cron: "23 3 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  faults:
+    name: Faults (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-latest }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker pull ghcr.io/isarrider/costos
+      # As root: it kills the container's process from outside (a crash).
+      - run: sudo python3 tools/rehearsal/faults.py --image ghcr.io/isarrider/costos
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: faults-${{ matrix.arch }}
+          path: tools/rehearsal/out/faults.log
+          if-no-files-found: ignore
+
+  days:
+    name: Recorded days
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq faketime
+      - run: rustup toolchain install
+      - run: cargo build --release -p costosd -p costos-replay
+      - run: python3 tools/rehearsal/days.py
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: days
+          path: tools/rehearsal/out/days/*.log
+          if-no-files-found: ignore
