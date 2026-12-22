@@ -46,7 +46,7 @@
 //! Colours and fonts come from the page's stylesheet (classes), so the
 //! diagram follows light and dark mode.
 
-use maud::{Markup, html};
+use maud::{Html, html};
 
 use crate::snapshot::{Sensor, Snapshot};
 
@@ -131,7 +131,7 @@ pub fn value_text(s: &Sensor) -> String {
 }
 
 /// A sensor: a dot at its position and a badge with label and value.
-fn sensor(s: &Sensor, dot: (f64, f64), badge: (f64, f64)) -> Markup {
+fn sensor(s: &Sensor, dot: (f64, f64), badge: (f64, f64)) -> Html {
     let faulty = s.configured && s.celsius.is_none();
     let class = if faulty { "badge fault" } else { "badge" };
     html! {
@@ -162,7 +162,7 @@ fn coil(x0: f64, width: f64, inward: f64, y_a: f64, y_b: f64, turns: u32) -> Str
 }
 
 /// A labelled box (heat pump, house).
-fn unit(class: &str, x: f64, y: f64, label: &str) -> Markup {
+fn unit(class: &str, x: f64, y: f64, label: &str) -> Html {
     html! {
         g class=(format!("unit {class}")) {
             rect x=(x) y=(y) width="110" height="50" rx="8" {}
@@ -173,7 +173,7 @@ fn unit(class: &str, x: f64, y: f64, label: &str) -> Markup {
 
 /// The diagram for one snapshot.
 #[must_use]
-pub fn render(snap: &Snapshot) -> Markup {
+pub fn render(snap: &Snapshot) -> Html {
     let [s1, s2, s3, s4, s5] = &snap.sensors;
     let [s6, s7, s8, s9, s10] = &snap.extra;
     let running = snap.pump.percent > 0;

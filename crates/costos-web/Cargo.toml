@@ -25,7 +25,7 @@ getrandom = "0.4.4"
 ureq = { version = "3", default-features = false }
 # API tokens are kept as SHA-256 hashes (tokens.rs).
 sha2 = "0.11"
-maud = "0.27"
+maud = "0.28"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt", "net", "sync", "time", "macros"] }

@@ -22,7 +22,7 @@
 //! | Counters | Heat, pump hours, starts, pump electricity, hot-water draws today (with S9/S10) |
 //! | Footer | Settings revision, metrics push state |
 
-use maud::{DOCTYPE, Markup, html};
+use maud::{DOCTYPE, Html, html};
 
 use crate::diagram;
 use crate::snapshot::{Mode, Snapshot};
@@ -43,7 +43,7 @@ fn mode_text(mode: &Mode) -> String {
     }
 }
 
-fn kv(k: &str, v: impl maud::Render) -> Markup {
+fn kv(k: &str, v: impl maud::ToHtml) -> Html {
     html! { div class="kv" { span class="k" { (k) } span class="v" { (v) } } }
 }
 
@@ -53,7 +53,7 @@ fn opt_k(k: Option<f32>) -> String {
 
 /// The part of the page that is replaced every second.
 #[must_use]
-pub fn live(s: &Snapshot) -> Markup {
+pub fn live(s: &Snapshot) -> Html {
     let faulty: Vec<String> = s
         .sensors
         .iter()
@@ -188,9 +188,9 @@ if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t)
 
 /// What every page's `<head>` has: the stylesheet, the theme applied
 /// before the first paint, and the switch's script.
-fn head_common() -> Markup {
+fn head_common() -> Html {
     html! {
-        script { (maud::PreEscaped(THEME_HEAD)) }
+        script { (maud::Html::from_already_escaped_const(THEME_HEAD)) }
         // The zone times are shown in: "browser" or an IANA name
         // (Settings → Time display; time.js converts every <time>).
         meta name="costos-tz" content=(crate::timefmt::meta_value());
@@ -203,7 +203,7 @@ fn head_common() -> Markup {
 /// The light / dark / auto switch, in every page's header, without a
 /// login (it only changes how this screen looks). Hidden until
 /// `theme.js` shows it, so without JavaScript there is no dead control.
-fn theme_switch() -> Markup {
+fn theme_switch() -> Html {
     html! {
         span class="theme" role="group" aria-label="Colour theme" hidden {
             button type="button" data-theme-set="auto" title="Follow the device" { "Auto" }
@@ -234,7 +234,7 @@ pub struct Who<'a> {
 }
 
 /// The hidden form field with the session's form token.
-fn csrf_field(who: Who<'_>) -> Markup {
+fn csrf_field(who: Who<'_>) -> Html {
     html! { input type="hidden" name="csrf" value=(who.csrf); }
 }
 
@@ -242,7 +242,7 @@ fn csrf_field(who: Who<'_>) -> Markup {
 /// History are open to everyone; Settings needs a login (ARCHITECTURE
 /// section 1: only looking is open), so without one it leads to the login
 /// page first. Logged in: the user and "Log out".
-fn nav(current: Page, who: Option<Who<'_>>) -> Markup {
+fn nav(current: Page, who: Option<Who<'_>>) -> Html {
     let link = |page: Page, href: &str, text: &str| {
         html! {
             @if page == current { a href=(href) aria-current="page" { (text) } }
@@ -268,7 +268,7 @@ fn nav(current: Page, who: Option<Who<'_>>) -> Markup {
 }
 
 /// A plain page (log in, first user, users): head, header, `body`.
-fn frame(title: &str, current: Page, who: Option<Who<'_>>, body: &Markup) -> Markup {
+fn frame(title: &str, current: Page, who: Option<Who<'_>>, body: &Html) -> Html {
     html! {
         (DOCTYPE)
         html lang="en" {
@@ -291,7 +291,7 @@ fn frame(title: &str, current: Page, who: Option<Who<'_>>, body: &Markup) -> Mar
 }
 
 /// A message above a form: an error (red) or a confirmation.
-fn message(m: Option<(bool, &str)>) -> Markup {
+fn message(m: Option<(bool, &str)>) -> Html {
     html! {
         @if let Some((ok, text)) = m {
             @if ok { p class="msg ok" { (text) } } @else { p class="msg err" role="alert" { (text) } }
@@ -301,7 +301,7 @@ fn message(m: Option<(bool, &str)>) -> Markup {
 
 /// The login page. `next` is where to go afterwards (a path).
 #[must_use]
-pub fn login(error: Option<&str>, next: &str) -> Markup {
+pub fn login(error: Option<&str>, next: &str) -> Html {
     frame(
         "log in",
         Page::Settings,
@@ -324,7 +324,7 @@ pub fn login(error: Option<&str>, next: &str) -> Markup {
 
 /// The page for the first user, with the setup code from the log.
 #[must_use]
-pub fn setup(error: Option<&str>) -> Markup {
+pub fn setup(error: Option<&str>) -> Html {
     frame(
         "first user",
         Page::Settings,
@@ -355,7 +355,7 @@ pub fn setup(error: Option<&str>) -> Markup {
 /// The settings home: the revision in use, a waiting draft, one link per
 /// section.
 #[must_use]
-pub fn settings(who: Who<'_>, doc: &DocStatus, msg: Option<(bool, &str)>) -> Markup {
+pub fn settings(who: Who<'_>, doc: &DocStatus, msg: Option<(bool, &str)>) -> Html {
     frame(
         "settings",
         Page::Settings,
@@ -459,7 +459,7 @@ pub fn installation(
     f: &InstallationForm,
     token_set: bool,
     msg: Option<(bool, &str)>,
-) -> Markup {
+) -> Html {
     frame(
         "settings · installation",
         Page::Settings,
@@ -561,7 +561,7 @@ pub fn integrations(
     f: &crate::mail::MailForm,
     password_set: bool,
     msg: Option<(bool, &str)>,
-) -> Markup {
+) -> Html {
     let check = |name: &str, on: bool, text: &str| {
         html! {
             label class="check" {
@@ -669,7 +669,7 @@ pub fn integrations(
 /// Settings → Time display (ARCHITECTURE 6.3, "Time"): how times are
 /// shown. CoSTOS works in UTC; this only changes what people read.
 #[must_use]
-pub fn display(who: Who<'_>, f: &crate::timefmt::DisplayForm, msg: Option<(bool, &str)>) -> Markup {
+pub fn display(who: Who<'_>, f: &crate::timefmt::DisplayForm, msg: Option<(bool, &str)>) -> Html {
     let now = jiff::Timestamp::now().as_millisecond();
     let zones = crate::timefmt::zones();
     frame(
@@ -712,7 +712,7 @@ pub fn display(who: Who<'_>, f: &crate::timefmt::DisplayForm, msg: Option<(bool,
                     }
                     button type="submit" { "Save as draft and review" }
                 }
-                script { (maud::PreEscaped("(function(){var z;try{z=Intl.DateTimeFormat().resolvedOptions().timeZone;}catch(e){}if(!z)return;var s=document.getElementById('browser-zone'),b=document.getElementById('use-browser-zone'),sel=document.getElementById('zone');s.textContent=z;if([].some.call(sel.options,function(o){return o.value===z;})){b.hidden=false;b.onclick=function(){sel.value=z;};}})();")) }
+                script { (maud::Html::from_already_escaped_const("(function(){var z;try{z=Intl.DateTimeFormat().resolvedOptions().timeZone;}catch(e){}if(!z)return;var s=document.getElementById('browser-zone'),b=document.getElementById('use-browser-zone'),sel=document.getElementById('zone');s.textContent=z;if([].some.call(sel.options,function(o){return o.value===z;})){b.hidden=false;b.onclick=function(){sel.value=z;};}})();")) }
             }
         },
     )
@@ -753,7 +753,7 @@ pub const fn drives(mode: &crate::snapshot::Mode) -> bool {
 /// speed, for a while; the safety supervisor still applies; it ends by
 /// itself, and with a restart.
 #[must_use]
-pub fn manual(who: Who<'_>, snap: Option<&Snapshot>, msg: Option<(bool, &str)>) -> Markup {
+pub fn manual(who: Who<'_>, snap: Option<&Snapshot>, msg: Option<(bool, &str)>) -> Html {
     let max = crate::doc::MANUAL_MAX_MINUTES;
     frame(
         "settings · manual mode",
@@ -817,7 +817,7 @@ pub fn manual(who: Who<'_>, snap: Option<&Snapshot>, msg: Option<(bool, &str)>) 
 /// Settings → Diagnostics (ARCHITECTURE 7.1): the daemon's report on
 /// itself, one card per group, worst first; a link to the same as text.
 #[must_use]
-pub fn diagnostics(who: Who<'_>, d: Option<&crate::diagnostics::Diagnostics>) -> Markup {
+pub fn diagnostics(who: Who<'_>, d: Option<&crate::diagnostics::Diagnostics>) -> Html {
     use crate::diagnostics::Rating;
     let chip = |r: Rating| match r {
         Rating::Bad => html! { span class="chip bad" { "needs attention" } },
@@ -876,7 +876,7 @@ pub fn mqtt(
     f: &crate::mqtt::MqttForm,
     password_set: bool,
     msg: Option<(bool, &str)>,
-) -> Markup {
+) -> Html {
     let check = |name: &str, on: bool, text: &str| {
         html! {
             label class="check" {
@@ -1003,7 +1003,7 @@ pub struct ProbeRow {
 
 /// The verdict chip: genuine green, suspect amber, clone or not a
 /// DS18B20 red, not checked yet grey.
-fn verdict_chip(p: Option<&crate::snapshot::Probe>) -> Markup {
+fn verdict_chip(p: Option<&crate::snapshot::Probe>) -> Html {
     let (class, text) = match p.and_then(|p| p.verdict.as_deref()) {
         Some("likely genuine") => ("chip ok", "likely genuine".to_owned()),
         Some("suspect") => ("chip warn", "suspect".to_owned()),
@@ -1045,7 +1045,7 @@ pub fn sensors(
     s1_offset: &str,
     hat: bool,
     msg: Option<(bool, &str)>,
-) -> Markup {
+) -> Html {
     let found: Vec<&ProbeRow> = rows
         .iter()
         .filter(|r| r.slot.is_none() && r.live.as_ref().is_some_and(|l| l.present))
@@ -1168,7 +1168,7 @@ fn system_field(
     name: &str,
     form: &[(String, String)],
     reference: &[(String, String)],
-) -> Markup {
+) -> Html {
     use crate::system::Kind;
     let text = form_text(form, name).unwrap_or_default();
     let refer = form_text(reference, name).unwrap_or_default();
@@ -1239,7 +1239,7 @@ pub fn system(
     form: &[(String, String)],
     reference: &[(String, String)],
     msg: Option<(bool, &str)>,
-) -> Markup {
+) -> Html {
     use crate::system::{Kind, SECTIONS, variant_name};
     let body = |sec: &crate::system::Section| {
         html! {
@@ -1314,7 +1314,7 @@ pub fn system(
 /// the button when something is latched. `snap` is `None` before the
 /// first control second.
 #[must_use]
-pub fn alarms(who: Who<'_>, snap: Option<&Snapshot>, msg: Option<(bool, &str)>) -> Markup {
+pub fn alarms(who: Who<'_>, snap: Option<&Snapshot>, msg: Option<(bool, &str)>) -> Html {
     frame(
         "settings · alarms",
         Page::Settings,
@@ -1359,7 +1359,7 @@ pub fn alarms(who: Who<'_>, snap: Option<&Snapshot>, msg: Option<(bool, &str)>) 
 /// confirmation that a clock set by hand is right, which releases the
 /// held metric samples.
 #[must_use]
-pub fn clock(who: Who<'_>, snap: Option<&Snapshot>, msg: Option<(bool, &str)>) -> Markup {
+pub fn clock(who: Who<'_>, snap: Option<&Snapshot>, msg: Option<(bool, &str)>) -> Html {
     frame(
         "settings · clock",
         Page::Settings,
@@ -1380,7 +1380,7 @@ pub fn clock(who: Who<'_>, snap: Option<&Snapshot>, msg: Option<(bool, &str)>) -
                     br;
                     span class="hint" { "Both in " span data-tz-name { (crate::timefmt::zone_name()) } "; CoSTOS itself works in UTC." }
                 }
-                script { (maud::PreEscaped("(function(){var e=document.getElementById('browser-time');function t(){var c=window.CoSTOS;e.textContent=c&&c.timeText?c.timeText(Date.now(),'hms'):new Date().toISOString().slice(11,19)+' UTC';}document.addEventListener('DOMContentLoaded',function(){t();setInterval(t,1000);});})();")) }
+                script { (maud::Html::from_already_escaped_const("(function(){var e=document.getElementById('browser-time');function t(){var c=window.CoSTOS;e.textContent=c&&c.timeText?c.timeText(Date.now(),'hms'):new Date().toISOString().slice(11,19)+' UTC';}document.addEventListener('DOMContentLoaded',function(){t();setInterval(t,1000);});})();")) }
                 @if snap.is_some_and(|s| s.clock_waiting) {
                     p class="note" {
                         "The device's clock isn't synchronized, so the metric samples are held (stamped from the boot) "
@@ -1425,7 +1425,7 @@ pub fn revisions(
     rows: &[RevisionRow],
     draft: bool,
     msg: Option<(bool, &str)>,
-) -> Markup {
+) -> Html {
     frame(
         "settings · revisions",
         Page::Settings,
@@ -1479,7 +1479,7 @@ pub fn revisions(
 /// One revision: who, when, why, and what it changed against the one
 /// before it.
 #[must_use]
-pub fn revision(who: Who<'_>, r: &RevisionRow, changes: &[(String, String, String)]) -> Markup {
+pub fn revision(who: Who<'_>, r: &RevisionRow, changes: &[(String, String, String)]) -> Html {
     frame(
         "settings · revision",
         Page::Settings,
@@ -1540,7 +1540,7 @@ pub struct Review {
 /// The review page: the draft's changes against the settings in use,
 /// a note, apply or discard. `None`: there is no draft.
 #[must_use]
-pub fn review(who: Who<'_>, r: Option<&Review>, msg: Option<(bool, &str)>) -> Markup {
+pub fn review(who: Who<'_>, r: Option<&Review>, msg: Option<(bool, &str)>) -> Html {
     frame(
         "settings · review",
         Page::Settings,
@@ -1611,7 +1611,7 @@ pub fn review(who: Who<'_>, r: Option<&Review>, msg: Option<(bool, &str)>) -> Ma
 /// The users page (under Settings): the list (remove), a new user, the
 /// own password.
 #[must_use]
-pub fn users(who: Who<'_>, names: &[String], msg: Option<(bool, &str)>) -> Markup {
+pub fn users(who: Who<'_>, names: &[String], msg: Option<(bool, &str)>) -> Html {
     frame(
         "settings · users",
         Page::Settings,
@@ -1676,7 +1676,7 @@ pub fn tokens(
     list: &[crate::tokens::Listed],
     new: Option<(&str, &str)>,
     msg: Option<(bool, &str)>,
-) -> Markup {
+) -> Html {
     let when = |t: u64| crate::timefmt::time(crate::timefmt::ms(t), crate::timefmt::Fmt::Dt);
     frame(
         "settings · API tokens",
@@ -1742,7 +1742,7 @@ pub fn tokens(
 /// Settings → Backup: download a backup file, restore one
 /// ([`crate::backup`]). `restored`: what a restore did, line by line.
 #[must_use]
-pub fn backup(who: Who<'_>, restored: &[(bool, String)], msg: Option<(bool, &str)>) -> Markup {
+pub fn backup(who: Who<'_>, restored: &[(bool, String)], msg: Option<(bool, &str)>) -> Html {
     let check = |name: &str, text: &str| {
         html! { label class="check" { input type="checkbox" name=(name) checked; " " (text) } }
     };
@@ -1811,7 +1811,7 @@ pub fn events(
     kind: Option<crate::events::Kind>,
     more: bool,
     who: Option<Who<'_>>,
-) -> Markup {
+) -> Html {
     use crate::events::{Kind, Level};
     let filter = |k: Option<Kind>, text: &str| {
         let href = k.map_or_else(
@@ -1891,7 +1891,7 @@ pub fn events(
 /// up, so the ranges beyond it (up to a year) come from there
 /// (`/api/history/long`, [`crate::vmhistory`]).
 #[must_use]
-pub fn history(capacity_s: usize, long: bool, who: Option<Who<'_>>) -> Markup {
+pub fn history(capacity_s: usize, long: bool, who: Option<Who<'_>>) -> Html {
     html! {
         (DOCTYPE)
         html lang="en" {
@@ -1935,7 +1935,7 @@ pub fn history(capacity_s: usize, long: bool, who: Option<Who<'_>>) -> Markup {
 /// The whole overview page. `snap` is `None` before the first control
 /// second.
 #[must_use]
-pub fn overview(snap: Option<&Snapshot>, who: Option<Who<'_>>) -> Markup {
+pub fn overview(snap: Option<&Snapshot>, who: Option<Who<'_>>) -> Html {
     html! {
         (DOCTYPE)
         html lang="en" {
@@ -1953,7 +1953,7 @@ pub fn overview(snap: Option<&Snapshot>, who: Option<Who<'_>>) -> Markup {
                 // swap, and start at the right-hand end (store and solar
                 // loop, the part that matters most).
                 script {
-                    (maud::PreEscaped(SCROLL_JS))
+                    (maud::Html::from_already_escaped_const(SCROLL_JS))
                 }
             }
             body {

@@ -14,7 +14,7 @@
 
 use std::sync::{PoisonError, RwLock};
 
-use maud::{Markup, html};
+use maud::{Html, html};
 
 /// How a time is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,7 +121,7 @@ pub fn text(t_ms: i64, f: Fmt) -> String {
 
 /// A `<time>` element for `t_ms`.
 #[must_use]
-pub fn time(t_ms: i64, f: Fmt) -> Markup {
+pub fn time(t_ms: i64, f: Fmt) -> Html {
     html! { time datetime=(iso(t_ms)) data-f=(f.code()) { (text(t_ms, f)) } }
 }
 
