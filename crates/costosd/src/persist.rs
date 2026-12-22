@@ -21,8 +21,8 @@
 //! Every write is atomic (temporary file, `fsync`, rename, directory
 //! `fsync`), so the file is always either the old or the new state.
 
-use std::fs::{self, File};
-use std::io::{self, Write as _};
+use std::fs::{self};
+use std::io::{self};
 use std::path::Path;
 
 use costos_core::heat::Counters;
@@ -154,16 +154,8 @@ pub fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
 /// `fsync`, rename, `fsync` of the directory. A power cut leaves the old
 /// file or the new one, never half of one.
 pub fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let dir = path.parent().unwrap_or(Path::new("."));
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
-    let tmp = dir.join(format!(".{name}.tmp"));
-    {
-        let mut f = File::create(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-    }
-    fs::rename(&tmp, path)?;
-    File::open(dir)?.sync_all()
+    // One implementation for every file CoSTOS keeps (ARCHITECTURE 8.10).
+    costos_config::atomic::write(path, bytes)
 }
 
 /// Loads the counters; a missing file is a first start (all zero). A

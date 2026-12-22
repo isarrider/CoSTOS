@@ -33,7 +33,7 @@
 //! runs accelerated. The page shows it in the browser's local time.
 
 use std::collections::VecDeque;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{File, OpenOptions};
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
 
@@ -244,18 +244,17 @@ impl EventLog {
         Ok(())
     }
 
-    /// The file with only what is in memory: a temporary file, synced,
-    /// renamed over the old one.
+    /// The file with only what is in memory, written atomically
+    /// (`costos_config::atomic`: temporary file, `fsync`, rename, `fsync`
+    /// of the directory).
     fn rewrite(&mut self, path: &Path) -> Result<(), String> {
-        let tmp = path.with_extension("jsonl.tmp");
-        let err = |e: std::io::Error| format!("{}: {e}", tmp.display());
-        let mut f = File::create(&tmp).map_err(err)?;
+        let mut text = String::new();
         for e in &self.events {
-            let line = serde_json::to_string(e).map_err(|e| e.to_string())?;
-            writeln!(f, "{line}").map_err(err)?;
+            text.push_str(&serde_json::to_string(e).map_err(|e| e.to_string())?);
+            text.push('\n');
         }
-        f.sync_all().map_err(err)?;
-        fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))?;
+        costos_config::atomic::write(path, text.as_bytes())
+            .map_err(|e| format!("{}: {e}", path.display()))?;
         self.file_lines = self.events.len();
         Ok(())
     }
@@ -442,6 +441,7 @@ pub fn changes(prev: &Snapshot, now: &Snapshot) -> Vec<Change> {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn dir(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("costos-events-{name}-{}", std::process::id()));

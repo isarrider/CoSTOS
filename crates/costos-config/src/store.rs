@@ -45,8 +45,8 @@
 //! deleted after a successful save. Each document is a few kB.
 
 use std::fmt;
-use std::fs::{self, File};
-use std::io::{self, Write as _};
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -257,16 +257,7 @@ impl Store {
 
     /// Writes `text` to `name` in the directory, atomically (module docs).
     fn write_atomic(&self, name: &str, text: &str) -> io::Result<()> {
-        let tmp = self.dir.join(format!(".{name}.tmp"));
-        {
-            let mut f = File::create(&tmp)?;
-            f.write_all(text.as_bytes())?;
-            // On the card before the rename makes it visible.
-            f.sync_all()?;
-        }
-        fs::rename(&tmp, self.dir.join(name))?;
-        // The rename itself is an entry in the directory: flush that too.
-        File::open(&self.dir)?.sync_all()
+        crate::atomic::write(&self.dir.join(name), text.as_bytes())
     }
 
     /// Saves `settings` as the next revision (after validating them and

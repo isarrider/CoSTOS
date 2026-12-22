@@ -20,8 +20,8 @@
 //! integration doesn't write to the SD card on every call.
 
 use std::collections::HashMap;
-use std::fs::{self, File};
-use std::io::{self, Write as _};
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
@@ -170,13 +170,8 @@ impl Tokens {
         })
         .map_err(|e| e.to_string())?;
         text.push('\n');
-        let tmp = path.with_extension("json.tmp");
-        {
-            let mut f = File::create(&tmp).map_err(err)?;
-            f.write_all(text.as_bytes()).map_err(err)?;
-            f.sync_all().map_err(err)?;
-        }
-        fs::rename(&tmp, path).map_err(err)
+        // Atomically (costos_config::atomic, ARCHITECTURE 8.10).
+        costos_config::atomic::write(path, text.as_bytes()).map_err(err)
     }
 
     /// Makes a token named `name` (by `by`, at `now`); returns it. The only

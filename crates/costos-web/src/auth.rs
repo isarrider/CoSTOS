@@ -21,8 +21,8 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::fs::{self, File};
-use std::io::{self, Write as _};
+use std::fs;
+use std::io;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -315,7 +315,8 @@ impl Auth {
         self.lock().users.iter().map(|u| u.name.clone()).collect()
     }
 
-    /// Writes the users (atomically: temporary file, flush, rename).
+    /// Writes the users atomically (`costos_config::atomic`: temporary
+    /// file, `fsync`, rename, `fsync` of the directory).
     fn save(&self, users: &[User]) -> Result<(), AuthError> {
         let Some(path) = &self.path else {
             return Ok(());
@@ -326,13 +327,7 @@ impl Auth {
         })
         .map_err(|e| AuthError::Io(e.to_string()))?;
         text.push('\n');
-        let tmp = path.with_extension("json.tmp");
-        {
-            let mut f = File::create(&tmp).map_err(io_err)?;
-            f.write_all(text.as_bytes()).map_err(io_err)?;
-            f.sync_all().map_err(io_err)?;
-        }
-        fs::rename(&tmp, path).map_err(io_err)
+        costos_config::atomic::write(path, text.as_bytes()).map_err(io_err)
     }
 
     /// A new session for `user`; returns its cookie token.

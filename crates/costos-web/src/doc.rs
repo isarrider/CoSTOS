@@ -320,19 +320,13 @@ pub fn take_manual(state_dir: &Path) -> Option<Result<ManualRequest, String>> {
 /// and removes it.
 pub const CLOCK_SET_FILE: &str = "clock-set";
 
-/// Writes `text` to `name` in `dir`, atomically (temporary file, `fsync`,
-/// rename), so the reader never sees half a request.
+/// Writes `text` to `name` in `dir`, atomically (`costos_config::atomic`:
+/// temporary file, `fsync`, rename, `fsync` of the directory), so the
+/// reader never sees half a request.
 fn write_request(dir: &Path, name: &str, text: &str) -> Result<(), String> {
-    let tmp = dir.join(format!(".{name}.tmp"));
-    let run = || -> io::Result<()> {
-        {
-            let mut f = std::fs::File::create(&tmp)?;
-            io::Write::write_all(&mut f, text.as_bytes())?;
-            f.sync_all()?;
-        }
-        std::fs::rename(&tmp, dir.join(name))
-    };
-    run().map_err(|e| format!("{}: {e}", dir.join(name).display()))
+    let path = dir.join(name);
+    costos_config::atomic::write(&path, text.as_bytes())
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// A revision in the list: read, or its number and why it couldn't be.

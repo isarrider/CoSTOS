@@ -726,8 +726,9 @@ fn remove_if_there(p: &Path) -> io::Result<()> {
     }
 }
 
-/// Writes samples into a text file (atomically: a temporary file renamed
-/// over it), or removes it when there are none.
+/// Writes samples into a text file atomically (`costos_config::atomic`:
+/// temporary file, `fsync`, rename, `fsync` of the directory), or removes
+/// it when there are none.
 fn write_samples(path: &Path, samples: &[String]) -> io::Result<()> {
     if samples.is_empty() {
         return remove_if_there(path);
@@ -741,9 +742,7 @@ fn write_samples(path: &Path, samples: &[String]) -> io::Result<()> {
             body.push('\n');
         }
     }
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, body)?;
-    std::fs::rename(&tmp, path)
+    costos_config::atomic::write(path, body.as_bytes())
 }
 
 /// Reads [`write_samples`]' file and removes it; nothing if it isn't
@@ -784,13 +783,17 @@ pub fn save(text_path: &Path, d: &Drained, boot_id: Option<&str>) -> io::Result<
         std::fs::create_dir_all(&dir)?;
         for (k, b) in d.blocks.iter().enumerate() {
             // Numbered by position, so the order survives the restart.
-            std::fs::write(dir.join(block_name(k, b)), &b.packed)?;
+            // Atomically: a stop cut short (the watchdog, a power cut)
+            // must not leave a cut-off block that fails to unpack on the
+            // next start; the temporary `.name.tmp` doesn't end in `.zst`,
+            // so `load` passes over a leftover one.
+            costos_config::atomic::write(&dir.join(block_name(k, b)), &b.packed)?;
         }
     }
     write_samples(text_path, &d.raw)?;
     write_samples(&held_path(text_path), &d.held_raw)?;
     match (d.has_held(), boot_id) {
-        (true, Some(id)) => std::fs::write(held_boot_path(text_path), id),
+        (true, Some(id)) => costos_config::atomic::write(&held_boot_path(text_path), id.as_bytes()),
         _ => remove_if_there(&held_boot_path(text_path)),
     }
 }
@@ -808,7 +811,11 @@ pub fn load(text_path: &Path, boot_id: Option<&str>) -> io::Result<(Drained, usi
                 entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
             files.sort();
             for f in files {
-                // `NNNNNNNNNN-SSS[-held|-sSHIFT].zst`
+                // `NNNNNNNNNN-SSS[-held|-sSHIFT].zst`; anything else (a
+                // `.name.zst.tmp` left by a cut-short stop) is passed over.
+                if f.extension().and_then(|e| e.to_str()) != Some("zst") {
+                    continue;
+                }
                 let parsed = f
                     .file_stem()
                     .and_then(|s| s.to_str())

@@ -42,6 +42,11 @@ only reading them makes them obvious.
   messages for removed options. The settings document stays `format` 1
   until then. A change that would break an installation is noted in the
   commit message; compatibility starts with the first release.
+- **Every file in the state directory is written with
+  `costos_config::atomic::write`** (or `write_private` for secrets),
+  never with `fs::write` or an own temporary-file dance: it does the
+  `fsync`s a power cut needs ([ARCHITECTURE 8.10](docs/ARCHITECTURE.md#810-crash-consistency-toolscrash)).
+  A new kind of file gets into `tools/crash/crash.py`'s checks.
 - Before pushing, run what CI runs:
 
   ```

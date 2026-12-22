@@ -36,9 +36,8 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::net::SocketAddr;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -324,19 +323,8 @@ pub fn write_secret(state_dir: &Path, name: &str, value: Option<&str>) -> io::Re
             "it must be one line of visible characters",
         ));
     }
-    let tmp = state_dir.join(format!(".{name}.tmp"));
-    {
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp)?;
-        f.write_all(value.as_bytes())?;
-        f.sync_all()?;
-    }
-    fs::rename(&tmp, &path)?;
-    fs::File::open(state_dir)?.sync_all()
+    // Owner-only, atomically (crate::atomic, ARCHITECTURE 8.10).
+    crate::atomic::write_private(&path, value.as_bytes())
 }
 
 #[cfg(test)]
