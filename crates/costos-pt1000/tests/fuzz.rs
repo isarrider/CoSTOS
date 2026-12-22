@@ -19,13 +19,17 @@ use costos_pt1000::edges::{Edge, EdgeConfig, decode};
 /// so mutations make plausible jitter, doubled edges and long pauses.
 fn edges_of(b: &[u8]) -> Vec<Edge> {
     let mut t = 1_000_000_000_u64;
-    b.chunks_exact(5)
-        .map(|c| {
-            let gap = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+    // `as_chunks` gives `&[u8; 5]`, so the pattern below can't be out of
+    // range; the rest of fewer than 5 bytes (`.1`) is dropped, as before.
+    b.as_chunks::<5>()
+        .0
+        .iter()
+        .map(|&[g0, g1, g2, g3, dir]| {
+            let gap = u32::from_le_bytes([g0, g1, g2, g3]);
             t = t.saturating_add(u64::from(gap));
             Edge {
                 t_ns: t,
-                rising: c[4] & 1 == 1,
+                rising: dir & 1 == 1,
             }
         })
         .collect()
