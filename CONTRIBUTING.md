@@ -114,6 +114,14 @@ one:
    one per lint.
 3. Note the change in ARCHITECTURE 6.3.
 
+Where the pinned version can't be installed (the AI assistant's
+workspace), an older Rust still checks most of it:
+`RUSTUP_TOOLCHAIN=stable cargo test --workspace --ignore-rust-version`
+(the same option for `clippy`, `build` and `doc`). A new Rust is then
+tried in CI on a throwaway branch (a last commit that adds the branch to
+the workflows' `push` triggers and turns the image's `push` off), which
+is deleted before the commits without that last one go to main.
+
 ## Versions
 
 Versions go `x.y.0` … `x.y.9`, then `x.(y+1).0`, never `x.y.10`

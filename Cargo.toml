@@ -10,8 +10,8 @@ repository = "https://github.com/isarrider/CoSTOS"
 # The Rust in rust-toolchain.toml, which every build uses: the oldest
 # version that is actually tested, so the promise is true. Raised together
 # with the toolchain (1.85 -> 1.87 for ctutils 0.4.4, RUSTSEC-2026-0385;
-# 1.87 -> 1.97 with the pinned toolchain).
-rust-version = "1.97"
+# 1.87 -> 1.97 with the pinned toolchain, -> 1.100 on 22 Dec 2026).
+rust-version = "1.100"
 # Nothing here goes to crates.io: the crates are parts of one program.
 publish = false
 

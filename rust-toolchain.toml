@@ -10,10 +10,11 @@
 # same minor version in one commit, run the full checks (CONTRIBUTING),
 # and fix what the new clippy finds in the commits after it.
 #
-# 1.97.1 and not 1.97.0: it fixes a miscompilation by an LLVM
-# optimization that exists since at least 1.87 (Rust blog, 2026-07-16).
+# 1.100.1 and not 1.100.0: it fixes a regression where some types were no
+# longer seen as iterators (Rust blog, 2026-11-27). Always the newest
+# point release: 1.97.1, 1.98.1 and 1.99.1 each fixed a miscompilation.
 [toolchain]
-channel = "1.97.1"
+channel = "1.100.1"
 components = ["rustfmt", "clippy"]
 profile = "minimal"
 # Targets only where they are needed: the Docker build adds the musl ones,

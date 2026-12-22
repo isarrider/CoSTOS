@@ -1006,17 +1006,18 @@ the model's heat to the Wh because both use the calibrated flow table.
   (`CycleState::with_manual` in `costos-cycle`), so the supervisor still
   applies; it ends by itself and with a restart.
 
-**Rust version** (21 Dec 2026). Every build uses the Rust pinned in
-`rust-toolchain.toml` (now **1.97.1**): CI, the Docker image and a build
+**Rust version** (22 Dec 2026). Every build uses the Rust pinned in
+`rust-toolchain.toml` (now **1.100.1**): CI, the Docker image and a build
 on any machine, which rustup installs on first use. `rust-version` in
-`Cargo.toml` is the same minor version (1.97), so the promised minimum is
+`Cargo.toml` is the same minor version (1.100), so the promised minimum is
 the version that is actually tested.
 
 | Choice | Why | Rating |
 |---|---|---|
 | Pinned instead of "latest stable" | the same compiler everywhere, so a build can be repeated; a new Rust arrives as one deliberate commit, not as a red CI run on a random day (raising `rust-version` to 1.87 did exactly that: clippy's `manual_is_multiple_of` fired) | 🟢 |
-| 1.97.1, not 1.97.0 | it fixes an LLVM miscompilation that exists since at least 1.87 | 🟢 |
-| 1.97 and not the newest (1.100, 12 Nov 2026) | the AI assistant's workspace has 1.97 and can't download toolchains; at 1.97 it can still build and test locally. Moving to 1.100 is one commit (CONTRIBUTING, "Rust version") | 🟡 by choice, to be raised |
+| The newest stable (1.100, 12 Nov 2026) | the way from 1.97 brought two more fixed miscompilations (1.98.1: vtables; 1.99.1: `bool` returned from C on x86_64) and nothing in the compatibility notes that touches CoSTOS | 🟢 |
+| 1.100.1, not 1.100.0 | it fixes a regression where some types were no longer seen as iterators; always the newest point release | 🟢 |
+| The AI assistant's workspace stays on 1.97 | it can't download toolchains, so it checks with `--ignore-rust-version` first and then lets CI test a new Rust on a throwaway branch before main (CONTRIBUTING, "Rust version") | 🟡 CI has the last word on 1.100's own lints |
 | No lower minimum (MSRV) tested | CoSTOS is a program shipped as an image, not a library others build with their own Rust | 🟢 |
 
 Going to 1.97 unlocked one MSRV-gated clippy lint: `collapsible_if`
