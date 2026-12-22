@@ -1,6 +1,6 @@
 # CoSTOS architecture
 
-Status (15 Dec 2026): **the software is built, the hardware is not yet.**
+Status (22 Dec 2026): **the software is built, the hardware is not yet.**
 The control and safety crates, the simulation, the daemon with its
 VictoriaMetrics push, the web interface with every settings page, shadow
 mode against the BX and the HAT backend exist and are tested (section 10).
@@ -300,12 +300,13 @@ because its 8 K mounting error dwarfs any electronics error and its
 switch thresholds are 2 and 5 K; the basement pair S4/S5 is where 0.2 K
 matters.
 
-**Calibrating a pair** (W2 sensors page, per-probe offsets): before
-fitting, tape the probes together in a cup of warm water or on one pipe
-for 10 minutes, read them side by side and set offsets so they agree
-(the reference installation: on the same night pipe, as 8.1's "S4 reads
-above S5 at night" shows). Genuine probes keep their offset for years,
-so it is done once.
+**Calibrating** (Settings → Sensors → Calibrate, 10.2 SW11): before
+fitting, all probes together in ice water, then in hot water; CoSTOS works
+out a gain and an offset for each, so they agree at both ends and in
+between. With one bath only, the offsets. The steps are in bring-up 3.2.
+For S4 and S5 it matters most: their difference is the heat, and only a
+calibrated pair shows whether 8.1's "S4 reads above S5 at night" is real.
+Genuine probes keep their calibration for years, so it is done once.
 
 The sensor itself sets the floor for a Pt1000: class B is ±(0.3 + 0.005·|t|)
 K, ±0.8 K at 100 °C. Roof and basement Pt1000s differ mainly by the
@@ -792,7 +793,7 @@ costos/
 ├─ crates/
 │  ├─ costos-core/       # control logic: pure, no I/O, no async, no clock (time is an input)
 │  ├─ costos-safety/     # safety supervisor: pure, can only reduce outputs
-│  ├─ costos-cycle/      # one control second: offsets → ranges → core → inhibit → supervisor → monitor → heat (no_std)
+│  ├─ costos-cycle/      # one control second: gains, offsets → ranges → core → inhibit → supervisor → monitor → heat (no_std)
 │  ├─ costos-replay/     # PC tool: replays recorded BX days (tests/replay) through the core, lists differences (8.1)
 │  ├─ costos-pt1000/     # S1: comparator duty → °C (ramp model, reference calibration, Callendar–Van Dusen)
 │  ├─ costos-hal/        # the HAT: line traits, Linux (gpio-cdev, sysfs PWM, w1) and a simulated HAT; S1 and 1-Wire readers, pump + readback, watchdog
@@ -801,7 +802,7 @@ costos/
 │  ├─ costos-config/     # settings document (JSON), validation into the core configs, revision store, draft and diff
 │  ├─ costos-web/        # web interface: server-rendered pages (maud, axum), SSE, history, events, login, settings, tokens, backup
 │  │  └─ assets/          # vendored htmx + SSE extension, CSS, history.js (embedded in the binary)
-│  └─ costosd/           # daemon: control loop, backends (HAT, simulator, shadow), VictoriaMetrics push + buffer, mail, systemd
+│  └─ costosd/           # daemon: control loop, backends (HAT, simulator, shadow), VictoriaMetrics push + buffer, mail, MQTT, systemd
 ├─ hardware/hat/         # the HAT's KiCad project (after the RevB order, 10.2 H4)
 ├─ tools/                # ngspice, yield simulation, VBus analyses, flow recheck, fab checks (Python)
 ├─ tests/replay/        # recorded BX Plus days, the replay test data (8.1)
@@ -909,7 +910,7 @@ can be switched off.
 | Check | Detects | Typical cause | Action |
 |---|---|---|---|
 | **ΔT too high** | Pump running, ΔT above 50 K for 20 min, and the store bottom warmed by less than 1 K meanwhile | Air in the loop, seized pump, closed valve, scaled heat exchanger | Alarm. Implemented (`costos-core::monitor`) |
-| **No circulation** (CoSTOS addition) | **At a start:** within 10 min the collector cools by 3 K below its start value, or the flow gets 2 K warmer than the store bottom, or the flow gets 3 K warmer than at the start (cold fluid from the return pipe reaches the collector, hot fluid from the collector reaches the store; the third criterion since 1 Dec 2026, for weak starts on a warm store with the S1 offset in use, scenario in 8.3). **While running** (flow and return sensors): in every further 10 min there is a moment with the flow 2 K above the return **and** the collector at most 10 K above the flow. The second part matters: when a pump stops mid-run, flow-over-return alone fades only over an hour or more (insulated pipes), while the collector runs away from the flow within minutes | Dead or unpowered pump, stuck rotor, air lock, broken PWM signal | Alarm. After **3 failed checks in a row** the pump is inhibited (requested 0 % before the supervisor) until the alarm is acknowledged, so it doesn't run dry. Implemented (`costos-core::monitor`). Checked against all 147 recorded days: no false alarm in 227 starts and 4,413 running windows (with the third criterion too: 148 of the 160 starts of 10 min or longer show the flow rise, median after 189 s; the other 12 are caught by the first two). In the simulation a pump dead from the morning is found 10 min after its first start and inhibited within about 30 min; a pump stopping mid-run is found within two windows (≈ 23 min), well before the collector emergency |
+| **No circulation** (CoSTOS addition) | **At a start:** within 10 min the collector cools by 3 K below its start value, or the flow gets 2 K warmer than the store bottom, or the flow gets 3 K warmer than at the start (cold fluid from the return pipe reaches the collector, hot fluid from the collector reaches the store; the third criterion since 1 Dec 2026, for weak starts on a warm store with the S1 offset in use, scenario in 8.3). **While running** (flow and return sensors): in every further 10 min there is a moment with the flow 2 K above the return **and** the collector at most 10 K above the flow (S1 as measured: a positive S1 offset is added to the limit, since 22 Dec 2026, 8.11). The second part matters: when a pump stops mid-run, flow-over-return alone fades only over an hour or more (insulated pipes), while the collector runs away from the flow within minutes | Dead or unpowered pump, stuck rotor, air lock, broken PWM signal | Alarm. After **3 failed checks in a row** the pump is inhibited (requested 0 % before the supervisor) until the alarm is acknowledged, so it doesn't run dry. Implemented (`costos-core::monitor`). Checked against all 147 recorded days: no false alarm in 227 starts and 4,413 running windows (with the third criterion too: 148 of the 160 starts of 10 min or longer show the flow rise, median after 189 s; the other 12 are caught by the first two). In the simulation a pump dead from the morning is found 10 min after its first start and inhibited within about 30 min; a pump stopping mid-run is found within two windows (≈ 23 min), well before the collector emergency |
 | **Night circulation** | Pump off between 21:00 and 03:00 UTC (22:00–04:00 CET, 23:00–05:00 CEST; the end before the earliest sunrise of the year, 6.3 "Time"), and within 30 min the collector warms by 3 K while the store bottom cools by 0.5 K | Faulty non-return valve (gravity circulation) | Alarm. Implemented (`costos-core::monitor`); no hit in the recording |
 | **Flow/return swapped** | The pump has run for 10 min, the collector is at least 5 K above the store bottom (the loop carries heat), and the flow (S4) stays at least 1 K colder than the return (S5) for 5 min. Not at a start: then S5 reacts first (the coil's cold contents pass it), so a start can't tell | S4 and S5 fitted or wired the wrong way round | Alarm, latched until acknowledged, nothing inhibited: the control stays safe (the flow/return switch-off then never holds the pump on), but the heat counter counts backwards. Implemented (`costos-core::monitor`, SW8, 14 Dec 2026; the four limits on Settings → System). Recording (`tools/vbus/sw8_swapped.py`): with 10 min of running and S1 − S2 ≥ 5 K the flow was never less than 3.2 K *above* the return (399,677 samples), so it never fires; with S4 and S5 exchanged in the data it fires on the first day with a run and on 109 of 132. The no-circulation check now looks at the warmer and colder of S4/S5 instead of their labels: judged by the labels, swapped sensors made it raise "no circulation" and inhibit a working pump after three starts (found in the simulation) |
 | **Store maximum reached** | Store at T_max | Full store in summer | Notice (on by default, as on the BX Plus) Implemented (`costos-core::monitor`) |
@@ -977,10 +978,10 @@ From its ESPHome configuration (`Software/hardware/interval.yaml` and friends):
 | Part | How it works now | Still to come |
 |---|---|---|
 | Control loop | One `costos_cycle::step` per second against a `Backend` (`tick`, `read`, `apply`). Three backends: the HAT (the default; `hat.rs`, with the watchdog heartbeat and self-test, M4), the simulator (`--sim`, the reference loop on clear days through the year, real time or accelerated) and, for shadow mode, vbus2influx (`--shadow URL`, alone or beside the HAT, section 9) | The bench test on the real board (M4) |
-| Settings | Strict JSON document (`format` 5; °C, K, s, `"HH:MM"`; unknown or missing fields rejected), validated by the control crates' own checks before use, applied live at a cycle boundary (M1); [`reference.json`](../crates/costos-config/reference.json) is the reference installation. Names, units and help texts for the web interface are in `costos-web/src/system.rs` | Migrations between formats: none until the first release (an older document is refused, not converted) |
+| Settings | Strict JSON document (`format` 8; °C, K, s, `"HH:MM"`; unknown or missing fields rejected), validated by the control crates' own checks before use, applied live at a cycle boundary (M1); [`reference.json`](../crates/costos-config/reference.json) is the reference installation. Names, units and help texts for the web interface are in `costos-web/src/system.rs` | Migrations between formats: none until the first release (an older document is refused, not converted) |
 | Revisions | `settings/rev-NNNNNN.json`, each with number, time, author, the revision it was based on and a note; written atomically (temp file, fsync, rename, directory fsync); only valid documents are saved; restore saves an old revision as a new one; the newest 50 are kept; loading falls back past damaged revisions and reports them; draft → review → apply with the concurrent-edit check (7.3) | — |
 | First start | The reference installation is saved as revision 1 (with the HAT too: CoSTOS is set up for it first). If revisions exist but none is usable, the daemon refuses to start rather than replacing them | For other installations: outputs off and the setup wizard (7.2), not built |
-| Counters | `counters.json` (shadow mode: `counters-shadow.json`, so the would-be counting never mixes with the real one), atomic, every 10 min, at the end and on SIGTERM/SIGINT; a damaged file stops the start, so the statistics are never silently reset | — |
+| Counters | `counters.json` (shadow mode: `counters-shadow.json`, so shadow mode's counting never mixes with the real one), atomic, every 10 min, at the end and on SIGTERM/SIGINT; a damaged file stops the start, so the statistics are never silently reset | — |
 | Latched alarms | `alarms.json` (shadow mode: `alarms-shadow.json`): no circulation with its failure count, ΔT too high, night circulation and the pump inhibit, plus when saved. Written atomically **whenever they change** (rare, so no SD wear; a power cut right after an inhibit cannot lose it), loaded at the start so an inhibited pump stays off from the first second instead of getting three fresh starts. A damaged file stops the start (an inhibit is never silently lifted; deleting the file by hand is the only way past it). Settings → Alarms (W3), or the file `acknowledge-alarms` created in the state directory by hand, clears them, logged with who. The sensor alarm is not latched (it clears by itself), and the run timers start fresh | — |
 | Logging | Status line every N seconds; every change of the supervisor's interventions and of the alarms logged with its syslog priority (`log.rs`); in shadow mode every difference to the BX (start with reason, end with length) and the agreement per day. The same things go into the event log (7, slice 2) | — (`tracing` decided against, 6.4) |
 | Metrics | Every second to VictoriaMetrics, `costos_*` series, memory buffer compressed with zstd and saved across a restart, samples held until the clock is synchronized (6.5, M3) | — |
@@ -988,7 +989,7 @@ From its ESPHome configuration (`Software/hardware/interval.yaml` and friends):
 | Installation values (W2) | Web address, history days, metrics (address, buffer, clock wait), PWM frequency and the 1-Wire map are in the settings' `installation` section, edited on the web interface; the VictoriaMetrics token is the file `metrics-token` in the state directory, never in a revision. Read once at the start (`install.rs`); a revision that changes one makes `costosd` finish the second, save as at any stop and exit 75, so the restart policy starts it with the new values (the pump is off for about half a minute: the watchdog, then the start's self-test). No options for them (W4). The web address is required (the only way to change anything); one that can't be opened falls back to `0.0.0.0:8080`, logged, and `costos-bringup health` asks there too | — |
 | Settings by hand | **Removed** (W4): the web interface's settings pages do all of it (draft, review, apply, revisions, restore). Recovery is by files in the state directory: `users.json` deleted for a new setup code, `acknowledge-alarms` and `clock-set` created (`costosd --help`) | — |
 | Options | **Only for bring-up and development** (W4, section 1): no option runs the HAT, as the Docker image does (`costosd --state-dir /data`); `--sim` and its `--days`, `--speed` … (the simulator options are refused without it); `--shadow URL` (the BX's sensors only) or `--hat --shadow URL` (beside the HAT), `--vbus-*`, `--seconds`; `--hat-sim`; `--no-watchdog-test`; `--status-every` | — |
-| Web interface | At the settings' `installation.web` (default `0.0.0.0:8080`): the live overview, per-second history in memory with `GET /api/history` and the charts at `/history` (longer ranges, up to a year, read from VictoriaMetrics with `GET /api/history/long` where it is set up), the event log at `/events`, login, and the settings pages (Installation, Sensors, System, Alarms, Clock, Revisions, Users) with draft → review → apply (7, W2–W5) | Manual mode, the wizard (7) |
+| Web interface | At the settings' `installation.web` (default `0.0.0.0:8080`): the live overview, per-second history in memory with `GET /api/history` and the charts at `/history` (longer ranges, up to a year, read from VictoriaMetrics with `GET /api/history/long` where it is set up), the event log at `/events`, login, and the settings pages (Installation, Sensors, System, Integrations, Alarms, Manual mode, Clock, Time display, Revisions, Users, API tokens, Backup, Diagnostics) with draft → review → apply (7, W2–W5) | Manual mode, the wizard (7) |
 | Backup | Settings → Backup (`costos-web/src/backup.rs`): one JSON file with the settings in use, `users.json` and `tokens.json` (hashes only), the counters of both modes and, only when the box is ticked, the metrics token, the mail password and the MQTT password in clear. Restore: the settings go into the draft (note "restore from the backup of …"), users and tokens are replaced at once (everyone logs in again), the secrets are written, and the counters go to `costosd` as the request file `restore-counters.json`, taken within a second (`CycleState::with_counters`, the running pump undisturbed). Downloads and restores are events. Not in a backup: earlier revisions, the history, the events, latched alarms, the metric backlog | — |
 | Alarm mails | Off by default; Settings → Integrations; from the event log through a thread of their own (6.7, `mailer.rs`); an unclean stop is detected by the `running` marker | — |
 | Container | `Dockerfile`: static musl binary, image `FROM scratch`, amd64 and arm64, published by CI as `ghcr.io/isarrider/costos` | — |
@@ -1042,7 +1043,7 @@ which is what a solar controller follows, is the same in UTC all year;
 local noon moves by an hour twice a year, the sun doesn't. A time stored
 in UTC means the same thing forever, whoever reads it where.
 
-**Display settings** (`display` section, format 7; Settings → Time
+**Display settings** (`display` section, since format 7; Settings → Time
 display): `browser` (on: each browser converts to its own zone) and
 `zone` (an IANA name such as `Europe/Berlin`, or `UTC`: for mails, and
 for the web when `browser` is off). New installation: browser on, UTC;
@@ -1144,7 +1145,7 @@ supply).
   was sent.
 - **Protocol**: VictoriaMetrics' Prometheus import endpoint
   (`/api/v1/import/prometheus`), text format with explicit millisecond
-  timestamps, optional basic auth or bearer token. One request per second in
+  timestamps, optional bearer token. One request per second in
   normal operation.
 - **Metric names follow the vbus2influx scheme with the prefix `costos`.**
   vbus2influx writes Influx line protocol with measurement `vbus2influx`
@@ -1160,7 +1161,8 @@ supply).
   - Values the RESOL never had (ΔT, heat output, active function, fault and
     safety flags, buffer state) get new names under the same prefix, for
     example `costos_delta_t`, `costos_sensor_fault_01`.
-  - **Pump feedback** (iPWM / Grundfos PWM feedback, 5.3) is logged per
+  - *Planned, waits for a pump with a feedback output on the bench:*
+    **pump feedback** (iPWM / Grundfos PWM feedback, 5.3), logged per
     pump output, numbered like the relays, whenever a feedback input is
     configured:
     - `costos_pump_feedback_01`: the raw feedback duty in %, averaged over
@@ -1176,8 +1178,10 @@ supply).
     - A mismatch between commanded and reported state (stop commanded but
       running, run commanded but stand-by or no power) also raises an
       alarm (`costos_alarm{kind}`, 6.2).
-  - **PWM output readback** (6.2, "PWM output check"):
-    - `costos_pump_output_duty_01`: the duty measured at the terminal, %.
+  - **PWM output readback** (6.2, "PWM output check"), with the HAT:
+    - `costos_pwm_readback_percent`: the duty measured at the terminal, %;
+      `costos_pwm_readback_ok`, `costos_pwm_mismatches_total` and
+      `costos_pwm_trip` say whether it matches what was asked for.
     - `costos_watchdog_selftest_ok`: 1 if the last self-test passed (the
       start's, or the nightly one), 0 if it failed.
     - `costos_watchdog_timeout_seconds`: the watchdog timeout measured by
@@ -1187,7 +1191,9 @@ supply).
     - `costos_watchdog_selftests_total`, `costos_watchdog_selftest_age_seconds`:
       tests so far and the age of the last one; an age well above a day
       means the nightly test never finds a quiet moment.
-  - **Supply voltage** (6.2, "supply under-voltage"):
+  - *Not built as series* (the Pi's under-voltage flag is on Settings →
+    Diagnostics, now and since the boot): **supply voltage** (6.2,
+    "supply under-voltage"):
     - `costos_supply_undervoltage`: 1 while the Pi reports under-voltage,
       else 0.
     - `costos_supply_undervoltage_events_total`: how often it was seen
@@ -1341,8 +1347,9 @@ readings do not.
   `packaging/costosd.default`; installing it is in bring-up 5.
 - **Docker** works too (the image is built by CI for amd64 and arm64,
   with the bring-up tool), `--privileged` for the HAT.
-- Open: release binaries (aarch64, armv7) and a tarball or `.deb` with
-  the unit, built by GitHub Actions.
+- **No release binaries** (a tarball or `.deb`): decided against on
+  22 Dec 2026, the Docker image is what runs. The systemd unit stays for
+  whoever builds `costosd` themselves.
 
 
 ### 6.7 E-mail notifications
@@ -1406,15 +1413,18 @@ Assistant goes through the HTTP API with a token (7.5).
 
 | Part | How | Rating |
 |---|---|---|
-| Settings | `mqtt` section of the settings document (**format 6**, `costos_config::mqtt`): on/off, broker host and port (1883), user, client id (1–23 letters, digits, `-`, `_`; MQTT 3.1.1's limit), topic (`costos`), discovery on/off and its prefix (`homeassistant`), the interval for the values (10 s, 1–3600). Checked before a revision is accepted. Applied live: a change closes the session and opens a new one, no restart | 🟢 tested |
+| Settings | `mqtt` section of the settings document (`costos_config::mqtt`): on/off, broker host and port (1883, with TLS usually 8883), TLS on/off and the CA certificate for an own CA (format 8, 22 Dec 2026), user, client id (1–23 letters, digits, `-`, `_`; MQTT 3.1.1's limit), topic (`costos`), discovery on/off and its prefix (`homeassistant`), the interval for the values (10 s, 1–3600). Checked before a revision is accepted. Applied live: a change closes the session and opens a new one, no restart | 🟢 tested |
 | Password | Its own file `mqtt-password` in the state directory (0600), set or removed on the page, never shown, never in a revision, in the backup only with the secrets box ticked (like the mail password, 6.7) | 🟢 |
 | Settings page | `/settings/mqtt` (`costos-web/src/mqtt.rs`, `page.rs`): the form (draft → review → apply), the password, and **Test the connection**: a plain MQTT 3.1.1 CONNECT with the saved settings and client id `<id>-test`, 5 s timeout, then the broker's answer in words (accepted, bad user name or password, not authorised, …). Publishes nothing | 🟢 tested against a fake broker and Mosquitto |
 | Topics | `<topic>/status`: `online` / `offline`, retained; `offline` is also the **last will**, so the broker sends it when CoSTOS disappears without a word (power cut, crash). `<topic>/state`: one JSON object, retained: `s1`…`s10` (°C, null when unconfigured or faulty), `pump_percent`, `requested_percent`, `pump_on`, `delta_t`, `heat_w` (0 while the pump is off; null only while it runs and the output can't be computed), `store_kwh`, `heat_kwh`, `pump_kwh`, `pump_hours`, `pump_starts`, `alarm`, `alarms` (the active ones as text; both without the store-maximum notice, so an alarm automation doesn't fire on every sunny afternoon), `store_max` (the notice), `inhibit`, `intervention`, `interventions`, `latched`, `manual` (manual mode's %, null when automatic), `mode` (normal, shadow …), `time` (ISO 8601 in UTC, `2026-12-22T00:14:05Z`) | 🟢 |
 | When | The state every interval, and **at once** when the pump starts or stops, an alarm comes or goes, the inhibit or an intervention changes, manual mode starts, changes or ends. QoS 0 for the state (the next one follows soon), QoS 1 for `offline` at a clean stop | 🟢 |
 | Discovery | With discovery on: one retained config per entity at `<prefix>/<component>/<client id>/<key>/config`, all on one device "CoSTOS" (manufacturer, model, software version), availability from `<topic>/status`. Sensors: S1–S10 (only the configured ones; an unconfigured one gets an empty config, which removes it from Home Assistant), pump %, ΔT, heat output (W), store energy, heat and pump energy (kWh, `total_increasing`, for the energy dashboard), pump hours, pump starts, alarms (text). Binary sensors: pump on, alarm, store maximum reached (device class `heat`), inhibit, intervention, manual mode (templates give Home Assistant's own `ON`/`OFF`). Entity ids are suggested with `default_entity_id` (`sensor.costos_s1`, …), which replaced `object_id` in Home Assistant 2025.10. Sent at every connect and again when the set of configured sensors changes | 🟢 |
-| Never in the way | `costosd` `mqtt.rs`: the `rumqttc` client (plain TCP, no TLS features compiled in) runs its connection in its own thread `costos-mqtt-conn`; the publishing side only reads the web interface's latest snapshot and uses `try_publish`, which never waits. A broker that is gone is retried from 1 s, doubling to 60 s, logged once per outage (`mqtt: …` lines in the journal). A stop ends it within about a second | 🟢 tested (no broker: stop in < 1 s) |
+| **TLS** (22 Dec 2026) | Off by default (a broker in the own network). On, the broker's certificate is **always** checked: against the public CAs (Mozilla's list, built in), or, if one is pasted, only against the own CA. The name in the settings must be in the certificate. There is no "accept any certificate": it would hand the password to whoever answers. A failure says what to do (own CA missing, wrong name, expired or CoSTOS's clock wrong, the CA certificate used as the server's, not a TLS port). A private key pasted as the CA is refused and not stored | 🟢 |
+| The client | `costos-web/src/mqtt_client.rs`, ours: the five packets a publisher needs, over TCP or TLS, for the daemon and the connection test alike. Until 22 Dec 2026 it was the crate `rumqttc`; its TLS feature brings a `rustls-webpki` with three open advisories (RUSTSEC-2026-0049, -0098, -0099), which cargo deny refuses (8.9), and there is no newer release. TLS is the `rustls` with `ring` the alarm mails use. A ping goes out every 15 s, also while values do; no answer for 10 s is a lost connection | 🟢 |
+| Never in the way | `costosd` `mqtt.rs`, a thread of its own that only reads the web interface's latest snapshot; connecting (name, TCP, TLS, login, 5 s each at most) happens in a second one, so a stop never waits for it. A broker that is gone is retried from 1 s, doubling to 60 s, logged once per outage (`mqtt: …` lines in the journal). A stop ends it within about a second | 🟢 tested (no broker: stop in < 1 s) |
 | Tested end to end | Mosquitto 2.0.18 with a user and password, `costosd --sim`: `costos/status online`, 24 discovery configs (S6–S10 removed as unconfigured in the simulator), the state every interval; after `kill -9` of costosd the broker published `offline` (the last will) | 🟢 |
-| Not built | TLS to the broker (use a broker in the own network, or a local bridge); commands (set values, acknowledge) over MQTT; the metrics events (6.5) as MQTT alarms | 🟡 |
+| TLS tested | Unit tests against a TLS server with certificates made on the spot (needs the `openssl` command): own CA by name and by address; public CAs only, another CA of the same name, wrong name, expired, CA as server certificate: each refused before the login is sent. Mosquitto 2 over TLS with a password: 100 s without values (pings only), `kill -9` (the broker publishes `offline`), the broker restarted (back after 2 s), the broker frozen (noticed, back once it runs), a clean stop (`offline`, 1.3 s) | 🟢 |
+| Not built | Commands (set values, acknowledge) over MQTT; client certificates; the metrics events (6.5) as MQTT alarms | 🟡 |
 
 **In Home Assistant**: the Mosquitto broker app (add-on) and the MQTT
 integration with discovery on (its default); a user for CoSTOS in the
@@ -2627,7 +2637,7 @@ about 10 min on two cores.
 | costos-core | 421 | 389 | 27 | 58 (60 with its own tests only) | 5 equivalent |
 | costos-cycle | 34 | 26 | 8 | 11 | 0 |
 | costos-pt1000 (22 Dec) | 364 | 341 | 9 | 73 | 14 equivalent |
-| costos-hal (22 Dec) | 376 | 274 + 50 that hang a test | 39 | 73 | 5 equivalent, 8 hardware only |
+| costos-hal (22 Dec) | 376 | 274 + 50 that hang a test | 39 | 73 | 5 equivalent; 8 more only with `gpio-sim` (below) |
 
 A mutant that makes a test hang (a loop that never sleeps or never
 stops, mostly in the S1 and simulator threads) is counted by
@@ -2689,11 +2699,22 @@ result is the same either way):
 | `costos-pt1000` `edges::synth`: `uniform() < late_p` → `<=` | | a draw exactly equal to the probability |
 | `costos-hal` `pump::judge` 0 %/100 % (`<`, `>` → `<=`, `>=`); `onewire` and `linux` wait loops (`<` → `<=`); `sim` watchdog timing (`<` → `<=`) | | one exact value, or one more 20 ms sleep |
 
-**Hardware only** (8 in `costos-hal::linux`): the GPIO lines through
-`gpiocdev` (finding a line, setting an output, reading an input and its
-active level, capturing edges and their direction). They need a real
-GPIO chip; the bring-up tests check them on the HAT (`costos-bringup`,
-bring-up 3), which a kernel `gpio-sim` in CI could also do one day.
+**The GPIO lines on the kernel's simulated chip** (22 Dec 2026). Eight
+mutants in `costos-hal::linux` were out of reach: finding a line, setting
+an output, reading an input and its active level, capturing edges and
+their direction all need a GPIO chip. The kernel has a simulated one for
+exactly this, `gpio-sim`: a real character device with real interrupts and
+time stamps, whose lines a test sets and reads through sysfs. The test
+`gpio_sim_every_line_of_the_hat` makes a chip with the Pi's lines
+`GPIO0`–`GPIO27` and checks every output (low when opened, then as set, each
+on its own pin), the inputs, both edges in order with their spacing, edges
+from before the window being dropped, the inverted input, a line already
+held, and a line that doesn't exist. It needs root and the module, so it is
+`#[ignore]`d and runs in CI (job *GPIO on the kernel's simulator*, which
+installs `linux-modules-extra` for the runner's kernel). A mutation run of
+`linux.rs` there: 51 mutants, 41 caught, 9 not compilable, 1 missed (the
+equivalent wait loop above). What only the board can show is left to the
+bring-up (3): that the lines are wired to what the names say.
 
 ### 8.9 Dependency check (`cargo deny`)
 
@@ -2829,6 +2850,98 @@ To repeat: `cargo build --release -p costosd`, then
 `python3 tools/crash/crash.py --rounds 500`; logs and `summary.json` in
 `tools/crash/out/`.
 
+### 8.11 Shadow-mode rehearsal (`tools/rehearsal/`)
+
+**Why.** Shadow mode is the first thing that runs on the real Pi, beside a
+real vbus2influx, for weeks. What goes wrong there costs days each time.
+So it was rehearsed first (22 Dec 2026): the Docker image, started as the
+README says, against a stand-in for vbus2influx.
+
+**The stand-in** (`fakevbus.py`) sends what vbus2influx's own source
+sends: the same JSON fields in the same order, a new value every 5 s, the
+all-zero placeholder before the first packet, the last value with its old
+time when the VBus goes quiet. The values come from the recorded BX days
+(8.1).
+
+**Part 1: everything that can go wrong** (`faults.py`, real time, about
+20 min). A midday second with the pump running; each fault must show on
+S1/S2 with the right name **and** switch the decision to 0 %, and the
+values must be back within seconds.
+
+| Case | Shown as | Back after | Rating |
+|---|---|---|---|
+| CoSTOS started before vbus2influx | ReadError, pump 0 %; web page up | 0.8 s | 🟢 |
+| placeholder before the first VBus packet | Stale | 1 s | 🟢 |
+| HTTP 500, another program on the port, half the JSON, connection lost in the answer or killed while answering | ReadError | 1 s | 🟢 |
+| accepts and never answers; an answer that never ends | ReadError; the control second isn't held up | 1 s | 🟢 |
+| 0.6 s per answer (a loaded Pi) | nothing: works | — | 🟢 |
+| S1 open (888.8), S2 shorted (−888.8), a value `null`, a field missing | OpenCircuit, ShortCircuit, Missing; the others stay | 1 s | 🟢 |
+| VBus cable off (last value stays) | Stale after 60 s | 1 s | 🟢 |
+| the same, and the clock is set back an hour | **counted as fresh** until the clock had caught up; now Stale after 60 s by the monotonic clock | 1 s | 🔴 → 🟢 |
+| live data from a machine whose clock is an hour ahead | accepted | — | 🟢 |
+| vbus2influx stopped | ReadError | 1 s | 🟢 |
+| `kill -9` of CoSTOS | Docker restarts it; values after 1 s; up to 10 min of counters lost, as designed (8.10) | 1 s | 🟢 |
+| `docker stop` | exit 0 after 1.3 s | — | 🟢 |
+| **port 8080 taken** by another service | **no web interface at all**, and the port could only be changed in it; now the first free port from 8081 to 8089, said in the log, and the health check asks there | — | 🔴 → 🟢 |
+
+After every fault the pump waits out its minimum off time (60 s), as it
+should. The longest gap between two control seconds through all of it was
+1.0 s; the container needs 12–17 MB and 0.2 % of a core.
+
+**Part 2: the seven recorded days** (`days.py`). `costosd` runs shadow mode
+in real time only and nothing in it knows it is a test, so its clock is
+sped up from outside (`libfaketime`, 40×): a day in 36 min, a request every
+second of it. Each day twice: with S1's offset at 0, which must agree with
+`costos-replay`'s result (8.1), and with the reference settings (+8 K),
+which is what the owner sees.
+
+Share of the day on which CoSTOS and the BX agree on on and off:
+
+| Day | `costos-replay` | Offset 0: agree, speed CoSTOS − BX | +8 K, first run | +8 K, now: agree | … CoSTOS alone on | … speed CoSTOS − BX |
+|---|---|---|---|---|---|---|
+| 9 July | 99.99 % | 🟢 100.0 %, −0.9 | 🟡 99.4 %, false alarm | 🟢 99.4 % | 8 min | +65.3 |
+| 13 July | 99.99 % | 🟢 100.0 %, −2.0 | 🔴 98.0 %, **inhibited itself** | 🟢 99.6 % | 6 min | +63.3 |
+| 3 Aug | 99.98 % | 🟢 100.0 %, +3.9 | 🔴 96.7 %, **inhibited itself** | 🟢 89.1 % | 157 min | +70.4 |
+| 17 Aug | 99.49 % | 🟢 99.5 %, +11.0 | 🔴 91.0 %, **inhibited itself** | 🟢 91.0 % | 129 min | +28.0 |
+| 16 Sept | 99.99 % | 🟢 100.0 %, −0.2 | 🔴 97.3 %, **inhibited itself** | 🟢 94.1 % | 84 min | +55.1 |
+| 6 Nov | 100.00 % | 🟢 100.0 %, – | 🟢 100.0 % | 🟢 100.0 % | 0 min | – |
+| 14 Nov | 99.97 % | 🟢 100.0 %, −2.3 | 🟡 99.0 %, false alarm | 🟢 99.0 % | 14 min | +53.4 |
+
+Speeds in percentage points while both run. The BX is never on alone any
+more. Some days agree *less* than in the first run: there the inhibit
+had cut CoSTOS's evening or midday run short.
+
+**What it found.** With the default +8 K CoSTOS starts minutes before the
+BX. The function checks judged CoSTOS's *wish*: "running", and nothing
+circulated, because the BX's pump was still off. So a **false "no
+circulation" on 6 of the 7 days**, a false "flow and return swapped" on
+one, and on four days three failures in a row, after which CoSTOS
+**inhibited its own pump** and decided "off" until someone acknowledged it:
+the end of any comparison, in the first sunny week. The heat counter multiplied
+the real S4 − S5 by the flow of a speed nobody ran. Now both follow the pump
+that really runs (`CycleState::with_actual`),
+and the counter shows the real heat.
+
+The second run still had two false "no circulation" alarms, on the evenings
+of 9 and 13 July, the latter ending in an inhibit again. The pump really
+ran, but slowly, and the flow lagged about 8 K behind the collector; with
++8 K on top that is more than the check's 10 K. The limit had been proven
+on the recording without the offset, so a positive S1 offset is now added
+to it (`costos-cycle`, `monitor_with_offset`). The third run is silent, and
+a test keeps it so: all recorded days with the reference settings must raise
+no alarm (`crates/costos-replay/tests/monitor.rs`, one second instead of 36
+minutes a day).
+
+**What to expect**, and not to worry about: with +8 K the two agree on on
+and off for 89 to 100 % of a day, the rest is CoSTOS starting earlier and
+stopping later; and CoSTOS's *speed* climbs towards 100 % because its wish
+changes nothing (section 9, expected differences).
+
+To repeat: build the image (or `docker pull`), then
+`python3 tools/rehearsal/faults.py --image ghcr.io/isarrider/costos`; and
+`cargo build --release -p costosd -p costos-replay`, the package
+`faketime`, `python3 tools/rehearsal/days.py`.
+
 ## 9. Migration from the DeltaSol BX Plus
 
 | Phase | What runs | Exit criteria |
@@ -2913,10 +3026,11 @@ What `costosd` does in shadow mode (`crates/costosd/src/vbus.rs`,
 | Step | Detail |
 |---|---|
 | Read | Once per second `GET` on the endpoint (0.8 s timeout); vbus2influx itself has a new value about every 5 s. `temperature_01`..`05` are S1–S5 (`--vbus-sensors` to change); `temperature_06`..`08` are S6–S8 of the heating circuit, shown in the web interface only, never used by the control (`--vbus-extra`, 0 = none) |
-| Faults | Endpoint down or not JSON → read error; `time` older than 60 s (`--vbus-stale`) → stale; vbus2influx's all-zero placeholder before its first VBus packet → stale; RESOL 888.8 / −888.8 → open / short. Every fault acts like a broken sensor: no value, pump off where it matters |
+| Faults | Endpoint down or not JSON → read error; `time` older than 60 s (`--vbus-stale`), or unchanged for that long → stale; vbus2influx's all-zero placeholder before its first VBus packet → stale; RESOL 888.8 / −888.8 → open / short. Every fault acts like a broken sensor: no value, pump off where it matters |
 | Decide | The same `costos_cycle::step` as everywhere; nothing is switched |
-| Compare | Each second: both off, both on, CoSTOS only, BX only, or no BX data (`relay_01`, `PWM_0_10V_A`). A difference is logged when it starts, with CoSTOS's reason (ΔT and status, store maximum, speed, anti-seize, supervisor, inhibit), and when it ends, with its length. Each status line has the day's agreement in %, the minutes per difference and the mean speed difference while both run; at local midnight the day's totals |
-| Counters | `counters-shadow.json`: what CoSTOS would have counted, kept apart from the real counters |
+| Compare | Each second: both off, both on, CoSTOS only, BX only, or no BX data (`relay_01`, `PWM_0_10V_A`). A difference is logged when it starts, with CoSTOS's reason (ΔT and status, store maximum, speed, anti-seize, supervisor, inhibit), and when it ends, with its length. Each status line has the day's agreement in %, the minutes per difference and the mean speed difference while both run; at midnight UTC the day's totals |
+| Function checks, heat | Judged by the pump that really runs, the BX's relay and PWM (`CycleState::with_actual`), since 22 Dec 2026: the temperatures answer to that pump, not to CoSTOS's wish. Before, CoSTOS raised a false "no circulation" on 6 of 7 recorded days and inhibited itself on four (8.11) |
+| Counters | `counters-shadow.json`: heat, pump hours and starts of the real loop (the BX's pump), kept apart from the counters of CoSTOS's own runs. What CoSTOS would have done differently is the comparison's job |
 
 **Expected differences**, so they aren't mistaken for errors:
 
@@ -2924,7 +3038,7 @@ What `costosd` does in shadow mode (`crates/costosd/src/vbus.rs`,
 |---|---|---|
 | CoSTOS starts earlier and stops later | The reference settings correct S1 by +8 K (8.4); the BX decides on the uncorrected reading. To compare the logic like for like, set S1's offset to 0 on Settings → Sensors, review and apply with a note such as "shadow: no S1 offset" (used from the next second) | 🟢 understood |
 | CoSTOS runs 10 s around 12:00 on days without a solar run, and 60 s at its first start | Anti-seize run and weekly purge; the BX has its blocking protection off since 16 Sep (8.1) | 🟢 understood |
-| Speed differs while both run | CoSTOS's PI control on ΔTset 10 K against the BX's steps on its ΔTsoll (8.1: probably 12–14 K, value still to come) | 🟡 the comparison measures exactly this |
+| **CoSTOS's speed climbs far above the BX's, often to 100 %** (on the recorded days +53 to +70 points on average) | Nobody listens: CoSTOS asks for more flow to bring ΔT down to 10 K, the pump keeps the BX's speed, ΔT stays, and the controller's integral part winds up. The +8 K on S1 makes it certain, as CoSTOS then sees 18–20 K where the BX holds 10–12 K. With S1's offset at 0 the difference is −2 to +4 points (8.11). So in shadow mode compare **on and off**, not the speed; the direction (CoSTOS would run faster) is real, the size isn't | 🟢 understood |
 | A 5 s difference at about 14:58 on some days, the pump running | The BX switches its relay off for 4–6 s at 12:00 on its own clock while the pump runs, on about 4 days in 10 (since 23 Sep 2026; 8.1, SW3); CoSTOS doesn't copy it | 🟢 understood |
 | The BX stops 4–9 min into a late-morning run while CoSTOS runs on | The BX's early stop with the loop still warm (8.1, SW3): no rule on S1, S2, S4, S5 reproduces it without stopping wrongly elsewhere; CoSTOS's own rule keeps the heat that S4 − S5 shows arriving | 🟢 understood, not copied |
 
@@ -2965,8 +3079,7 @@ fallback.
    `costos-config` (settings document, validation, revision store, draft
    and diff), `costosd` on the HAT, the simulator and in shadow mode,
    with persisted counters and alarms, live settings (M1), the buffered
-   push (M3), the Docker image, systemd (6.3). Open: release binaries
-   and a `.deb` (M3).
+   push (M3), the Docker image, systemd (6.3, 6.6).
 5. Web interface: overview, setup wizard, all settings pages, users/login,
    manual mode. *Done* except the setup wizard (7).
 6. Shadow mode on the real system. *Ready* (`--shadow`, 9); waits for the
@@ -3071,7 +3184,7 @@ the two don't collide (older commit messages still use the old names).
 | SW1 | ~~Speed control (PI)~~ | **Done**: `costos-core::speed`, PI (default) or BX-like steps, setpoint 10 K, minimum 30 %, start profiles; replay runs it and reports speeds | — | — | 🟢 |
 | SW2 | ~~Store maximum~~ | **Done**: `costos-core::store_max`, 60 °C / 2 K by default. The reference installation's BX value is still to be read off (section 11) | — | — | 🟢 |
 | SW3 | ~~The 14 early BX stops (8.1)~~ | **Done** (2026-12-14, `tools/vbus/sw3_early_stops.py`): 14 of them are a 5 s relay pause at 12:00 BX time on some days since 23 Sep, not stops; 2 are the same rule at the threshold; 8 late-morning stops fit no rule that doesn't stop wrongly elsewhere (H1, H4 tested on all 147 days). CoSTOS keeps its rule (8.1); both kinds are listed as expected shadow differences (9) | — | — | 🟢 |
-| SW4 | ~~Offset calibration per sensor~~ | **Done**: one offset per sensor in `costos-cycle`, applied before control **and** supervisor (scenario in 8.3), set in the settings document (at most ±20 K); the reference installation has S1 +8 K. Open only: offsets for the other sensors from the recorded BX readings once the DS18B20s measure beside them in HAT + shadow (H5) | H5 | small | 🟢 |
+| SW4 | ~~Offset calibration per sensor~~ | **Done** (with a gain since SW11): one offset per sensor in `costos-cycle`, applied before control **and** supervisor (scenario in 8.3), set in the settings document (at most ±20 K); the reference installation has S1 +8 K. Open only: offsets for the other sensors from the recorded BX readings once the DS18B20s measure beside them in HAT + shadow (H5) | H5 | small | 🟢 |
 | SW5 | ~~Start profiles and the purge~~ | **Done**: kick, ramp and soft kick (`start_profile`); anti-seize and purge follow the profile. The normal start uses it with the speed control (SW1) | — | — | 🟢 |
 | SW6 | ~~Export the BX PWM A series~~ | **Done**: PWM A is the eighth column of the replay days, and the findings are in 8.1. The speed is compared once SW1 exists | — | — | 🟢 |
 | SW7 | Best ΔTset for the yield | **Done** (8.2): ΔTset default **10 K**, minimum speed **30 %**, ΔTon/ΔToff 5 / 2 K; the coil is no bottleneck; incidence angle +3.8 %; trees about 30° high to the south fitted to the recorded hours, realistic year about **1900 kWh**. Open: the rest of the November gap (frost, fog, collector start), spring check next year | spring data | small | 🟢 |
@@ -3080,7 +3193,7 @@ the two don't collide (older commit messages still use the old names).
 | SW10 | ~~Recalibrate the yield model and rerun 8.2~~ | **Done** (2026-12-14): `yield_sim.py` with `costos-sim`'s calibration (`check`, `sw10`), checked against July–November 2026 (totals fit once 2026's 21–41 % extra sunshine is taken into account), all sweeps rerun, charts redrawn (8.2). The optimum moved as expected but stays flat: 6–8 K at 40–50 % gains about 7 kWh of electricity a year. Defaults unchanged for shadow mode; 8 K / 40 % recommended after the changeover | — | — | 🟢 |
 | W9 | ~~Manual mode~~ | **Done** (2026-12-21, 7.1): the pump off/on/% for 1 min … 12 h, in front of the supervisor, ends by itself, not saved. Open: other outputs (when there are any), over the API / MQTT (deliberately not yet) | — | — | 🟢 |
 | W8 | ~~Diagnostics page~~ | **Done** (2026-12-21, 7.1): Settings → Diagnostics, as text and JSON too. Open: an update check (deliberately not: no calls home) | — | — | 🟢 |
-| W7 | ~~MQTT with Home Assistant discovery~~ | **Done** (2026-12-21, 6.8): off until switched on in the settings, read only, last will, discovery with one device, test button, password in its own file. Open: TLS, commands | — | — | 🟢 |
+| W7 | ~~MQTT with Home Assistant discovery~~ | **Done** (2026-12-21, 6.8): off until switched on in the settings, read only, last will, discovery with one device, test button, password in its own file. TLS with a checked certificate since 2026-12-22. Open: commands | — | — | 🟢 |
 | D1 | ~~`AGENTS.md` / `GEMINI.md`~~ | **Done**: both point AI tools to CONTRIBUTING.md | — | — | 🟢 |
 | W1 | ~~Users and login~~ | **Done** (2026-12-08): 7.5 "Implemented" | — | — | 🟢 |
 | W2 | ~~Installation settings in the web interface~~ | **Done** (2026-12-13): the settings' `installation` section (web address, history days, metrics with the token in a secrets file, PWM frequency, the 1-Wire probes keyed by ROM ID with their offsets; `costos-config/src/installation.rs`), `costosd` running on it and restarting itself (exit 75) for a change it can only read at a start, the pages Installation (with the PWM note and guide), Sensors (found probes, values, clone chips, the Petrich box, assign, forget, add by ROM ID, S1's offset) and Review (6.3, 7, 7.3), the 1-Wire reader's scan and clone checks, the light / dark / auto switch on every page, `costos-bringup health` at the settings' web address. Tested over HTTP and end to end with the simulator and the simulated HAT. Not built from W2's list: the mockup's draft bar (the settings home says when a draft waits) | — | — | 🟢 |
@@ -3090,9 +3203,9 @@ the two don't collide (older commit messages still use the old names).
 | W4 | ~~Remove the production options~~ | **Done** (2026-12-14): `--metrics*`, `--no-clock-wait`, `--history`, `--web`, `--onewire`, `--pwm-hz`, `--acknowledge-alarms` and the settings commands are gone; the HAT is the default (`--hat` only says "beside the HAT" with `--shadow`); the simulator needs `--sim`; the bring-up flags stay (section 1). The web address is required, with a fallback to `0.0.0.0:8080` when it can't be opened. The `docker run` keeps only the volume, `--privileged`, `--network host`, `TZ` (dropped on 22 Dec 2026: CoSTOS works in UTC, 6.3), `--stop-timeout` and **`--restart unless-stopped`** (required: it starts CoSTOS after a reboot or power cut and restarts it after the stall guard, bring-up 6.4) | — | — | 🟢 |
 | M1 | ~~Live settings in `costosd`~~ | **Done** (2026-12-08): a new revision takes effect at the next cycle boundary without a restart, logged with its field-by-field diff; draft → review → apply, author and based-on revision in every revision, stale changes refused (7.3); the commands of 6.3 "Settings by hand" until the web interface. Tested with a running daemon changed by a second process. The web pages for the installation and the sensors: W2 (done); for the control settings: W5 (done). Installation changes restart costosd, which switches the outputs off meanwhile (W2) | — | — | 🟢 |
 | M2 | ~~Persist the latched alarms~~ | **Done**: `alarms.json` beside the counters, written when the latched state changes, restored at the start (the inhibit holds from the first second), cleared by an acknowledgement (Settings → Alarms, or the file `acknowledge-alarms`; 6.3). Tested: an inhibited pump stays off a whole sunny simulated day after a restart. Acknowledging from the web interface: W3 (done) | — | — | 🟢 |
-| M3 | ~~Runtime around the loop~~ | **Done**: SIGTERM saves the counters, Docker image (6.3), metrics push with a buffer (1 h uncompressed, then the time stamp once and zstd, 176×, 512 MB by default; VictoriaMetrics ≥ v1.114.0), saved across a restart, samples held (stamped from the boot, no time limit) until the kernel reports the clock synchronized or `clock-set` confirms a hand-set clock, then shifted to real time, web banners for an unsynchronized clock and a day without VictoriaMetrics (6.5); log priorities for the journal; systemd unit with notify and watchdog, sandboxed (6.6, bring-up 5); 1-Wire without bulk conversion slower but not faulty. Open: release binaries and a tarball/`.deb` from CI. Decided against: a continuous disk spill, `tracing` | — | small | 🟢 |
+| M3 | ~~Runtime around the loop~~ | **Done**: SIGTERM saves the counters, Docker image (6.3), metrics push with a buffer (1 h uncompressed, then the time stamp once and zstd, 176×, 512 MB by default; VictoriaMetrics ≥ v1.114.0), saved across a restart, samples held (stamped from the boot, no time limit) until the kernel reports the clock synchronized or `clock-set` confirms a hand-set clock, then shifted to real time, web banners for an unsynchronized clock and a day without VictoriaMetrics (6.5); log priorities for the journal; systemd unit with notify and watchdog, sandboxed (6.6, bring-up 5); 1-Wire without bulk conversion slower but not faulty. Decided against: a continuous disk spill, `tracing`, release binaries and a `.deb` (22 Dec 2026: the Docker image is what runs) | — | small | 🟢 |
 | M4 | ~~Hardware backend~~ | **Done in software**: `costos-hal` (Linux and simulated HAT, S1 and 1-Wire readers, pump with readback check, heartbeat only while cycles succeed, watchdog self-test at every start and every night (2026-12-10), a stall guard that exits a hung daemon outside systemd so Docker restarts it), `costosd --hat` (with `--shadow`: own S2–S10, the BX's S1 and decision, pump not driven), `costos-bringup` (docs/bring-up.md). Open: the bench test on the real RevB board, and the S1 offset after the changeover (bring-up 4.2) | the board | bench: 1 afternoon | 🟢 |
-| SW11 | Optional two-point calibration per channel | Gain and offset per channel in the settings document (`costos-config`), applied in `costos-cycle` before the offset; the web interface guides through it (connect 1000 Ω, confirm, connect about 1400 Ω, confirm). Recommended at least for S4/S5 (HAT D27, 4.1); now DS18B20s, so it is their ice-water / near-boiling calibration in H5 entered as gain and offset | H5, web interface | small | 🟡 |
+| SW11 | ~~Two-point calibration of the 1-Wire probes~~ | **Done** (2026-12-22): a gain beside each probe's offset (`installation.onewire.<rom>.gain`, 0.9–1.1; settings format 8), applied before the offset in `costos-cycle` (S2–S5) and `costosd` (S6–S10). **Settings → Sensors → Calibrate** (`costos-web/src/calibrate.rs`) guides through it: every probe in one bath, the reference temperature typed in, "take the low point", the hot bath, "take the high point", save as a draft. A point is the mean of the probe's last minute, taken only if all ticked probes were steady (within 0.32 K) and within 15 K of the bath; one bath gives an offset, two at least 30 K apart a gain and an offset. S1 needs none: the HAT measures its Pt1000 against its own reference resistors. To do once the DS18B20s are here (H5; bring-up 3.2) | H5 for the doing | — | 🟢 |
 | SW12 | Night check of S4 against S5 | S4 reads 0.4–1.0 K above S5 at night in the BX recording, more in summer than in November (8.1). Find out how much of it is real (heat from the store reaching the flow pipe) before an automatic night zeroing of the pair is considered; with the DS18B20s, compare after their calibration | H5 | small | 🟢 |
 | SW13 | ~~Pt1000 ramp decoder~~ | **Done**: `costos-pt1000` (edges → duty → exact ramp model → °C, two or three references, faults mapped), checked against Gemini's ngspice netlist; jitter table in 5.1. The GPIO edges (gpio-cdev v2, kernel timestamps), the round schedule (references 1.0/1.5/2.0 kΩ interleaved with sensor windows, 30 ms settle, 350 ms window) and the averaging (A + D4, 5.1) are in `costos-hal` (M4). Open: the bench test (`costos-bringup s1`, bring-up 3.4) | the RevB board | — | 🟢 |
 | SW14 | ~~Sensors S9 and S10 in the software~~ | **Done**: five measured-only slots S6–S10 everywhere (snapshot, web view, metrics `costos_temperature_09` / `_10`, the history's sample and codec with 10 temperatures, the history page's second chart "heating and fresh water", the diagram with cold and hot water at the store top); `--vbus-extra` takes 3–5 numbers; in HAT + shadow the BX's open inputs 9/10 are dropped from the passthrough. **Draw detection** (`costosd` `draw`): start when S10 rises or S9 falls 1 K within 10 s, end when a pipe moves 1 K back; metrics `costos_hot_water_draw`, `_draws_today`, `_draw_minutes_today`, a log line per draw, a row in the counters card. Open: tune the thresholds with the first weeks of real data, and let the flow recheck (8.4, `tools/flow/flow_recheck.py`) use the draw times instead of the hourly estimate | H5 (data) | small | 🟢 |

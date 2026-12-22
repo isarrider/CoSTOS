@@ -40,7 +40,8 @@ Built (✅) and planned (🔲):
   output and watchdog self-test.
 - ✅ **Sensors** on the [HAT](docs/HAT.md): the collector as a Pt1000
   (discrete ramp front end), the rest DS18B20 1-Wire probes on two buses,
-  with a genuine-or-clone check. In shadow mode: the RESOL's own sensors
+  with a genuine-or-clone check and a guided two-point calibration (ice
+  water, hot water). In shadow mode: the RESOL's own sensors
   over VBus through vbus2influx.
 - ✅ **Web interface** for everything: live system diagram, history
   (own per-second memory, longer from VictoriaMetrics), events, and all
@@ -67,7 +68,8 @@ Built (✅) and planned (🔲):
   [Web interface](docs/ARCHITECTURE.md#71-pages).
 - ✅ **MQTT with Home Assistant discovery**, optional and off until
   switched on in the settings: every value appears in Home Assistant as
-  one "CoSTOS" device, read only. See
+  one "CoSTOS" device, read only; TLS with a checked certificate for a
+  broker elsewhere. See
   [MQTT and Home Assistant](docs/ARCHITECTURE.md#68-mqtt-and-home-assistant),
   and [docs/home-assistant.md](docs/home-assistant.md) for a dashboard
   card and automations (alarm, inhibit, offline, manual mode left on).
@@ -75,7 +77,7 @@ Built (✅) and planned (🔲):
   with the safety supervisor still in charge; ends by itself, not kept
   over a restart, shown as a banner. See
   [Pages](docs/ARCHITECTURE.md#71-pages).
-- 🔲 A setup wizard for other installations, built-in TLS
+- 🔲 A setup wizard for other installations, TLS for the web interface
   ([open work](docs/ARCHITECTURE.md#102-open-work)).
 
 ## Hardware
@@ -138,14 +140,15 @@ So far:
 | `crates/costos-pt1000` | Pt1000 measurement for the discrete HAT front end: GPIO pulse timestamps to °C (outlier rejection, exact comparator-ramp model, self-test calibration from two or three references, Callendar–Van Dusen), checked against the board's ngspice netlist; jitter example | 🟢 ready for the bench test |
 | `crates/costos-hal` | The HAT's hardware layer: every line behind small traits, implemented for Linux (GPIO character device with kernel edge timestamps, sysfs PWM, kernel 1-Wire with bulk conversion) and as a simulated HAT; the S1 reader (reference calibration every few seconds), the 1-Wire reader (power-on value, jumps, CRC), the DS18B20 genuine/clone check (ROM and scratchpad only), pump PWM with readback check, the heartbeat that only beats while control cycles succeed, and the watchdog self-test | 🟢 waiting for the board |
 | `crates/costos-bringup` | Bench tests of a new HAT with 🟢🟡🔴 verdicts: S1 against a resistor, the 1-Wire sensors and their map, the watchdog with the pump terminal, the PWM, the relay; all also with `--sim` ([bring-up](docs/bring-up.md)) | 🟢 waiting for the board |
-| `crates/costos-web` | The web interface: server-rendered pages (maud, axum), live system diagram over Server-Sent Events with htmx, JSON API, its own per-second history in memory with charts (`/history`, `/api/history`), longer ranges read from VictoriaMetrics (`/api/history/long`), the event log, every settings page, users and login (Argon2id, first user with a one-time setup code from the log, sessions, CSRF, guessing guard), API tokens, backup; assets embedded, no JavaScript build | 🟢 done except manual mode and the setup wizard |
+| `crates/costos-web` | The web interface: server-rendered pages (maud, axum), live system diagram over Server-Sent Events with htmx, JSON API, its own per-second history in memory with charts (`/history`, `/api/history`), longer ranges read from VictoriaMetrics (`/api/history/long`), the event log, every settings page, manual mode, diagnostics, users and login (Argon2id, first user with a one-time setup code from the log, sessions, CSRF, guessing guard), API tokens, backup; assets embedded, no JavaScript build | 🟢 done except the setup wizard |
 | `crates/costos-config` | The settings document (strict JSON, validated by the control crates' own checks), generic and reference defaults ([`reference.json`](crates/costos-config/reference.json)), revision store with atomic writes, author, draft → review → apply, field-by-field diff, restore and fallback; `costosd` uses a new revision from its next control second | 🟢 |
-| `crates/costosd` | The daemon: settings, counters and latched alarms from the state directory (an inhibited pump stays off across restarts until acknowledged on Settings → Alarms), the control loop against a backend (the simulator; the BX's values from vbus2influx for **shadow mode** with a second-by-second comparison; or the HAT, the default, beside the BX with `--hat --shadow`), the VictoriaMetrics push with its buffer, alarm mails, status lines, logged interventions, alarms and differences to the BX; Docker image `ghcr.io/isarrider/costos` | 🟢 shadow mode ready, HAT backend waiting for the board |
+| `crates/costosd` | The daemon: settings, counters and latched alarms from the state directory (an inhibited pump stays off across restarts until acknowledged on Settings → Alarms), the control loop against a backend (the simulator; the BX's values from vbus2influx for **shadow mode** with a second-by-second comparison; or the HAT, the default, beside the BX with `--hat --shadow`), the VictoriaMetrics push with its buffer, alarm mails, MQTT, status lines, logged interventions, alarms and differences to the BX; Docker image `ghcr.io/isarrider/costos` | 🟢 shadow mode ready, HAT backend waiting for the board |
 | `crates/costos-fuzz` | A small mutation fuzzer on stable Rust (tests only): every crate fuzzes its parsers of outside input with it, a few thousand inputs in each `cargo test`, millions on request ([ARCHITECTURE 8.5](docs/ARCHITECTURE.md#85-fuzzing-costos-fuzz)); `tools/soak/` runs the daemon through a simulated year (8.6), `tools/crash/` kills it hundreds of times mid-write and checks every file comes back whole (8.10) | 🟢 |
 | `tools/sim` | ngspice circuit simulations of the HAT, and the Python yield simulation (ARCHITECTURE 8.2) | 🟢 |
 | `tools/fab` | HAT check and JLCPCB order files with KiCad 7: DRC, ground rules, BOM against the board, Gerbers/drill/BOM/placement; CI job "HAT check" on every upload ([HAT-development 4.2](docs/HAT-development.md)) | 🟢 |
 | `tools/flow` | Recheck of the flow table from the store's energy balance, with the hot-water draws found in the store's own temperatures ([ARCHITECTURE 8.4](docs/ARCHITECTURE.md)) | 🟢 |
 | `tools/grafana` | A Grafana dashboard for the `costos_*` series in VictoriaMetrics (temperatures, pump against the BX, ΔT with its setpoints, control and safety timeline, heat and store content, daily totals, shadow mode, watchdog and 1-Wire health); `make_dashboard.py` builds it, `check_dashboard.py` runs every query against a VictoriaMetrics ([ARCHITECTURE 6.5](docs/ARCHITECTURE.md#65-victoriametrics-push-and-buffering)) | 🟢 |
+| `tools/rehearsal` | Shadow mode rehearsed: a stand-in for vbus2influx with the recorded days, every fault it can have against the Docker image, and whole days with a sped-up clock against the replay ([ARCHITECTURE 8.11](docs/ARCHITECTURE.md#811-shadow-mode-rehearsal-toolsrehearsal)) | 🟢 |
 | `tools/deps` | The monthly dependency report: Rust, direct and indirect crates, GitHub Actions and the Docker base image against their newest versions, as an issue on the 1st of each month (workflow *Dependency report*, [ARCHITECTURE 8.9](docs/ARCHITECTURE.md#89-dependency-check-cargo-deny)); no pull requests | 🟢 |
 
 ```sh

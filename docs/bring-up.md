@@ -265,10 +265,27 @@ come from authorised distributors (DigiKey, Mouser, TME).
 the same clone check, and gives each a slot (S2 store bottom, required:
 without it the pump stays off; S3 store top, S4 solar flow, S5 solar
 return; S6–S8 measured only; S9 cold water in, S10 hot water out;
-HAT-development 4.3) and, if it needs one, an offset. Warming one probe
+HAT-development 4.3) and, if it needs them, a gain and an offset. Warming one probe
 at a time in the hand tells them apart. Saved as a draft, reviewed,
 applied; a new assignment restarts CoSTOS by itself (ARCHITECTURE 10.2
 W2). The map is part of the settings, with every revision kept.
+
+**Calibrate them first, all together**, before they go into their sleeves
+(about 30 min; S4 and S5 matter most, their difference is the heat
+quantity). **Settings → Sensors → Calibrate** shows each probe's mean of the
+last minute and whether it is steady:
+
+| Step | What | Good when |
+|---|---|---|
+| 1 | Crushed ice and a little water in a thermos flask, all probes in it, stir, 5 min | every probe "steady" |
+| 2 | Tick them, enter 0.0, **Take the low point** | the table shows each probe's reading |
+| 3 | Hot water in a pot, all probes, stir, a good thermometer beside them; or boiling water without one: 98.3 °C in Munich (about 500 m), ± 0.3 K with the weather | steady again |
+| 4 | Enter the temperature, **Take the high point** | gain between about 0.98 and 1.02; a genuine probe is within 0.5 K in ice water |
+| 5 | **Save as draft and review**, apply | applies from the next second, no restart |
+
+Only one bath gives the offset alone. If CoSTOS already drives the pump,
+set Manual mode to "off" first: a probe in ice water would mislead the
+control.
 
 ## 4. CoSTOS on the HAT
 
@@ -733,9 +750,9 @@ supply, the pump on its own mains plug, usually the same circuit):
 
 **Nothing to do afterwards.** Check if you like: `docker ps` shows the
 container up for a minute, the web page has no red banner. A UPS for the
-Pi is not needed (the pump can't run without power anyway). A planned
-"started after an unclean stop or a power cut" mail (ARCHITECTURE 6.7) is not built
-yet.
+Pi is not needed (the pump can't run without power anyway). With alarm
+mails switched on (ARCHITECTURE 6.7) CoSTOS mails that it started after an
+unclean stop, and the event log says so either way.
 
 ## 7. Why root, and how it could run without
 

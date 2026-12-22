@@ -18,7 +18,7 @@ the end).
 |---|---|---|
 | 1 | Home Assistant | The **Mosquitto broker** app (add-on) and the **MQTT** integration, discovery on (its default) |
 | 2 | Mosquitto app → Configuration → Logins | A user for CoSTOS, e.g. `costos` with its own password |
-| 3 | CoSTOS → Settings → MQTT & Home Assistant | Tick **Publish to MQTT**, broker host (the Home Assistant machine) and port 1883, the user; *Save as draft and review*, then apply |
+| 3 | CoSTOS → Settings → MQTT & Home Assistant | Tick **Publish to MQTT**, broker host (the Home Assistant machine) and port 1883 (a broker elsewhere: TLS and usually 8883, ARCHITECTURE 6.8), the user; *Save as draft and review*, then apply |
 | 4 | Same page, Password | The user's password (kept in its own file, never shown) |
 | 5 | Same page, **Test the connection** | "accepted": host, port, user and password are right |
 | 6 | Home Assistant → Settings → Devices | **CoSTOS** with its entities, within seconds |
