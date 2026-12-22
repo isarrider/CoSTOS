@@ -85,7 +85,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use costos_core::{Kelvin, Reading};
+use costos_core::{Duty, Kelvin, Reading};
 use costos_cycle::{CycleState, Readings};
 
 use crate::backend::{Backend, Simulator};
@@ -999,7 +999,16 @@ fn run(o: &Options) -> Result<Ended, String> {
         // for 0 % too, so page, metrics and counters match the pump.
         let state_in = state
             .with_output_off(backend.output_off())
-            .with_manual(manual.duty());
+            .with_manual(manual.duty())
+            // Shadow mode: the BX drives the pump. The function checks and
+            // the heat counter follow what it really does (costos-cycle);
+            // without its state nothing is known to run.
+            .with_actual(o.vbus.is_some().then(|| {
+                backend
+                    .reference()
+                    .filter(|r| r.pump_on)
+                    .map_or(Duty::OFF, |r| Duty::clamped(r.speed_percent))
+            }));
         let (next, out) = costos_cycle::step(config, state_in, tick.now, tick.time_of_day, &raw);
         state = next;
         backend.apply(out.duty);

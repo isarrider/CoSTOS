@@ -29,8 +29,10 @@
 //!    supervisor: a reduction, so it belongs in front of the supervisor,
 //!    never behind it.
 //! 5. **Supervisor** (`costos-safety`): the output, never above the request.
-//! 6. **Monitor** and **heat counter** judge and count what was actually
-//!    applied.
+//! 6. **Monitor** and **heat counter** judge and count what the pump
+//!    really did: the duty just decided, or, while CoSTOS only watches
+//!    another controller (shadow mode), that controller's
+//!    ([`CycleState::with_actual`]).
 //!
 //! `no_std` like `costos-core` and `costos-safety`, so it could run on a
 //! microcontroller as well (6.1); the same rules apply.
@@ -179,6 +181,16 @@ pub struct CycleState {
     /// pump; the inhibit and the hardware trip still hold it at 0 %.
     /// Not saved: a restart is automatic again.
     manual: Option<Duty>,
+    /// What the pump really does while **another controller drives it**
+    /// (shadow mode: the BX's relay and PWM); `None` when CoSTOS drives
+    /// it. The function checks and the heat counter look at the loop's
+    /// temperatures, and those answer to the real pump, not to CoSTOS's
+    /// wish. Judged by its wish, CoSTOS raised "no circulation" on 6 of 7
+    /// recorded days (it starts minutes before the BX, with the S1
+    /// offset; nothing circulates yet, rightly) and on two of them
+    /// inhibited itself, which ends any comparison (the rehearsal of
+    /// 22 Dec 2026, ARCHITECTURE 8.11). Never touches the decision.
+    actual: Option<Duty>,
 }
 
 impl CycleState {
@@ -194,6 +206,7 @@ impl CycleState {
             inhibit: false,
             output_off: false,
             manual: None,
+            actual: None,
         }
     }
 
@@ -269,6 +282,14 @@ impl CycleState {
     #[must_use]
     pub const fn with_manual(self, manual: Option<Duty>) -> Self {
         Self { manual, ..self }
+    }
+
+    /// Shadow mode: the duty the pump really runs at, set by the other
+    /// controller (see the field); `None` when CoSTOS drives the pump.
+    /// Set by the daemon before each step.
+    #[must_use]
+    pub const fn with_actual(self, actual: Option<Duty>) -> Self {
+        Self { actual, ..self }
     }
 
     /// The user acknowledged the alarms: clears the latched ones and the
@@ -380,6 +401,10 @@ pub fn step(
     let (supervisor, duty, interventions) =
         costos_safety::supervise_solar_pump(&config.safety, state.supervisor, &sup_in);
 
+    // What really moves the fluid: our own duty, or the other
+    // controller's in shadow mode.
+    let pump = state.actual.unwrap_or(duty);
+
     // Every configured sensor, for the sensor alarm.
     let mut all = [Ok(costos_core::Celsius::from_const(0.0)); 5];
     let mut n = 0_usize;
@@ -402,7 +427,7 @@ pub fn step(
     let mon_in = monitor::MonitorInputs {
         now,
         time_of_day,
-        pump_on: !duty.is_off(),
+        pump_on: !pump.is_off(),
         collector: r.collector,
         store_bottom: r.store_bottom,
         flow: r.flow,
@@ -419,7 +444,7 @@ pub fn step(
         sensors,
     };
     let (monitor, alarms, inhibit) = monitor::step(&config.monitor, state.monitor, &mon_in);
-    let heat = heat::step(&config.heat, state.heat, duty, r.collector, r.flow, r.ret);
+    let heat = heat::step(&config.heat, state.heat, pump, r.collector, r.flow, r.ret);
 
     (
         CycleState {
@@ -430,6 +455,7 @@ pub fn step(
             inhibit,
             output_off: state.output_off,
             manual: state.manual,
+            actual: state.actual,
         },
         CycleOutput {
             duty,
@@ -440,7 +466,7 @@ pub fn step(
             alarms,
             inhibit,
             counters: heat.counters,
-            heat_power_w: heat::power_w(&config.heat, duty, r.flow, r.ret),
+            heat_power_w: heat::power_w(&config.heat, pump, r.flow, r.ret),
         },
     )
 }
@@ -658,6 +684,74 @@ mod tests {
         let s = CycleState::start(Counters::default()).with_manual(Some(Duty::FULL));
         let fresh = CycleState::start(s.counters()).with_latched(s.latched());
         assert_eq!(fresh.manual, None);
+    }
+
+    /// Shadow mode: CoSTOS wants the pump on for an hour, the other
+    /// controller leaves it off, and so nothing circulates: no alarm, no
+    /// inhibit, nothing counted. CoSTOS driving the same temperatures
+    /// (its pump doesn't turn) must still raise it.
+    #[test]
+    fn checks_and_counters_follow_the_real_pump() {
+        let cfg = config();
+        let run = |actual: Option<Duty>| {
+            let mut s = CycleState::start(Counters::default());
+            let mut wanted = 0_u32;
+            let mut alarm = false;
+            for t in 0..3600 {
+                let mut r = readings(60.0);
+                // Cold pipes: the loop stands still.
+                r.flow = Some(Ok(costos_core::Celsius::new(25.0).unwrap()));
+                r.ret = Some(Ok(costos_core::Celsius::new(25.0).unwrap()));
+                let (ns, o) = step(
+                    &cfg,
+                    s.with_actual(actual),
+                    Seconds::new(t),
+                    TimeOfDay::MIDNIGHT,
+                    &r,
+                );
+                s = ns;
+                wanted += u32::from(!o.duty.is_off());
+                alarm |= o.alarms.no_circulation;
+            }
+            (wanted, alarm, s.counters())
+        };
+        let (wanted, alarm, counters) = run(Some(Duty::OFF));
+        assert!(wanted > 3000, "the decision is untouched: {wanted} s");
+        assert!(!alarm);
+        assert_eq!((counters.starts, counters.pump_seconds), (0, 0));
+        let (_, alarm, counters) = run(None);
+        assert!(alarm, "driving a pump that doesn't turn");
+        assert!(counters.starts >= 1);
+    }
+
+    /// Shadow mode's heat is the real one: the flow of the speed the
+    /// other controller set, not of the one CoSTOS would have chosen.
+    #[test]
+    fn heat_uses_the_real_speed() {
+        let cfg = config();
+        let mut r = readings(60.0);
+        r.flow = Some(Ok(costos_core::Celsius::new(50.0).unwrap()));
+        r.ret = Some(Ok(costos_core::Celsius::new(40.0).unwrap()));
+        let power = |actual| {
+            let (_, o) = step(
+                &cfg,
+                CycleState::start(Counters::default()).with_actual(actual),
+                Seconds::new(0),
+                TimeOfDay::MIDNIGHT,
+                &r,
+            );
+            o.heat_power_w
+        };
+        assert_eq!(power(Some(Duty::OFF)), None);
+        let (slow, fast) = (
+            power(Duty::new(30)).unwrap(),
+            power(Duty::new(100)).unwrap(),
+        );
+        assert!(slow > 0.0 && fast > slow, "{slow} {fast}");
+        assert_eq!(
+            power(Duty::new(30)),
+            heat::power_w(&cfg.heat, Duty::new(30).unwrap(), r.flow, r.ret)
+        );
     }
 
     #[test]
