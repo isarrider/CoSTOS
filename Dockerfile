@@ -48,7 +48,7 @@
 # zone database is built in; GPIO goes through ioctls on
 # /dev/gpiochip*), so the final image is `scratch`.
 
-FROM --platform=$BUILDPLATFORM rust:1-bookworm AS build
+FROM --platform=$BUILDPLATFORM rust:1-trixie AS build
 ARG TARGETARCH
 RUN pip3 install --break-system-packages --no-cache-dir ziglang cargo-zigbuild \
  || (apt-get update && apt-get install -y --no-install-recommends python3-pip \
