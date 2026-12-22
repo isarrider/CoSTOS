@@ -2601,7 +2601,9 @@ wrong. `cargo-mutants` changes the code one small step at a time (`>`
 to `>=`, `||` to `&&`, a function body to `Default::default()`, a field
 left out) and runs the tests: a change that no test notices ("missed") is
 either a gap in the tests or a change that can't make a difference
-("equivalent"). Run on the three crates the pump's safety rests on.
+("equivalent"). Run on the three crates the pump's safety rests on, and
+on the two that turn the HAT's signals into readings and outputs
+(`costos-pt1000`, `costos-hal`).
 
 **How** (21 Dec 2026, cargo-mutants 27.1). From the repository:
 
@@ -2610,6 +2612,8 @@ cargo install cargo-mutants
 cargo mutants -p costos-safety
 cargo mutants -p costos-core  --test-package costos-core,costos-cycle,costos-sim,costos-replay
 cargo mutants -p costos-cycle --test-package costos-cycle,costos-sim,costos-replay
+cargo mutants -p costos-pt1000
+cargo mutants -p costos-hal          # about 20 min: threads and timeouts
 ```
 
 The test packages include the simulation and replay tests, which also
@@ -2621,6 +2625,13 @@ about 10 min on two cores.
 | costos-safety | 36 | 33 | 0 | 3 | 3 equivalent |
 | costos-core | 421 | 389 | 27 | 58 (60 with its own tests only) | 5 equivalent |
 | costos-cycle | 34 | 26 | 8 | 11 | 0 |
+| costos-pt1000 (22 Dec) | 364 | 341 | 9 | 73 | 14 equivalent |
+| costos-hal (22 Dec) | 376 | 274 + 50 that hang a test | 39 | 73 | 5 equivalent, 8 hardware only |
+
+A mutant that makes a test hang (a loop that never sleeps or never
+stops, mostly in the S1 and simulator threads) is counted by
+cargo-mutants as a timeout: the test would hang in CI just the same, so
+it is caught.
 
 **What the gaps were**, now closed with tests written from the
 specification (each says which rule it pins):
@@ -2636,6 +2647,24 @@ specification (each says which rule it pins):
 | `cycle`: `restart`, `acknowledge`, `with_counters` | a restart could keep the old control and supervisor state; acknowledging or a backup restore could wipe what they must keep | 🔴 |
 | `speed`: PI integral | `ki × error × dt`: every test stepped 1 s, so `/ dt` went unnoticed; a late cycle would have got the integral wrong | 🟡 |
 | `speed`, `delta_t`, `anti_seize`, `sensor`, `heat`, `cycle`: limits | fixed speed (min = max), one bad gain, a band of 0, the step band edges, the minimum run time and collector minimum at their exact values, a window ending at midnight, the weekly purge, the plausible range (documented inclusive, never tested), the ±20 K offsets, the heat counter's remainder, "above 80 °C" | 🟡 |
+
+In `costos-pt1000` and `costos-hal` (22 Dec):
+
+| Where | Gap | Rating before |
+|---|---|---|
+| `ramp::Ramp::high_fraction` | every test went through the self-test calibration, whose straight-line correction absorbs any shift or scale of the model: a wrong numerator or period went unnoticed. Now the model alone is checked against ngspice and its ends (0 at the bottom of the ramp, 1 at the top) | 🔴 |
+| `cvd`: the Newton slope below 0 °C | Newton converges with a rough slope (the C term is tiny), so the round trip can't see one: the slope is its own function now, checked against a finite difference | 🟡 |
+| `ramp`: self-test limits, range ends | gain 0.8…1.25 and offset < 0.2 untested; "below the ramp" and "above 3 kΩ" after the correction, and the raw 0.005/0.995 limits, untested | 🟡 |
+| `ramp::bisect` | a non-finite end with a sign change, a root at either end | 🟡 |
+| `edges`: decoding | median of an even count, `min_periods` inclusive, the noise limit exclusive and a single edge, coincident edges, the ±2 % period rule | 🟡 |
+| `edges::synth` (also the simulator's noise) | the xorshift64* sequence, the distributions, that jitter only delays: nothing pinned them, so a simulation could change silently | 🟡 |
+| `ds18b20::check` | the power-up exemption needs all three bytes (one was enough unnoticed: a stuck byte 6 at 21 °C would pass), byte 5 or 6 alone, family B1, byte 6 = 0x10, the config and alarm notes, the wording | 🔴 |
+| `onewire::OneWireReader` | stale on a hung bus, rounds keeping their period, the scan every 30 s (not every round), "no therm_bulk_read", dropping stops the thread, a 10 K jump inclusive, ROM IDs | 🔴 (stale) |
+| `s1::S1` | stale on a hung comparator line; a failed sensor capture is a read error but a failed reference capture is skipped (swapped unnoticed); `stop` hands back the lines, dropping stops the thread; the rejected share | 🔴 (stale) |
+| `pump::readback_config` | the ±150 µs tolerance (`*` to `+` would accept anything) | 🟡 |
+| `watchdog::Heartbeat` | dropping it stops the thread with the line low | 🟡 |
+| `linux` sysfs parts | the PWM export and the wait for udev, the 1-Wire family filter, an unreadable value is an I/O error and not a missing sensor | 🟡 |
+| `sim` knobs | relay, PWM fault, jitter, edge times: the bring-up rehearsal's controls | 🟡 |
 
 One test written for this was wrong at first, not the code: the minimum
 run time test expected the stop one second after ΔT fell, but ΔT is
@@ -2653,6 +2682,17 @@ result is the same either way):
 | `costos-core` `speed::to_duty` | `is_nan() \|\| <= 0.0` → `&&` | NaN and negatives cast to 0 % anyway |
 | `costos-core` `speed::limit` | `>` → `>=`, `<` → `<=` | at the limit both give the limit |
 | `costos-core` `speed::step` | `dt > MAX_DT` → `>=` | equal: both give `MAX_DT` |
+| `costos-pt1000` `ramp`: `d.abs() < 1e-6` in the fit (→ `<=`, `==`) | a near-zero spread of the references | the gain limit refuses the fit anyway: a second guard |
+| `costos-pt1000` `ramp`: the self-test and raw-duty limits (`>`/`<` → `>=`/`<=`, 6 mutants) | exactly at 0.8, 1.25, 0.2, 0.005, 0.995 | a float exactly on the limit; either answer is right there |
+| `costos-pt1000` `ramp`: the search range (`× 1.001`, `× 0.999` → `+`, `/`; the `> 0`, `< 0` end checks → `>=`, `<=`) | a bound a fraction of an ohm off, or a model exactly 0 at an end | beyond the ramp the duty saturates; 3 kΩ caps the top anyway |
+| `costos-pt1000` `edges::synth`: `uniform() < late_p` → `<=` | | a draw exactly equal to the probability |
+| `costos-hal` `pump::judge` 0 %/100 % (`<`, `>` → `<=`, `>=`); `onewire` and `linux` wait loops (`<` → `<=`); `sim` watchdog timing (`<` → `<=`) | | one exact value, or one more 20 ms sleep |
+
+**Hardware only** (8 in `costos-hal::linux`): the GPIO lines through
+`gpiocdev` (finding a line, setting an output, reading an input and its
+active level, capturing edges and their direction). They need a real
+GPIO chip; the bring-up tests check them on the HAT (`costos-bringup`,
+bring-up 3), which a kernel `gpio-sim` in CI could also do one day.
 
 ### 8.9 Dependency check (`cargo deny`)
 
