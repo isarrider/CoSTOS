@@ -792,9 +792,21 @@ mod tests {
         });
         assert!(e.contains("isn't for \"127.0.0.2\""), "{e}");
         // Expired, and the CA used as the broker's own certificate.
+        // An expired one. `x509 -days -1` no longer works: newer OpenSSL
+        // (CI's) refuses an end before the start. `openssl ca` takes both
+        // dates and every version knows it, for a small configuration.
+        std::fs::write(d.join("index"), "").unwrap();
+        std::fs::write(d.join("serial"), "01\n").unwrap();
+        std::fs::write(
+            d.join("ca.cnf"),
+            "[ca]\ndefault_ca=c\n[c]\ndatabase=index\nserial=serial\nnew_certs_dir=.\n\
+             default_md=sha256\npolicy=p\n[p]\ncommonName=supplied\n",
+        )
+        .unwrap();
         openssl(
             &d,
-            "x509 -req -in srv.csr -CA ca.crt -CAkey ca.key -out old.crt -days -1 -extfile ext",
+            "ca -batch -config ca.cnf -cert ca.crt -keyfile ca.key -in srv.csr \
+             -out old.crt -notext -startdate 200101000000Z -enddate 200102000000Z -extfile ext",
         );
         let (p2, _) = tls_broker(&d, "old.crt", "srv.key");
         let e = err(&Mqtt {
