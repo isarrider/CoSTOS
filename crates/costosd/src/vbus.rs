@@ -32,6 +32,7 @@
 //! |---|---|---|
 //! | HTTP error, timeout, not JSON | `ReadError` | vbus2influx down or restarting |
 //! | `time` older than `--vbus-stale` (default 60 s) | `Stale` | VBus cable or BX gone, vbus2influx still serving its last value |
+//! | `time` **unchanged** for longer than `--vbus-stale`, measured with the monotonic clock ([`Freshness`]) | `Stale` | the same, when the clock can't tell: after a step back (NTP corrects a wrong clock) a frozen value's `time` lies in the future, and by its age alone it would count as fresh until the clock caught up, possibly hours (found by the rehearsal of 22 Dec 2026, ARCHITECTURE 8.11). A `time` in the future that keeps changing is live data from a machine whose clock is ahead: accepted |
 //! | **every** temperature exactly 0.0 | `Stale` | vbus2influx serves an all-zero placeholder until its first VBus packet; 0.0 °C would otherwise look like a real (cold) reading |
 //! | value ≥ 800 °C / ≤ −800 °C | `OpenCircuit` / `ShortCircuit` | RESOL reports a broken sensor as 888.8 and a shorted one as −888.8 |
 //! | field missing or not a number | `Missing` | mapping points at a field this vbus2influx version doesn't have |
@@ -40,7 +41,7 @@
 //! as the [`Reference`] the shadow comparison checks CoSTOS against.
 
 use costos_web::snapshot::EXTRA;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use costos_core::{Celsius, Duty, Reading, SensorFault};
 use costos_cycle::Readings;
@@ -176,12 +177,18 @@ pub fn parse_passthrough(body: Option<&str>, used: &[u8], base: &Snapshot) -> Ve
     out
 }
 
-/// Age of the data in an endpoint body (its `time` field), seconds.
+/// The `time` field of an endpoint body: when vbus2influx read the data.
+#[must_use]
+pub fn data_time(body: &str) -> Option<jiff::Timestamp> {
+    let v: Value = serde_json::from_str(body).ok()?;
+    v.get("time")?.as_str()?.parse().ok()
+}
+
+/// Age of the data in an endpoint body, seconds (negative if its clock is
+/// ahead of this one).
 #[must_use]
 pub fn data_age(body: &str, now: jiff::Timestamp) -> Option<f64> {
-    let v: Value = serde_json::from_str(body).ok()?;
-    let t: jiff::Timestamp = v.get("time")?.as_str()?.parse().ok()?;
-    Some(now.duration_since(t).as_secs_f64())
+    Some(now.duration_since(data_time(body)?).as_secs_f64())
 }
 
 /// One answer of the endpoint, already turned into readings.
@@ -291,6 +298,30 @@ pub fn parse(body: &str, map: SensorMap, now: jiff::Timestamp, stale: Duration) 
     }
 }
 
+/// How long the endpoint has been serving the same `time`, by the
+/// monotonic clock, which no clock correction can move (see the fault
+/// table in the module docs).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Freshness {
+    /// The newest `time` seen and when it first appeared.
+    last: Option<(jiff::Timestamp, Instant)>,
+}
+
+impl Freshness {
+    /// Notes the `time` of an answer received at `now`; returns for how
+    /// long it has been the same. Any change counts as new data, also a
+    /// jump back: that is vbus2influx after a clock correction.
+    pub fn unchanged_for(&mut self, time: jiff::Timestamp, now: Instant) -> Duration {
+        match self.last {
+            Some((t, since)) if t == time => now.saturating_duration_since(since),
+            _ => {
+                self.last = Some((time, now));
+                Duration::ZERO
+            }
+        }
+    }
+}
+
 /// Shadow-mode backend: real time, readings from vbus2influx, outputs
 /// only recorded.
 pub struct Vbus2Influx {
@@ -306,6 +337,7 @@ pub struct Vbus2Influx {
     age_last: Option<f64>,
     duty: Duty,
     failures: u64,
+    fresh: Freshness,
 }
 
 impl Vbus2Influx {
@@ -331,6 +363,7 @@ impl Vbus2Influx {
             age_last: None,
             duty: Duty::OFF,
             failures: 0,
+            fresh: Freshness::default(),
         }
     }
 
@@ -347,7 +380,16 @@ impl Backend for Vbus2Influx {
 
     fn read(&mut self) -> Readings {
         let body = self.fetch();
+        // Served unchanged for too long: stale, whatever the clocks say.
+        let frozen = body
+            .as_deref()
+            .and_then(data_time)
+            .is_some_and(|t| self.fresh.unchanged_for(t, Instant::now()) > self.stale);
         let snap = match &body {
+            Some(_) if frozen => Snapshot {
+                readings: all(SensorFault::Stale, self.map),
+                reference: None,
+            },
             Some(body) => parse(body, self.map, jiff::Timestamp::now(), self.stale),
             None => Snapshot {
                 readings: all(SensorFault::ReadError, self.map),
@@ -435,6 +477,59 @@ mod tests {
 
     fn c(r: Reading) -> f32 {
         r.unwrap().get()
+    }
+
+    /// The same `time` ages by the monotonic clock; any other `time`, also
+    /// an earlier one, starts again.
+    #[test]
+    fn freshness_ignores_the_clock() {
+        let mut f = Freshness::default();
+        let t0 = Instant::now();
+        let at = |s: u64| t0.checked_add(Duration::from_secs(s)).unwrap();
+        let ahead: jiff::Timestamp = "2026-11-29T13:00:00Z".parse().unwrap();
+        assert_eq!(f.unchanged_for(ahead, at(0)), Duration::ZERO);
+        assert_eq!(f.unchanged_for(ahead, at(61)), Duration::from_secs(61));
+        assert_eq!(f.unchanged_for(now(), at(62)), Duration::ZERO);
+        assert_eq!(f.unchanged_for(now(), at(65)), Duration::from_secs(3));
+    }
+
+    /// Through the backend: a frozen value stamped an hour ahead (the
+    /// clock was corrected back) is good at first and stale after the
+    /// limit; one that changes stays good.
+    #[test]
+    fn a_frozen_value_from_the_future_goes_stale() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let future = |s: i64| {
+            let t = jiff::Timestamp::now()
+                .checked_add(jiff::SignedDuration::from_secs(3600 + s))
+                .unwrap();
+            t.to_string()
+        };
+        // Answers 1 and 2 the same `time`, answer 3 another one.
+        let first = future(0);
+        let times = [first.clone(), first, future(5)];
+        let server = std::thread::spawn(move || {
+            for time in times {
+                let (mut s, _) = listener.accept().unwrap();
+                let mut buf = [0_u8; 2048];
+                let _ = s.read(&mut buf).unwrap();
+                let b = body(&time, 60.0, 100.0, 34.0);
+                write!(
+                    s,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                    b.len()
+                )
+                .unwrap();
+            }
+        });
+        let mut v = Vbus2Influx::new(url, DEFAULT_MAP, DEFAULT_EXTRA, Duration::from_millis(50));
+        assert!((c(v.read().collector) - 60.0).abs() < 1e-3);
+        std::thread::sleep(Duration::from_millis(80));
+        assert_eq!(v.read().collector, Err(SensorFault::Stale));
+        assert_eq!(v.reference(), None);
+        assert!((c(v.read().collector) - 60.0).abs() < 1e-3);
+        server.join().unwrap();
     }
 
     #[test]
