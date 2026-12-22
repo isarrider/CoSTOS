@@ -235,7 +235,9 @@ dependencies = [
 name = "costos-replay"
 version = "0.1.0"
 dependencies = [
+ "costos-config",
  "costos-core",
+ "costos-cycle",
 ]
 
 [[package]]

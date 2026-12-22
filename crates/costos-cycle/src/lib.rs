@@ -351,6 +351,39 @@ impl Default for CycleState {
     }
 }
 
+/// The function checks' settings, with "the collector at most 10 K
+/// above the flow" widened by S1's offset.
+///
+/// That limit is a margin between *measured* temperatures, proven on the
+/// 147 recorded days with S1 as the sensor reported it (never more than
+/// 7.6 K in a working loop). An offset of +8 K on S1 moves the collector's reading by 8 K and would eat most of
+/// the 10 K: on two of seven normal recorded days a slowly running pump
+/// then raised "no circulation", and on one of them CoSTOS inhibited itself
+/// (found by the shadow-mode rehearsal, 22 Dec 2026). Widened by the same
+/// 8 K, the check sees exactly what the proof saw.
+///
+/// Only a positive offset widens. A negative one makes the limit
+/// harder to exceed, which can't raise a false alarm, and tightening it
+/// could.
+///
+/// The other checks stay as they are. Most look at how one sensor changes,
+/// where an offset cancels out. The two that compare S1 with the store mean
+/// the ΔT the control works with: ΔT too high, and "at least 5 K above the
+/// store" of the swapped check. Widening the latter was tried and blinds
+/// it: with +8 K the control holds a measured S1 − S2 of about 2 K, so the
+/// check would never look (`swapped_flow_and_return_raise_their_alarm` in
+/// costos-sim failed).
+fn monitor_with_offset(monitor: MonitorConfig, collector: Kelvin) -> MonitorConfig {
+    let offset = collector.get().max(0.0);
+    // The sum of two valid differences; if it were ever out of range, the
+    // setting stays as it is.
+    let limit = monitor.circulation_collector_over_flow;
+    MonitorConfig {
+        circulation_collector_over_flow: Kelvin::new(limit.get() + offset).unwrap_or(limit),
+        ..monitor
+    }
+}
+
 /// What one second decided.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CycleOutput {
@@ -489,7 +522,8 @@ pub fn step(
         ),
         sensors,
     };
-    let (monitor, alarms, inhibit) = monitor::step(&config.monitor, state.monitor, &mon_in);
+    let limits = monitor_with_offset(config.monitor, config.offsets.collector);
+    let (monitor, alarms, inhibit) = monitor::step(&limits, state.monitor, &mon_in);
     let heat = heat::step(&config.heat, state.heat, pump, r.collector, r.flow, r.ret);
 
     (
@@ -522,6 +556,22 @@ pub fn step(
 mod tests {
     use super::*;
     use costos_core::Celsius;
+
+    /// S1's offset widens the collector-over-flow limit; a negative offset and every other setting leave them alone.
+    #[test]
+    fn offset_widens_the_circulation_limit() {
+        let d = MonitorConfig::DEFAULT;
+        let up = monitor_with_offset(d, Kelvin::from_const(8.0));
+        assert_eq!(
+            up,
+            MonitorConfig {
+                circulation_collector_over_flow: Kelvin::from_const(18.0),
+                ..d
+            }
+        );
+        assert_eq!(monitor_with_offset(d, Kelvin::from_const(0.0)), d);
+        assert_eq!(monitor_with_offset(d, Kelvin::from_const(-8.0)), d);
+    }
 
     fn c(v: f32) -> Reading {
         Ok(Celsius::from_const(v))

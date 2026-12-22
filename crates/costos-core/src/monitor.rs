@@ -41,6 +41,10 @@
 //! collector was never more than 7.6 K above the flow for a whole window).
 //! The other checks raised nothing either over the 147 days.
 //!
+//! **S1's offset.** These numbers are for S1 as measured. With an offset
+//! the caller adds it to the 10 K (`costos-cycle`, `monitor_with_offset`,
+//! 22 Dec 2026), so that the check keeps judging what the recording proved.
+//!
 //! **Weak starts (added 1 Dec 2026).** With the S1 offset of +8 K the
 //! pump starts at a *real* ΔT of 5 K (the BX, deciding on the uncorrected
 //! reading, started at about 13 K). On a warm store in the morning the

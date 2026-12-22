@@ -490,7 +490,7 @@ pub const SECTIONS: &[Section] = &[
                 "monitor.circulation_collector_over_flow_k",
                 "… while the collector is at most this above the flow",
                 kelvin(0.5, 50.0),
-                "",
+                "Without S1's offset: a positive one is added to this limit by itself.",
             ),
             field(
                 "monitor.circulation_failures_to_inhibit",
