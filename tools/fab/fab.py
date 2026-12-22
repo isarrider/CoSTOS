@@ -17,6 +17,7 @@ What it does per board (HAT-development 4.2, "fab script"):
 | 1 Zone refill | Refills all copper zones like KiCad before DRC, into a copy | — |
 | 2 DRC | KiCad's own design rule check on that copy, report kept | any violation except "footprint library not found" (the CI has no footprint libraries; the footprints are inside the board file), any unconnected pad |
 | 3 Ground rules | The Pt1000 reference returns (U1 pin 4, every Q1… sensor switch, Q2, Q3, Q24 sources) are on AGND (D27/D30 review, 1 Dec 2026) | one of them is on another net |
+| 3b Pinouts | Parts whose pin order differs between makers sit on the right nets (``ANODE_PAD3``: the TL431 types) | a pin is on the wrong net |
 | 4 BOM | Every part on the board is in the JLCPCB BOM with an LCSC number, except the known never-fitted ones (fiducials, holes, test points, jumper, net tie, the D29 TVS footprints); every BOM designator exists on the board | something would be left off, or the BOM names a part the board lacks |
 | 5 Gerbers + drill | From the refilled copy, zipped for JLCPCB | kicad-cli fails |
 | 6 BOM + CPL | The BOM, without the parts this order leaves off (``ORDER_LEAVE_OFF`` below); the placement file with JLCPCB's column names, only the remaining BOM parts, rotations corrected by the table below | — |
@@ -59,6 +60,28 @@ AGND_PADS = [
     (r"Q3", "2"),  # 2.0 kΩ reference switch
     (r"Q24", "2"),  # 1.5 kΩ reference switch (D30)
 ]
+
+#: Adjustable shunt references ("TL431") in SOT-23, by LCSC number. DRC and
+#: the netlist can't see a wrong pin order: they only compare the drawing
+#: with itself. The pin order depends on the maker. The one allowed here is
+#: C3113, whose datasheet drawing was read: pin 3 is the anode, so it
+#: belongs on ground, and pins 1 and 2 don't.
+#: Found on 22 Dec 2026: every upload until then had 1 = GND, 2 = REF,
+#: 3 = supply (HAT-development 4.2), which would have put the clamp's
+#: substrate across +3V3.
+ANODE_PAD3 = {
+    "C3113",  # JSCJ CJ431, JLCPCB Basic: 1 REF, 2 cathode, 3 anode (datasheet)
+}
+#: The same function, but never to be ordered: Hottech's pin order couldn't
+#: be read anywhere, and JLCPCB lists it as Extended by now (a fee).
+NOT_THIS_TL431 = {"C181103": "C3113"}
+
+#: The socket for the Pi. It must sit on the BOTTOM (the Pi is under the
+#: HAT, all other parts are on top), and JLCPCB's Economic assembly fits one
+#: side only. So it is never in the order files and is soldered by hand.
+#: Before 22 Dec 2026 it was, as a part of the top side: the finished boards
+#: would not have fitted on a Pi.
+PI_SOCKET = "J1"
 
 #: Parts that are never fitted, so they are not in the BOM on purpose.
 NOT_FITTED = re.compile(
@@ -176,6 +199,34 @@ def refill_and_drc(b: Board, work: Path, out: Path) -> Path:
     return copy
 
 
+def check_pinouts(b: Board, rows: list[dict[str, str]]) -> None:
+    """Step 3b, on the nets of the board file."""
+    import pcbnew
+
+    lcsc_col = next((c for c in rows[0] if c and "LCSC" in c), None) if rows else None
+    refs = {x.strip() for r in rows if lcsc_col and r[lcsc_col].strip() in ANODE_PAD3
+            for x in r["Designator"].split(",") if x.strip()}
+    for r in rows:
+        if lcsc_col and (better := NOT_THIS_TL431.get(r[lcsc_col].strip())):
+            b.findings.append(f"BOM: {r['Designator']}: use {better} instead of {r[lcsc_col]} "
+                              "(pin order not confirmed)")
+            refs |= {x.strip() for x in r["Designator"].split(",") if x.strip()}
+    good = []
+    for fp in pcbnew.LoadBoard(str(b.pcb)).GetFootprints():
+        if fp.GetReference() not in refs:
+            continue
+        net = {p.GetNumber(): p.GetNetname() for p in fp.Pads()}
+        ground = {n for n in ("1", "2", "3") if net.get(n) in ("GND", "AGND")}
+        if ground == {"3"}:
+            good.append(fp.GetReference())
+        else:
+            b.findings.append(
+                f"pinout: {fp.GetReference()} (TL431 type) has 1={net.get('1')}, 2={net.get('2')}, "
+                f"3={net.get('3')}; must be 1=REF, 2=cathode, 3=anode (GND)")
+    if good:
+        b.notes.append("pinout: " + ", ".join(sorted(good)) + " (TL431 type) with the anode on ground")
+
+
 def check_bom(b: Board) -> list[dict[str, str]]:
     """Step 4. Returns the BOM rows."""
     import pcbnew
@@ -186,7 +237,8 @@ def check_bom(b: Board) -> list[dict[str, str]]:
     if not lcsc_col:
         b.findings.append("BOM: no 'LCSC Part #' column")
         return rows
-    in_bom: set[str] = set()
+    # J1 may be missing in the BOM: it isn't JLCPCB's to fit (PI_SOCKET).
+    in_bom: set[str] = {PI_SOCKET}
     for r in rows:
         refs = [x.strip() for x in r.get("Designator", "").split(",") if x.strip()]
         if not re.fullmatch(r"C\d+", r.get(lcsc_col, "").strip()):
@@ -229,7 +281,7 @@ def export(b: Board, refilled: Path, out: Path, rows: list[dict[str, str]]) -> N
     kept_rows = []
     for r in rows:
         refs = [x.strip() for x in r.get("Designator", "").split(",") if x.strip()]
-        keep = [x for x in refs if not (leave_off and leave_off.match(x))]
+        keep = [x for x in refs if x != PI_SOCKET and not (leave_off and leave_off.match(x))]
         left_off += [x for x in refs if x not in keep]
         if keep:
             kept_rows.append({**r, "Designator": ",".join(keep)})
@@ -238,7 +290,7 @@ def export(b: Board, refilled: Path, out: Path, rows: list[dict[str, str]]) -> N
         w.writeheader()
         w.writerows(kept_rows)
     if left_off:
-        b.notes.append("order leaves off (ORDER_LEAVE_OFF): " + ", ".join(sorted(left_off)))
+        b.notes.append("order leaves off (ORDER_LEAVE_OFF, and J1: soldered by hand, on the bottom): " + ", ".join(sorted(left_off)))
     rows = kept_rows
 
     pos = out / "pos.csv"
@@ -311,6 +363,7 @@ def main() -> int:
             try:
                 refilled = refill_and_drc(b, Path(tmp), out)
                 rows = check_bom(b)
+                check_pinouts(b, rows)
                 export(b, refilled, out, rows)
             except Exception as e:  # report and go on with the next board
                 b.findings.append(f"error: {e}")
