@@ -39,7 +39,7 @@ jobs:
   check:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # The bundles from the branch asked for; the script from this run's
       # own checkout above, kept aside first.
       - name: Check out the branch to check
@@ -72,7 +72,7 @@ jobs:
         run: |
           pip install --break-system-packages -q InteractiveHtmlBom
           python3 tools/fab/ibom.py --out fab-out --allow-none
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: hat-fab

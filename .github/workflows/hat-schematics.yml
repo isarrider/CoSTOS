@@ -38,7 +38,7 @@ jobs:
   export:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Check out the branch with the bundles
         if: github.event_name == 'workflow_dispatch' && inputs.ref != ''
         # Passed through the environment, never pasted into the script.
@@ -68,7 +68,7 @@ jobs:
           else
             echo "no bundle on this branch (main before the merge)"
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: hat-schematics

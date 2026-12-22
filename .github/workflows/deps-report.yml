@@ -23,7 +23,7 @@ jobs:
   report:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # The pinned Rust (rust-toolchain.toml): cargo update resolves for
       # its rust-version, as a real update would.
       - run: rustup toolchain install

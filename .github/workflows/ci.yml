@@ -13,7 +13,7 @@ jobs:
     name: fmt, clippy, tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # The Rust in rust-toolchain.toml, with rustfmt and clippy (rustup
       # installs the active toolchain from that file).
       - run: rustup toolchain install && rustc --version
@@ -32,6 +32,6 @@ jobs:
     name: no_std build (riscv32imafc)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup toolchain install && rustup target add riscv32imafc-unknown-none-elf
       - run: cargo build -p costos-core -p costos-safety -p costos-cycle --target riscv32imafc-unknown-none-elf --release
