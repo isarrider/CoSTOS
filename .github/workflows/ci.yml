@@ -26,6 +26,14 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
 
+  tools:
+    # The script that judges the shadow-mode log (tools/shadow).
+    name: Shadow evaluation script
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 tools/shadow/test_evaluate.py
+
   bare-metal:
     # ARCHITECTURE 6.1 rule 12: costos-core, costos-safety and costos-cycle must build
     # without std, so std can't creep back in unnoticed.
