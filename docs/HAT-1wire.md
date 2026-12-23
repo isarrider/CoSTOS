@@ -658,7 +658,32 @@ The PT edition gets the same layout with its own terminal table (S1–S8 as
 - **J1, the Pi socket, is soldered by hand**, on the bottom: JLCPCB's
   Economic assembly fits one side only (HAT-development 4.2, 22 Dec).
 - **Before ordering:** the HAT check green, JLCPCB's placement preview
-  looked at once (rotations), lead-free options chosen.
+  looked at once (rotations), lead-free options chosen; step by step:
+
+#### Ordering at JLCPCB, step by step
+
+The three order files (`…-gerbers.zip`, `…-bom.csv`, `…-cpl.csv`) come from
+the HAT check: on GitHub under Actions → HAT check → the run of the upload
+branch → artifact `hat-fab` (kept for 30 days), or at any time from a
+checkout of that branch with `python3 tools/fab/fab.py --out DIR` (needs
+KiCad 7 or later).
+
+| Step | What |
+|---|---|
+| 1. Board | Upload the Gerbers. 2 layers, 1.6 mm, **lead-free HASL or ENIG** (D32), "Order Number (Specify Position)" |
+| 2. Assembly | Economic, **top side**, 2 boards; upload the BOM and the CPL |
+| 3. Parts | Every line in stock? J1 and REL1's parts are missing on purpose |
+| 4. **Placement preview, before paying** | Compare with the white print of the board: |
+| … diodes, LEDs | the cathode stripe on the side with the white line |
+| … U1, U3, U4 | pin 1 at the white dot |
+| … transistors, D9, D31, D32 | the three legs on the three pads |
+| … J6, J2 | wire openings to the board edge: left for J6, bottom for J2 |
+| 5. Also buy | per board one 2 × 20 female header, 2.54 mm, 8.5 mm high (e.g. C2977589), for J1 |
+
+If a part looks turned, don't pay: enter the correction in `ROTATION_FIX`
+(`tools/fab/fab.py`) and make the files again. When the boards arrive:
+[bring-up 3.0](bring-up.md#30-power-rails-and-test-pads-multimeter-first),
+which starts with soldering J1 and a check for shorts.
 
 ### 8.1 Parts (rev B as ordered)
 
