@@ -123,6 +123,13 @@ def build(board: str, pcb: Path, bom: Path, dest: Path) -> Path:
         # board's name.
         copy = Path(tmp) / pcb.name
         copy.write_text(text, encoding="utf-8")
+        # Fill the ground areas: since 23 Dec 2026 Gemini delivers them
+        # empty, and the page would show every GND pad as not connected.
+        import pcbnew  # KiCad's own module; here so --help works without it
+
+        filled = pcbnew.LoadBoard(str(copy))
+        pcbnew.ZONE_FILLER(filled).Fill(filled.Zones())
+        pcbnew.SaveBoard(str(copy), filled)
         env = dict(os.environ, INTERACTIVE_HTML_BOM_NO_DISPLAY="1")
         subprocess.run(
             [
@@ -173,8 +180,10 @@ def main() -> int:
         del args[i : i + 2]
     wanted = set(args)
     found = 0
-    for bundle in sorted(Path(".").glob("CoSTOS_HAT_*_KiCad_Complete_Bundle")):
-        board = bundle.name.removesuffix("_KiCad_Complete_Bundle")
+    # The same search as the HAT check: Gemini's upload folders as well as
+    # hardware/hat/ on main. The board's name is that of its KiCad file.
+    for bundle in fab.find_bundles(Path(".")):
+        board = next((bundle / "kicad").glob("*.kicad_pcb")).stem
         if wanted and board not in wanted:
             continue
         pcb = bundle / "kicad" / f"{board}.kicad_pcb"

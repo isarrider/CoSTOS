@@ -62,7 +62,8 @@ jobs:
           sudo apt-get update -qq
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends kicad
           kicad-cli version
-      # --allow-none: main has no board until the ordered one is merged.
+      # --allow-none: an upload branch may come without a board. On main the
+      # boards are in hardware/hat/, with their order files checked too.
       - name: Check and build the order files
         run: python3 tools/fab/fab.py --out fab-out --allow-none
       # After the check, so a failing generator can't hide its verdict;

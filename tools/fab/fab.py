@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import os
 import re
 import shutil
@@ -82,6 +83,14 @@ NOT_THIS_TL431 = {"C181103": "C3113"}
 #: Before 22 Dec 2026 it was, as a part of the top side: the finished boards
 #: would not have fitted on a Pi.
 PI_SOCKET = "J1"
+
+#: The order files kept in the repository, beside the board they were made
+#: from (hardware/hat/<edition>/order/), written by ``--keep``. This file in
+#: there holds the SHA-256 of the board file and of the BOM. When either
+#: changes later, the check goes red until the order files are made again:
+#: files that silently belong to an older board are the worst kind.
+ORDER_DIR = "order"
+ORDER_SUMS = "made-from.sha256"
 
 #: Parts that are never fitted, so they are not in the BOM on purpose.
 NOT_FITTED = re.compile(
@@ -339,12 +348,42 @@ def report(boards: list[Board]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def sums(b: Board) -> str:
+    """The two sources of the order files, in sha256sum's format."""
+    return "".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  ../{p.relative_to(b.bundle).as_posix()}\n"
+                   for p in (b.pcb, b.bom))
+
+
+def check_kept(b: Board) -> None:
+    """Order files in the repository: still made from this very board?"""
+    kept = b.bundle / ORDER_DIR / ORDER_SUMS
+    if not kept.exists():
+        return  # an upload branch: nothing kept there
+    if kept.read_text() == sums(b):
+        b.notes.append(f"{ORDER_DIR}/: made from this board and BOM")
+    else:
+        b.findings.append(f"{ORDER_DIR}/ was made from another board or BOM: "
+                          "make it again (fab.py --keep) and commit it")
+
+
+def keep(b: Board, out: Path) -> None:
+    """Copies the order files of a green board into its bundle."""
+    dest = b.bundle / ORDER_DIR
+    dest.mkdir(exist_ok=True)
+    for part in ("gerbers.zip", "bom.csv", "cpl.csv"):
+        shutil.copyfile(out / f"{b.name}-{part}", dest / f"{b.name}-{part}")
+    shutil.copyfile(out / "drc.rpt", dest / "drc.rpt")
+    (dest / ORDER_SUMS).write_text(sums(b))
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("bundles", nargs="*", type=Path)
     ap.add_argument("--out", type=Path, default=Path("fab-out"))
     ap.add_argument("--allow-none", action="store_true",
                     help="no bundle found is not an error (main before the merge)")
+    ap.add_argument("--keep", action="store_true",
+                    help="also write the order files into <bundle>/order/, to be committed")
     a = ap.parse_args()
     bundles = a.bundles or find_bundles(Path("."))
     if not bundles:
@@ -365,6 +404,9 @@ def main() -> int:
                 rows = check_bom(b)
                 check_pinouts(b, rows)
                 export(b, refilled, out, rows)
+                if a.keep and not b.findings:
+                    keep(b, out)
+                check_kept(b)
             except Exception as e:  # report and go on with the next board
                 b.findings.append(f"error: {e}")
         for f in b.findings:
