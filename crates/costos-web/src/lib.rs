@@ -2811,10 +2811,29 @@ async fn events_api(
     )
 }
 
+/// The shortest time between two live updates of a page.
+///
+/// The control publishes once a second, so on a real system this never
+/// waits. The simulator can run hundreds of times faster (`--speed 300`)
+/// and published every one of its seconds: 230 updates and 1.8 MB a second,
+/// more than a browser can clear away, until the tab ran out of memory
+/// (measured on 23 Dec 2026). Nobody can read faster than this anyway.
+const LIVE_MIN_GAP: Duration = Duration::from_millis(200);
+
+/// The values of `rx`, at most one per `gap`, always the newest one: what
+/// was published in between is skipped, never queued (a watch channel
+/// holds one value, and it is only looked at again after the gap).
+fn newest_every<T: Clone + Send + Sync + 'static>(
+    rx: watch::Receiver<T>,
+    gap: Duration,
+) -> impl tokio_stream::Stream<Item = T> {
+    WatchStream::new(rx).throttle(gap)
+}
+
 async fn live_stream(
     State(rx): State<watch::Receiver<Latest>>,
 ) -> Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>> {
-    let stream = WatchStream::new(rx).filter_map(|latest| {
+    let stream = newest_every(rx, LIVE_MIN_GAP).filter_map(|latest| {
         latest.map(|s| {
             Ok(Event::default()
                 .event("live")
@@ -2885,6 +2904,41 @@ mod tests {
     use axum::http::Request;
     use http_body_util::BodyExt as _;
     use tower::ServiceExt as _;
+
+    /// The simulator at full speed doesn't flood a page: few updates, and
+    /// the last one is the newest value. Values a second apart, as on a
+    /// real system, all arrive.
+    #[tokio::test]
+    async fn live_updates_are_held_back_only_when_too_fast() {
+        const GAP: Duration = Duration::from_millis(100);
+        let (tx, rx) = watch::channel(0_u32);
+        let mut stream = Box::pin(newest_every(rx, GAP));
+        assert_eq!(stream.next().await, Some(0));
+        // 100 values in about half a second.
+        let fast = tokio::spawn(async move {
+            for n in 1..=100 {
+                tx.send(n).unwrap();
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            tx
+        });
+        let mut got = Vec::new();
+        while got.last() != Some(&100) {
+            let next = tokio::time::timeout(Duration::from_secs(5), stream.next());
+            got.push(next.await.unwrap().unwrap());
+        }
+        // Generous above for a slow machine, but far from 100.
+        assert!((2..=30).contains(&got.len()), "{got:?}");
+        assert!(got.is_sorted(), "{got:?}");
+
+        // Slower than the gap: none is lost.
+        let tx = fast.await.unwrap();
+        for n in 101..=103 {
+            tokio::time::sleep(GAP * 2).await;
+            tx.send(n).unwrap();
+            assert_eq!(stream.next().await, Some(n));
+        }
+    }
 
     async fn get_text(app: Router, uri: &str) -> (StatusCode, String) {
         let resp = app
