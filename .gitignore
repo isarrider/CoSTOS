@@ -5,3 +5,6 @@ __pycache__/
 soak-out/
 tools/crash/out/
 tools/rehearsal/out/
+node_modules/
+/hardware/workbench/dist/
+/site-out/

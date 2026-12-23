@@ -3,7 +3,6 @@
 // for both the 1-Wire Edition (165 SMD / 1 Ext reel C110774) and All-Pt1000 Edition (175 SMD / 1 Ext reel C110774, incl. D27, D28, D29 & D30).
 
 import type { HatEdition } from '../../08-FullHat/data/masterBom';
-import { KICAD_FILLED_ZONES_AND_DRC } from '../../08-FullHat/data/kicadFilledZonesAndDrc';
 
 export type SpiceVerdict = 'PASS' | 'WARN' | 'FAIL';
 
@@ -326,10 +325,10 @@ export const HARDWARE_SIGNOFF_ITEMS: HardwareSignOffItem[] = [
   },
   {
     id: 's2',
-    category: 'Pre-Filled KiCad DRC',
+    category: 'KiCad DRC',
     status: 'DONE',
-    title: 'Pre-Filled B.Cu Copper Zones & Real KiCad 6.0.11 DRC Report: 0 Violations / 0 Unconnected',
-    detail: `Both exported .kicad_pcb files (incl. D27, D28 8× Q1S..Q1HS, D29 2×/16× DNP SOD-323 TVS, and D30 Q24/R115/R116A–C) contain exact KiCad 6.0.11 pcbnew ZONE_FILLER (filled_polygon ...) blocks at 0.0001 mm precision (${KICAD_FILLED_ZONES_AND_DRC.onewire.drcSummary.agndPolygonCount + KICAD_FILLED_ZONES_AND_DRC.onewire.drcSummary.gndPolygonCount} polygons on 1-Wire, ${KICAD_FILLED_ZONES_AND_DRC.all_pt1000.drcSummary.agndPolygonCount + KICAD_FILLED_ZONES_AND_DRC.all_pt1000.drcSummary.gndPolygonCount} on All-Pt1000) and pass strict round-trip WriteDRCReport WITHOUT pressing B: 0 DRC violations, 0 unconnected pads, 0 footprint errors. Full .rpt bundled in Tab 08 ZIP.`,
+    title: 'Design rule check with refilled zones: by the HAT check in the CoSTOS repository',
+    detail: 'The boards exported here have empty copper zones, and this page cannot run KiCad. The "HAT check" (CI) refills the zones and runs the DRC on exactly these boards: 0 violations, 0 unconnected on both (23 Dec 2026). Its report is beside the order files in hardware/hat/<edition>/order.',
   },
   {
     id: 's3',
@@ -350,7 +349,7 @@ export const HARDWARE_SIGNOFF_ITEMS: HardwareSignOffItem[] = [
     category: 'JLCPCB 3D Preview',
     status: 'RECOMMENDED',
     title: 'Visual Polarity Check in JLCPCB 3D Assembly Preview Before Ordering',
-    detail: 'Generate Gerbers + Drill + CPL from KiCad (zones are already pre-filled and DRC-clean), upload with the verified JLCPCB CSV (D29 D101A/B..D108A/B excluded as DNP), and visually confirm Pin-1 dots on U1/U3/U4 and diode/LED/SOT-23 orientations in JLCPCB 3D viewer.',
+    detail: 'Upload the three files from hardware/hat/onewire/order (Gerbers, BOM, CPL) (D29 D101A/B..D108A/B excluded as DNP), and visually confirm Pin-1 dots on U1/U3/U4 and diode/LED/SOT-23 orientations in JLCPCB 3D viewer.',
   },
   {
     id: 's6',

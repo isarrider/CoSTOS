@@ -2,5 +2,8 @@ target
 .git
 docs
 tools
+hardware
+site
+site-out
 tests/replay
 **/__pycache__

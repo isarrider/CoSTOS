@@ -1,0 +1,5 @@
+# Generated or drawn elsewhere: not counted as this project's languages on
+# GitHub, and collapsed in diffs.
+hardware/hat/**                    linguist-generated
+hardware/workbench/**              linguist-vendored
+docs/ibom/**                       linguist-generated

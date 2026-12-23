@@ -329,18 +329,15 @@ export function HatPreviewWorkspace({
             </div>
           </div>
 
-          {/* Pre-Filled & KiCad DRC Verified Banner */}
-          <div className="flex items-start gap-2.5 rounded-md border border-emerald-300 bg-emerald-50/90 px-3 py-2 text-xs text-emerald-950">
-            <AlertTriangle className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+          {/* Who checks the board: KiCad in the repository's CI, not this page */}
+          <div className="flex items-start gap-2.5 rounded-md border border-slate-300 bg-slate-50 px-3 py-2 text-xs text-slate-800">
+            <AlertTriangle className="w-4 h-4 text-slate-600 shrink-0 mt-0.5" />
             <p className="leading-relaxed">
-              <span className="font-bold">KiCad 6.0.11 Pre-Filled &amp; Strict DRC Verified (0 / 0 / 0):</span> Both
-              exported <span className="font-mono font-semibold">.kicad_pcb</span> files embed exact{' '}
-              <span className="font-mono">pcbnew.ZONE_FILLER</span> <span className="font-mono">(filled_polygon ...)</span>{' '}
-              copper pours for Priority-2 <span className="font-mono font-semibold">AGND</span> and Priority-1{' '}
-              <span className="font-mono font-semibold">GND</span> <span className="font-mono">B.Cu</span> zones and
-              passed strict no-refill <span className="font-mono">WriteDRCReport</span> with{' '}
-              <span className="font-semibold">0 DRC violations, 0 unconnected pads, and 0 footprint errors</span>{' '}
-              (no manual refill step required — verbatim <span className="font-mono">.rpt</span> included in ZIP).
+              <span className="font-bold">The exported boards have empty copper zones.</span> This page can&apos;t run
+              KiCad. The &quot;HAT check&quot; in the CoSTOS repository fills the zones, runs KiCad&apos;s design rule
+              check and makes the files to order with:{' '}
+              <span className="font-mono font-semibold">hardware/hat/onewire/order</span>. The board has not been built
+              or tested yet.
             </p>
           </div>
         </div>

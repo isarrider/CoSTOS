@@ -169,8 +169,8 @@ export function SpiceVerificationWorkspace({
         </div>
         <div className="bg-emerald-50/70 border border-emerald-300 rounded-lg p-3">
           <div className="text-[11px] font-sans text-slate-600 font-medium">Hardware Readiness</div>
-          <div className="text-lg font-bold text-emerald-800 mt-0.5">KiCad 0/0/0 DRC</div>
-          <div className="text-[11px] text-slate-600 font-sans">2-layer routed &amp; pre-filled zones</div>
+          <div className="text-lg font-bold text-emerald-800 mt-0.5">HAT check in CI</div>
+          <div className="text-[11px] text-slate-600 font-sans">KiCad DRC and order files · not yet built</div>
         </div>
       </div>
 
@@ -660,7 +660,7 @@ export function SpiceVerificationWorkspace({
             </h2>
           </div>
           <span className="text-[11px] font-mono text-emerald-300">
-            Schematic, BOM &amp; 2-Layer PCB Frozen · Pre-Filled Zones · 0/0/0 KiCad DRC Verified
+            Ready to order · DRC by the HAT check in CI · not yet built or tested
           </span>
         </div>
 

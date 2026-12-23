@@ -348,7 +348,7 @@ export function FullHatWorkspace({ edition: controlledEdition, onEditionChange }
           <p className="text-xs text-slate-300 mt-1 max-w-3xl">
             {isAllPt
               ? `Reuses the Tab 01 Pt1000 RC-ramp engine (ONE C7955 LM393DR2G + 3× 0.1% thin-film Extended bridge — bench-unproven vs MAX31865) across 8 channels on J6 KF2EDGKRM-3.5-2*8P (${stats.uniqueSmdReels} SMD reels: ${stats.basicLines} Basic + ${stats.preferredLines} Preferred + ${stats.extendedLines} Extended = €${costs.revBGemini.extendedFeesOrderEur.toFixed(2)}). Pre-filled B.Cu zones & KiCad DRC 0/0/0 verified.`
-              : `Consolidated JLCPCB Economic PCBA cost estimator with 100% live-audited LCSC/MPN/Tolerance/Class (${stats.uniqueSmdReels} SMD reels: ${stats.basicLines} Basic + ${stats.preferredLines} Preferred + ${stats.extendedLines} Extended = €${costs.revBGemini.extendedFeesOrderEur.toFixed(2)}), pre-filled B.Cu zones & KiCad DRC 0/0/0 report, official TI LM393 + real-time unscaled Watchdog SPICE, and Proposed Changes vs. D18/D25.`}
+              : `Consolidated JLCPCB Economic PCBA cost estimator with 100% live-audited LCSC/MPN/Tolerance/Class (${stats.uniqueSmdReels} SMD reels: ${stats.basicLines} Basic + ${stats.preferredLines} Preferred + ${stats.extendedLines} Extended = €${costs.revBGemini.extendedFeesOrderEur.toFixed(2)}), official TI LM393 + real-time unscaled Watchdog SPICE, and Proposed Changes vs. D18/D25.`}
           </p>
         </div>
 

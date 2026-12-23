@@ -579,7 +579,7 @@ export function createPcbTextures(
   botCtx.font = `700 ${Math.round(1.4 * s)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
   botCtx.fillText('CoSTOS HAT · B.Cu GND POUR', mmToPxX(HAT_DIMS.widthMm - 43.0), mmToPxY(28.0));
   botCtx.font = `600 ${Math.round(0.95 * s)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
-  botCtx.fillText('2-Layer FR4 1.6mm · HASL · KiCad DRC 0/0/0', mmToPxX(HAT_DIMS.widthMm - 43.0), mmToPxY(30.6));
+  botCtx.fillText('2-Layer FR4 1.6mm · HASL', mmToPxX(HAT_DIMS.widthMm - 43.0), mmToPxY(30.6));
   botCtx.restore();
 
   const makeTex = (canvas: HTMLCanvasElement, isColor: boolean): THREE.CanvasTexture => {
