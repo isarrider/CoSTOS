@@ -6,7 +6,7 @@ optional relay. It combines the circuits from
 [Hardware needed](HARDWARE.md) on one board.
 
 Status: **1-Wire edition rev B: a corrected upload is needed before the
-order** (22 Dec 2026, [why](HAT-development.md#42-review-of-geminis-discrete-front-end-branch-costos_hats-d28-d29)), not yet built or tested. Once it has passed bring-up, this
+order** (23 Dec 2026, [why](HAT-development.md#42-review-of-geminis-discrete-front-end-branch-costos_hats-d28-d29)), not yet built or tested. Once it has passed bring-up, this
 line will say "released".
 
 ## The documents
@@ -75,4 +75,4 @@ Prices are estimates until a real quote exists (cost model:
 | JLCPCB loading fees (non-basic parts) | 🟢 1 (the 0.1 % reference resistors) | 🟢 1 (LTC2983 handling) |
 | ***Building and status*** | | |
 | Hardest part to solder (only when building it yourself) | 🟢 LM393, SOIC-8 at 1.27 mm pitch | 🔴 LTC2983, LQFP-48 at 0.5 mm pitch |
-| Status | 🔴 rev B: a corrected upload is needed (22 Dec 2026) | 🔴 not pursued for now (D31) |
+| Status | 🔴 rev B: a corrected upload is needed (23 Dec 2026) | 🔴 not pursued for now (D31) |

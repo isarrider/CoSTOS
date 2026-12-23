@@ -740,6 +740,28 @@ upload. Asked of Gemini, for both boards: the TL431 pins with C3113, J1
 marked for the bottom, the decoupling capacitors next to U1/U3/U4 (13 Dec)
 and the reference texts next to their parts (21 Dec).
 
+**Check of the upload of 23 Dec 2026 — still not to be ordered** (branch
+`CoSTOS_Hats_2026_12_23`, both boards; HAT check red):
+
+| Point | Result | Rating |
+|---|---|---|
+| TL431 → C3113 (CJ431), 1 = REF, 2 = cathode, 3 = anode | Right in board, netlist, BOMs and simulation. ngspice: the clamps hold 3.68 V (D9) and 5.39 V (D31, D32) from 1 to 50 mA | 🟢 |
+| J1 | On the bottom layers, out of the order files, all 40 pads unchanged | 🟢 |
+| J6 | 270°, every pad where it was | 🟢 |
+| Netlist against board | 434 and 506 nodes, no difference; against 21 Dec only the TL431 pins differ | 🟢 |
+| Full-board simulation (ngspice, both boards) | Runs through; J2 stays at 0 V with the watchdog off (0.6 mV) | 🟢 |
+| Decoupling | RevB 1.7–2.0 mm from pin 8; all-Pt1000 3.9, 4.4 and 10.8 mm (no room nearer) | 🟢 / 🟡 |
+| **Copper, RevB** | Moving the capacitors cut two ground connections: **D9 pin 3**, so the 3.3 V clamp would still not work, and C301 | 🔴 |
+| **Copper, all-Pt1000** | A part of AGND (C101–C103, Q1B, Q1D, Q2, R108, R112, R113 and others), C104 with Q1F, Q1E and Q23 are cut off from ground | 🔴 |
+| Leftovers | 9 loose track ends per board, 2 and 1 loose vias, 1 and 3 texts over the solder mask's edge | 🟡 |
+| Reports | C181103 still in three PDFs | 🟡 |
+
+Gemini has no KiCad and checks clearances only, so it can't see a missing
+connection. The correction was therefore worked out here, as a list of
+tracks and vias to remove (RevB 30, all-Pt1000 37) and to add (13, 20), and
+tried on a copy: **with it both boards pass the whole HAT check.** Asked of
+Gemini: apply exactly that list.
+
 **Superseded, don't order from it:** 2 × the onewire edition from
 `CoSTOS_HAT_RevB` on branch `CoSTOS_Hats_2026_12_21` (D31): the order files from `python3
 tools/fab/fab.py` on the branch (not Gemini's CSVs, which still contain
