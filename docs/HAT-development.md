@@ -1,6 +1,6 @@
 # CoSTOS HAT: development
 
-Status: **rev B ready to order**: branch `CoSTOS_Hats_2026_12_23___002`, checked 23 Dec 2026 (4.2). This page is for
+Status: **rev B ready to order**: `hardware/hat/onewire`, checked 23 Dec 2026 (4.2). This page is for
 everyone who wants to know *why* the HAT is built the way it is, check
 the design, test a prototype or change it. What the HAT **is** (the
 design as it will be built, terminals, wiring, costs) is in the release
@@ -775,7 +775,8 @@ here):
 | Finished Gerbers looked at as pictures (RevB) | Copper complete, pin 1 marks, terminal names, "PI SOCKET - THIS SIDE" with the outline on the bottom, order number field; drills 0.3, 1.02, 1.2 and 2.75 mm | 🟢 |
 | Only JLCPCB can show | The placement preview: which way round it puts each part | 🟡 look before paying |
 
-**Order:** 2 × the onewire edition (`CoSTOS_HAT_RevB`) from that branch,
+**Order:** 2 × the onewire edition (`CoSTOS_HAT_RevB`) with the files in
+`hardware/hat/onewire/order/` (the same board, on main since 23 Dec),
 without REL1 and without J1 (soldered by hand), RoHS: lead-free HASL or
 ENIG (D32), "Order Number (Specify Position)".
 
@@ -804,6 +805,7 @@ for JLCPCB come out of the same run:
 | Zone refill + DRC | KiCad's own DRC on a refilled copy (as KiCad does before DRC); KiCad 7 also checks solder-mask bridges and thermal spokes, which KiCad 6 (Gemini's) does not | any violation (except "footprint library not installed", which only means the CI has no libraries) or an unconnected pad | 🟢 |
 | Ground rules | U1 pin 4 and the sources of every Q1 sensor switch, Q2, Q3 and Q24 on AGND | one of them elsewhere | 🟢 |
 | Pinouts (22 Dec 2026) | The TL431 types: C3113 only, with pin 3 (anode) on ground and pins 1 and 2 not | another part or another order | 🟢 |
+| Kept order files (23 Dec 2026) | `hardware/hat/*/order/` was made from exactly this board and parts list (SHA-256) | the board changed, the order files didn't | 🟢 |
 | J1 (22 Dec 2026) | Never in the order files: it sits on the bottom and is soldered by hand | — | 🟢 |
 | BOM ↔ board | Every fitted part in the JLCPCB BOM with an LCSC number; nothing in the BOM that the board lacks. Never fitted: fiducials, holes, test points, JP1, NT1, the D29 TVS footprints | a part would be left off | 🟢 |
 | Order files | Gerbers + drill as one zip, the BOM, the placement file (Designator, Mid X, Mid Y, Layer, Rotation) for the BOM's parts | export fails | 🟢 |
@@ -828,7 +830,7 @@ branches, one upload commit each, adding only new folders. The plan:
 
 | Step | When | What | Rating |
 |---|---|---|---|
-| Merge the HAT bundles | Right after the order, with exactly the ordered revision | Normal merge commit of the final `CoSTOS_Hats_…` branch (Gemini's commit stays visible), then one commit moving the bundles to `hardware/hat/onewire/` and `hardware/hat/all_pt1000/` with the KiCad 7 DRC report and the JLCPCB files, then a docs commit | 🟢 |
+| ~~Merge the HAT bundles~~ | **Done 23 Dec 2026**, before the order (owner: so that they stay) | Normal merge commit of `CoSTOS_Hats_2026_12_23___002` (Gemini's commit stays visible), then the move to `hardware/hat/onewire/` and `hardware/hat/all_pt1000/`, each with its order files and DRC report in `order/`. A later upload replaces the files there the same way | 🟢 |
 | Workbench (`Hardware-Lab`) | Stays out of main (option B) | Only the newest `Workbench_…` branch is kept | 🟢 |
 | Delete outdated branches | Later, on Alex's word, not yet | `CoSTOS_Hats`, `CoSTOS_Hats_2026_12_01`, `isarrider-CoSTOS-HAT`, `Workbench`, `Workbench_2026_12_01`, `add-hardware-lab` (PRs #2 and #3 are closed unmerged) | 🟡 waits |
 

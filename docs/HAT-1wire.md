@@ -1,8 +1,8 @@
 # CoSTOS HAT: 1-Wire edition
 
 Status: **rev B, ready to order** (Gemini's KiCad project,
-`CoSTOS_HAT_RevB` on branch `CoSTOS_Hats_2026_12_23___002`, checked on
-23 Dec 2026; older uploads have faults, don't order from them:
+`CoSTOS_HAT_RevB` in [`hardware/hat/onewire`](../hardware/hat/README.md),
+checked on 23 Dec 2026; older upload branches have faults, don't order from them:
 [HAT-development 4.2](HAT-development.md#42-review-of-geminis-discrete-front-end-branch-costos_hats-d28-d29)).
 Not built or tested yet: the [bring-up guide](bring-up.md) tests every
 block before the pump is connected. This page describes the 1-Wire
@@ -641,9 +641,10 @@ The PT edition gets the same layout with its own terminal table (S1–S8 as
 
 ## 8. Manufacturing
 
-- **Design:** Gemini's KiCad project (KiCad 9 files), in the upload
-  branches `CoSTOS_Hats_…`; after the order it moves to
-  `hardware/hat/onewire/` (HAT-development 4.2).
+- **Design:** Gemini's KiCad project (KiCad 9 files), in
+  [`hardware/hat/onewire/`](../hardware/hat/README.md) since 23 Dec 2026;
+  Gemini's uploads arrive on branches `CoSTOS_Hats_…` and move there once
+  checked.
 - **Every upload is checked by CI** ("HAT check", `tools/fab/fab.py`,
   KiCad 7): zone refill and DRC, the S1 ground rules, the BOM against the
   board; it also writes the JLCPCB order files (Gerbers, BOM, placement),
@@ -662,11 +663,10 @@ The PT edition gets the same layout with its own terminal table (S1–S8 as
 
 #### Ordering at JLCPCB, step by step
 
-The three order files (`…-gerbers.zip`, `…-bom.csv`, `…-cpl.csv`) come from
-the HAT check: on GitHub under Actions → HAT check → the run of the upload
-branch → artifact `hat-fab` (kept for 30 days), or at any time from a
-checkout of that branch with `python3 tools/fab/fab.py --out DIR` (needs
-KiCad 7 or later).
+The three order files (`…-gerbers.zip`, `…-bom.csv`, `…-cpl.csv`) are in
+[`hardware/hat/onewire/order/`](../hardware/hat/onewire/order). They are
+made from the checked board by `python3 tools/fab/fab.py --keep`, and the
+HAT check turns red if the board changes without them.
 
 | Step | What |
 |---|---|
@@ -681,7 +681,7 @@ KiCad 7 or later).
 | 5. Also buy | per board one 2 × 20 female header, 2.54 mm, 8.5 mm high (e.g. C2977589), for J1 |
 
 If a part looks turned, don't pay: enter the correction in `ROTATION_FIX`
-(`tools/fab/fab.py`) and make the files again. When the boards arrive:
+(`tools/fab/fab.py`) and make the files again (`--keep`). When the boards arrive:
 [bring-up 3.0](bring-up.md#30-power-rails-and-test-pads-multimeter-first),
 which starts with soldering J1 and a check for shorts.
 
