@@ -831,7 +831,8 @@ branches, one upload commit each, adding only new folders. The plan:
 | Step | When | What | Rating |
 |---|---|---|---|
 | ~~Merge the HAT bundles~~ | **Done 23 Dec 2026**, before the order (owner: so that they stay) | Normal merge commit of `CoSTOS_Hats_2026_12_23___002` (Gemini's commit stays visible), then the move to `hardware/hat/onewire/` and `hardware/hat/all_pt1000/`, each with its order files and DRC report in `order/`. A later upload replaces the files there the same way | 🟢 |
-| Workbench (`Hardware-Lab`) | Stays out of main (option B) | Only the newest `Workbench_…` branch is kept | 🟢 |
+| ~~Workbench (`Hardware-Lab`) stays out of main (option B)~~ | **Changed and done 23 Dec 2026** (owner: visitors should see it without checking anything out) | Merge commit of `Workbench_2026_12_23___002`, moved to `hardware/workbench/`, published on the [project site](https://isarrider.github.io/CoSTOS/workbench/) ([site/README](../site/README.md)). None of it goes into the program or the Docker image | 🟢 |
+| A new upload from Gemini | From now on | **Boards and Workbench together, in one push**: replace `hardware/hat/*/` and `hardware/workbench/src/`, make the order files (`fab.py --keep`), then `python3 tools/site/build.py`. CI compares all 28 generated files byte by byte. What was changed against Gemini's copy is listed in [the Workbench's README](../hardware/workbench/README.md) and has to be kept | 🟢 |
 | Delete outdated branches | Later, on Alex's word, not yet | `CoSTOS_Hats`, `CoSTOS_Hats_2026_12_01`, `isarrider-CoSTOS-HAT`, `Workbench`, `Workbench_2026_12_01`, `add-hardware-lab` (PRs #2 and #3 are closed unmerged) | 🟡 waits |
 
 ### 4.3 The 1-Wire buses for S2–S10 (D31)

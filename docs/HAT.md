@@ -9,6 +9,11 @@ Status: **1-Wire edition rev B ready to order** (checked 23 Dec 2026,
 [4.2](HAT-development.md#42-review-of-geminis-discrete-front-end-branch-costos_hats-d28-d29)), not yet built or tested. Once it has passed bring-up, this
 line will say "released".
 
+**See it first:** the [HAT Workbench](https://isarrider.github.io/CoSTOS/workbench/)
+shows every circuit and the board in 3D in the browser; the
+[parts finder](https://isarrider.github.io/CoSTOS/ibom/) shows where each
+part sits.
+
 ## The documents
 
 | Document | For whom | What's in it |

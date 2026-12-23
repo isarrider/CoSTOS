@@ -15,6 +15,10 @@ configured completely through a web interface.
 > order and not yet bench-tested. **Don't let CoSTOS drive a real pump
 > yet.** When it may, this README will say so.
 >
+> **Look around first:** [the project site](https://isarrider.github.io/CoSTOS/)
+> shows the HAT's circuits and the board in 3D, nothing to install. Or run
+> CoSTOS with a simulated sunny day, no hardware needed ([below](#code)).
+>
 > **New features are paused since 22 December 2026; the next step is
 > shadow mode on the real system.** Until its results are in, only fixes
 > go in ([what that means](docs/ARCHITECTURE.md#development-pause-shadow-mode-comes-first)).
@@ -154,6 +158,8 @@ So far:
 | `tools/grafana` | A Grafana dashboard for the `costos_*` series in VictoriaMetrics (temperatures, pump against the BX, ΔT with its setpoints, control and safety timeline, heat and store content, daily totals, shadow mode, watchdog and 1-Wire health); `make_dashboard.py` builds it, `check_dashboard.py` runs every query against a VictoriaMetrics ([ARCHITECTURE 6.5](docs/ARCHITECTURE.md#65-victoriametrics-push-and-buffering)) | 🟢 |
 | `tools/rehearsal` | Shadow mode rehearsed: a stand-in for vbus2influx with the recorded days, every fault it can have against the Docker image, and whole days with a sped-up clock against the replay ([ARCHITECTURE 8.11](docs/ARCHITECTURE.md#811-shadow-mode-rehearsal-toolsrehearsal)) | 🟢 |
 | `hardware/hat` | The two HAT boards: KiCad projects, simulations and the finished JLCPCB order files ([README](hardware/hat/README.md)) | 🟡 ready to order |
+| `hardware/workbench` | The HAT Workbench: every circuit with its calculations, costs and the board in 3D, as a web page ([open it](https://isarrider.github.io/CoSTOS/workbench/), [README](hardware/workbench/README.md)); the generator the boards come from | 🟢 |
+| `site`, `tools/site` | The project site and its build; it fails when the Workbench shows another board than `hardware/hat` ([README](site/README.md)) | 🟢 |
 | `tools/shadow` | Shadow mode evaluated: reads the daemon's log, sorts every difference to the BX into expected or not, counts the days and says 🟢🟡🔴 whether the changeover can come ([ARCHITECTURE 9](docs/ARCHITECTURE.md#running-shadow-mode)) | 🟢 |
 | `tools/deps` | The monthly dependency report: Rust, direct and indirect crates, GitHub Actions and the Docker base image against their newest versions, as an issue on the 1st of each month (workflow *Dependency report*, [ARCHITECTURE 8.9](docs/ARCHITECTURE.md#89-dependency-check-cargo-deny)); no pull requests | 🟢 |
 
@@ -167,6 +173,15 @@ cargo run --release -p costosd -- --state-dir /tmp/costos --sim --days 3 --statu
                                                          # three simulated days through the daemon
 cargo run --release -p costosd -- --state-dir /tmp/costos --shadow http://localhost:11110/
                                                          # shadow mode against vbus2influx
+```
+
+**Try it without hardware** (Docker, nothing to check out): a simulated
+July day at 300 times the speed, with the real web interface on
+<http://localhost:8080/>. It starts at night; the pump starts after about
+two minutes. Ctrl+C ends it.
+
+```sh
+docker run --rm -p 8080:8080 ghcr.io/isarrider/costos --sim --speed 300 --days 30
 ```
 
 **Shadow mode as a container** next to vbus2influx (details and the

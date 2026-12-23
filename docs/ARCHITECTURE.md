@@ -806,6 +806,8 @@ costos/
 │  │  └─ assets/          # vendored htmx + SSE extension, CSS, history.js (embedded in the binary)
 │  └─ costosd/           # daemon: control loop, backends (HAT, simulator, shadow), VictoriaMetrics push + buffer, mail, MQTT, systemd
 ├─ hardware/hat/         # the HAT boards: KiCad projects and JLCPCB order files (onewire, all_pt1000)
+├─ hardware/workbench/   # the HAT Workbench (Gemini's web page): circuits, costs, 3D, and the generator of the boards
+├─ site/                 # the project site on GitHub Pages; built by tools/site
 ├─ tools/                # ngspice, yield simulation, VBus analyses, flow recheck, fab checks (Python)
 ├─ tests/replay/        # recorded BX Plus days, the replay test data (8.1)
 └─ docs/
@@ -1676,8 +1678,14 @@ program, web interface included.
   plan.
 - **Live updates**: Server-Sent Events (`GET /live`), via the htmx SSE extension. The
   overview receives updated HTML fragments (temperatures, pump states, the
-  system diagram) once per control cycle. Without JavaScript the page
-  refreshes every 5 s.
+  system diagram) once per control cycle, but at most five times a second
+  (`LIVE_MIN_GAP`, 23 Dec 2026). On a real system that changes nothing: one
+  update a second. The sped-up simulator (`--sim --speed 300`) sent about
+  230 a second, more than a browser can clean up after: in 30 s the page
+  grew to 500,000 nodes and 1.7 GB, and the tab ran out of memory. With the
+  limit it stays at about 4,100 nodes and 0.6 GB. Skipped states are only
+  skipped on the page; control, history and counters see every second.
+  Without JavaScript the page refreshes every 5 s.
 - **System diagram**: an SVG rendered by the server. Values and states are
   elements in the SVG that the SSE stream replaces.
 - **Charts**: plain JavaScript drawing SVG (`assets/history.js`, no
