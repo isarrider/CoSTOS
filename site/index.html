@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CoSTOS – open-source solar thermal controller</title>
+<meta name="description" content="CoSTOS runs a solar thermal system from a Raspberry Pi. Open source, in Rust, set up in the browser.">
+<meta property="og:title" content="CoSTOS – open-source solar thermal controller">
+<meta property="og:description" content="Runs a solar thermal system from a Raspberry Pi. Look at the electronics in 3D, or try the software with a simulated sunny day.">
+<meta property="og:image" content="https://isarrider.github.io/CoSTOS/img/hat-3d.jpg">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='14' fill='%232e7d32'/><path d='M12 9l12 7-12 7z' fill='white'/></svg>">
+<!-- The colours are those of CoSTOS's own web interface
+     (crates/costos-web/assets/style.css). No outside fonts, no scripts
+     except the copy button: a visit talks to nobody but this site. -->
+<style>
+:root { --bg:#f5f6f8; --card:#fff; --ink:#1d2330; --muted:#5f6878; --line:#d9dde4; --accent:#2e7d32; --hot:#d84315; --cold:#1565c0; --warn-bg:#fff4e0; --warn-ink:#7a3e00; --code:#1d2330; color-scheme:light dark; }
+@media (prefers-color-scheme:dark) { :root { --bg:#12151b; --card:#1b2029; --ink:#e6e9ef; --muted:#9aa3b2; --line:#2c3340; --accent:#66bb6a; --hot:#ff7043; --cold:#64b5f6; --warn-bg:#33260f; --warn-ink:#ffcc80; --code:#0b0d11; } }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--ink); font:17px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+main, header, footer { max-width:1080px; margin:0 auto; padding:0 24px; }
+header { display:flex; justify-content:space-between; align-items:baseline; gap:16px; padding-top:22px; }
+header b { font-size:1.15rem; }
+a { color:var(--accent); text-underline-offset:3px; }
+a:focus-visible, button:focus-visible { outline:3px solid var(--cold); outline-offset:3px; border-radius:4px; }
+h1 { font-size:clamp(2rem,5.2vw,3.3rem); line-height:1.1; letter-spacing:-.02em; margin:44px 0 16px; max-width:17ch; text-wrap:balance; }
+h2 { font-size:1.6rem; line-height:1.2; letter-spacing:-.01em; margin:0 0 10px; }
+h3 { font-size:1.05rem; margin:0 0 4px; }
+.lead { font-size:1.2rem; color:var(--muted); max-width:56ch; margin:0 0 22px; }
+.status { background:var(--warn-bg); color:var(--warn-ink); padding:12px 16px; border-radius:10px; max-width:70ch; margin:0 0 34px; }
+/* The loop's two pipes, as in the system diagram: hot out, cold back. */
+.pipe { height:5px; margin:0 0 26px; background:repeating-linear-gradient(90deg,var(--hot) 0 18px,transparent 18px 26px); border-radius:3px; }
+.pipe.cold { background:repeating-linear-gradient(90deg,var(--cold) 0 18px,transparent 18px 26px); margin-top:64px; }
+figure { margin:0 0 70px; }
+img { display:block; width:100%; height:auto; border-radius:14px; border:1px solid var(--line); background:var(--card); }
+figcaption { color:var(--muted); font-size:.92rem; margin-top:8px; }
+.split { display:grid; grid-template-columns:minmax(0,5fr) minmax(0,6fr); gap:40px; align-items:center; }
+.btn { display:inline-block; background:var(--accent); color:var(--bg); font-weight:600; padding:11px 20px; border-radius:9px; text-decoration:none; }
+.btn:hover { filter:brightness(1.1); }
+pre { background:var(--code); color:#e6e9ef; padding:16px 18px; border-radius:10px; overflow-x:auto; font:14.5px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; margin:14px 0; }
+.cmd { position:relative; }
+.cmd button { position:absolute; top:9px; right:9px; font:600 13px system-ui,sans-serif; background:#2c3340; color:#e6e9ef; border:0; border-radius:6px; padding:6px 11px; cursor:pointer; }
+ul.links { list-style:none; padding:0; margin:22px 0 0; display:grid; grid-template-columns:repeat(auto-fit,minmax(270px,1fr)); gap:0 36px; }
+ul.links li { border-top:1px solid var(--line); padding:14px 0; }
+ul.links span { color:var(--muted); font-size:.95rem; display:block; }
+section { margin-bottom:70px; }
+footer { color:var(--muted); font-size:.92rem; border-top:1px solid var(--line); padding-top:18px; padding-bottom:36px; }
+@media (max-width:760px) { .split { grid-template-columns:minmax(0,1fr); gap:24px; } h1 { margin-top:30px; } .cmd pre { padding-top:48px; } }
+</style>
+</head>
+<body>
+<header><b>CoSTOS</b><a href="https://github.com/isarrider/CoSTOS">Source on GitHub</a></header>
+<main>
+<h1>A solar thermal controller you can read</h1>
+<p class="lead">CoSTOS decides when the solar pump runs, how fast, and when it must stop. It runs on a Raspberry Pi, is written in Rust, and everything is set up in the browser.</p>
+<p class="status"><strong>December 2026:</strong> the software is built and tested; the board below has not been built yet. Don't let CoSTOS drive a real pump until the README says so.</p>
+<div class="pipe" aria-hidden="true"></div>
+<figure>
+<picture><source srcset="img/overview-dark.jpg" media="(prefers-color-scheme:dark)"><img src="img/overview-light.jpg" width="1400" height="648" alt="CoSTOS's overview page: the collector at 55 °C heats the store through the pump, which runs at over 80 percent; every sensor's temperature is shown at its place."></picture>
+<figcaption>The overview page on a simulated July day.</figcaption>
+</figure>
+
+<section>
+<h2>Try it without any hardware</h2>
+<p>CoSTOS contains a simulated solar system. With Docker, one command gives you the real web interface and a sunny day at 300 times the speed:</p>
+<div class="cmd"><pre id="cmd">docker run --rm -p 8080:8080 ghcr.io/isarrider/costos --sim --speed 300 --days 30</pre><button type="button" id="copy">Copy</button></div>
+<p>Then open <a href="http://localhost:8080/">localhost:8080</a>. It starts at night; after about two minutes the sun is up and the pump starts. (The page's clock starts at your real time and runs just as fast, so it doesn't match the sun.) To change settings, make a user under Settings with the setup code from the terminal. Ctrl+C ends it and leaves nothing behind.</p>
+</section>
+
+<section class="split">
+<div>
+<h2>Look at the electronics</h2>
+<p>The CoSTOS HAT sits on the Pi: one Pt1000 for the collector, two 1-Wire buses for the other sensors, the pump output, and a watchdog that stops the pump if the software hangs.</p>
+<p>The Workbench shows every circuit with its calculations and alternatives, the parts and costs, and the board in 3D. It runs in your browser, nothing to install.</p>
+<p><a class="btn" href="workbench/">Open the HAT Workbench</a></p>
+</div>
+<a href="workbench/"><img src="img/hat-3d.jpg" width="1200" height="643" alt="3D model of the CoSTOS HAT on a Raspberry Pi: green screw terminals on the left and front, status LEDs on the right."></a>
+</section>
+
+<section>
+<h2>Build and check the board</h2>
+<ul class="links">
+<li><h3><a href="ibom/">Parts finder</a></h3><span>Click a part, see where it sits and what it connects to. For the bench.</span></li>
+<li><h3><a href="schematics/CoSTOS_HAT_RevB.pdf">Schematics, 1-Wire edition</a></h3><span>PDF, the board that gets built first.</span></li>
+<li><h3><a href="schematics/CoSTOS_HAT_AllPt1000.pdf">Schematics, all-Pt1000 edition</a></h3><span>PDF, eight Pt1000 inputs instead of 1-Wire.</span></li>
+<li><h3><a href="https://github.com/isarrider/CoSTOS/blob/main/docs/HAT-1wire.md#ordering-at-jlcpcb-step-by-step">Ordering it</a></h3><span>The finished files for JLCPCB, step by step.</span></li>
+</ul>
+</section>
+
+<section>
+<h2>Read on</h2>
+<ul class="links">
+<li><h3><a href="https://github.com/isarrider/CoSTOS#readme">README</a></h3><span>What it can do today and what is planned.</span></li>
+<li><h3><a href="https://github.com/isarrider/CoSTOS/blob/main/docs/installation.md">Installation</a></h3><span>Pipes, sensors, wiring, safety.</span></li>
+<li><h3><a href="https://github.com/isarrider/CoSTOS/blob/main/docs/ARCHITECTURE.md">Architecture</a></h3><span>How it decides, and the tests and measurements behind it.</span></li>
+<li><h3><a href="https://github.com/isarrider/CoSTOS/blob/main/docs/home-assistant.md">Home Assistant</a></h3><span>Values and a dashboard card over MQTT.</span></li>
+</ul>
+</section>
+<div class="pipe cold" aria-hidden="true"></div>
+</main>
+<footer>CoSTOS is open source under the MIT licence. This page sets no cookies and loads nothing from other sites.</footer>
+<script>
+document.getElementById("copy").addEventListener("click", async (e) => {
+  const b = e.currentTarget;
+  try { await navigator.clipboard.writeText(document.getElementById("cmd").textContent); b.textContent = "Copied"; }
+  catch { b.textContent = "Select it by hand"; }
+  setTimeout(() => { b.textContent = "Copy"; }, 2000);
+});
+</script>
+</body>
+</html>
