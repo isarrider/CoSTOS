@@ -11,8 +11,8 @@ configured completely through a web interface.
 > **Status (December 2026): the software is built and tested, the
 > hardware is not.** Control, safety, simulation, the daemon, the web
 > interface and shadow mode (CoSTOS computing beside the existing RESOL
-> controller, switching nothing) are done. The HAT (rev B) needs one
-> more correction before it is ordered and is not yet bench-tested. **Don't let CoSTOS drive a real pump
+> controller, switching nothing) are done. The HAT (rev B) is ready to
+> order and not yet bench-tested. **Don't let CoSTOS drive a real pump
 > yet.** When it may, this README will say so.
 >
 > **New features are paused since 22 December 2026; the next step is

@@ -1,14 +1,12 @@
 # CoSTOS HAT: 1-Wire edition
 
-Status: **rev B, do not order the 21 Dec upload** (Gemini's KiCad
-project, `CoSTOS_HAT_RevB` on branch `CoSTOS_Hats_2026_12_21`): the last
-check found the three TL431s wired in the wrong pin order and the Pi
-socket on the wrong side; the upload of 23 Dec corrects both but lost two ground
-connections, so another one is needed (23 Dec 2026,
+Status: **rev B, ready to order** (Gemini's KiCad project,
+`CoSTOS_HAT_RevB` on branch `CoSTOS_Hats_2026_12_23___002`, checked on
+23 Dec 2026; older uploads have faults, don't order from them:
 [HAT-development 4.2](HAT-development.md#42-review-of-geminis-discrete-front-end-branch-costos_hats-d28-d29)).
 Not built or tested yet: the [bring-up guide](bring-up.md) tests every
 block before the pump is connected. This page describes the 1-Wire
-edition **as it will be built** once that is corrected: one Pt1000 input (the collector) and two
+edition **as it will be built**: one Pt1000 input (the collector) and two
 1-Wire buses for DS18B20 sensors, one pump output, a relay output (not
 fitted on the reference order) and a hardware watchdog. The software for
 it is `costos-hal` and the bring-up tool. Which HAT to choose:

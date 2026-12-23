@@ -1,6 +1,6 @@
 # CoSTOS HAT: development
 
-Status: **rev B: do not order yet**, two faults found in the last check before the order (22 Dec 2026, 4.2). This page is for
+Status: **rev B ready to order**: branch `CoSTOS_Hats_2026_12_23___002`, checked 23 Dec 2026 (4.2). This page is for
 everyone who wants to know *why* the HAT is built the way it is, check
 the design, test a prototype or change it. What the HAT **is** (the
 design as it will be built, terminals, wiring, costs) is in the release
@@ -761,6 +761,23 @@ connection. The correction was therefore worked out here, as a list of
 tracks and vias to remove (RevB 30, all-Pt1000 37) and to add (13, 20), and
 tried on a copy: **with it both boards pass the whole HAT check.** Asked of
 Gemini: apply exactly that list.
+
+**Check of the second upload of 23 Dec 2026 — ready to order** (branch
+`CoSTOS_Hats_2026_12_23___002`, both boards; HAT check green on GitHub and
+here):
+
+| Point | Result | Rating |
+|---|---|---|
+| The correction | Exactly the list: RevB 30 tracks and vias removed, 13 added; all-Pt1000 37 and 20; nothing else differs, every part and pad where it was | 🟢 |
+| DRC with refilled zones | 0 violations, 0 unconnected on both boards | 🟢 |
+| Netlist against board | 434 and 506 nodes, no difference | 🟢 |
+| BOM | C3113 everywhere, C181103 gone from the reports too; RevB 162 fitted parts in 36 lines, the same 162 in the placement file. 32 Basic lines, 1 Preferred (C17656), 1 Extended (C110774), 2 through-hole (J2, J6) | 🟢 |
+| Finished Gerbers looked at as pictures (RevB) | Copper complete, pin 1 marks, terminal names, "PI SOCKET - THIS SIDE" with the outline on the bottom, order number field; drills 0.3, 1.02, 1.2 and 2.75 mm | 🟢 |
+| Only JLCPCB can show | The placement preview: which way round it puts each part | 🟡 look before paying |
+
+**Order:** 2 × the onewire edition (`CoSTOS_HAT_RevB`) from that branch,
+without REL1 and without J1 (soldered by hand), RoHS: lead-free HASL or
+ENIG (D32), "Order Number (Specify Position)".
 
 **Superseded, don't order from it:** 2 × the onewire edition from
 `CoSTOS_HAT_RevB` on branch `CoSTOS_Hats_2026_12_21` (D31): the order files from `python3
